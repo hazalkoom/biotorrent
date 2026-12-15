@@ -1,0 +1,8 @@
+[package]
+name = "rustorrent"
+version = "0.0.1"
+edition = "2024"
+description = "Cross-platform desktop download manager for HTTP/HTTPS and BitTorrent."
+publish = false
+
+[dependencies]

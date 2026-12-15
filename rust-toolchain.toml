@@ -1,0 +1,7 @@
+# Pinned to stable with rustfmt and clippy.
+# Cross-platform Windows builds run natively in CI (windows-latest),
+# so we do not force rustup to download the Windows target on Linux dev machines.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
