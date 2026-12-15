@@ -1,0 +1,30 @@
+/target/
+/dist/
+/build/
+*.log
+*.tmp
+*.part
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Never commit real downloaded files, test downloads or torrent payloads.
+/downloads/
+/test-downloads/
+/test-output/
+
+# Test and benchmark output
+/coverage/
+/criterion/
+/tests/snapshots/received/
+__pycache__/
+*.py[cod]

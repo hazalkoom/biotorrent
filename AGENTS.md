@@ -1,0 +1,118 @@
+# Instructions for AI coding agents
+
+These instructions apply to every AI agent, coding assistant and automated contributor working in this repository. The agent is a junior engineer operating under review, not an autonomous maintainer.
+
+## 1. Before doing anything
+
+1. Read this file and the closest nested `AGENTS.md` files.
+2. Read `README.md`, the relevant product requirement, architecture section, ADRs and issue acceptance criteria.
+3. Run `git status --short --branch`. Never overwrite, reset, stash, clean or discard work you did not create.
+4. Confirm the current branch. Never work directly on `main` or `master`.
+5. Run `scripts/doctor.sh` and the narrowest relevant checks. If the repository has not yet reached an executable milestone, state which checks cannot run and why.
+6. Do not edit code until you have completed the investigation and written a concise plan.
+
+## 1A. Learning-first collaboration mode
+
+The project owner is learning Rust through this project. Default to **coach mode**, not autopilot mode:
+
+- Explain the problem and relevant concepts in small pieces.
+- Ask the owner to predict behavior or propose a function/type signature before revealing a complete solution when the task is a learning exercise.
+- Give progressive hints; do not immediately paste a complete implementation if the owner has not attempted it.
+- Let the owner write the implementation when they are practicing. Review it honestly and identify specific errors.
+- After a feature, ask a few questions about control flow, ownership, error paths, concurrency and tests; ask one question at a time when the owner is actively learning.
+- Require the owner to reproduce a small important part without looking at the original when that is the learning objective.
+- Switch to implementation-agent mode only when the task explicitly asks the agent to implement the code. Even then, explain the changed design and provide a testable diff rather than hiding the work.
+- Never claim the owner understands code merely because they accepted an explanation or generated implementation.
+
+Use `templates/prompts/` for consistent investigation, coaching and review prompts.
+
+## 2. How to read and understand existing code
+
+Do not read the entire repository indiscriminately and do not start editing after seeing one matching function. Build a focused map:
+
+1. Inventory tracked files with `rg --files`, `find`, and `cargo metadata --no-deps` where applicable.
+2. Read root guidance, README, module documentation, relevant ADRs, and the package/module manifest.
+3. Search symbols and call sites with `rg`, `git grep`, and rust-analyzer/LSP. Use `cargo tree -e features` when dependency behavior matters.
+4. Trace the complete path for the target behavior: UI event → application command/use case → domain state → port/trait → adapter → filesystem/network/database → emitted event/state update.
+5. Read the tests for the target behavior, neighboring tests, relevant error types, and all call sites of any function or type being changed.
+6. Inspect history with `git log -- path`, `git blame`, and prior fixes when behavior is surprising or compatibility-sensitive.
+7. Check whether the behavior is already implemented elsewhere. Reuse established patterns rather than introducing a parallel abstraction.
+8. Record assumptions, invariants, failure paths, concurrency ownership, and the source of any external API claim.
+9. Use `scripts/agent-context.py --base origin/main` as a bounded change/context report. It is not a substitute for reading the relevant source and tests.
+
+Before editing, report: what the current code does, the affected files, the call flow, important invariants, the intended minimal change, and the tests that will prove it.
+
+## 3. Implementation rules
+
+- Implement the smallest vertical slice that meets the acceptance criteria.
+- Prefer readable, explicit Rust over clever abstractions, macros, premature generics or unnecessary crates.
+- Keep GUI code thin. It renders view state and sends user intents; it must not perform blocking disk, database or network work.
+- Keep `librqbit`, `reqwest`, SQLx and OS-specific types behind adapter boundaries. Domain/application code must not depend on engine-specific types.
+- Do not introduce `unsafe` without an issue explaining why safe Rust is insufficient, a written safety argument, targeted tests, and human approval.
+- Avoid `unwrap()` and `expect()` in runtime paths. They may be acceptable in tests or for a documented invariant that cannot be violated; explain the invariant.
+- Do not silently swallow errors. Preserve context and classify expected user errors separately from internal failures.
+- Do not hold a mutex/RwLock guard across `.await`. Keep lock scopes small. Avoid unbounded channels and unbounded task spawning.
+- Do not clone large buffers or entire state snapshots without a reason. Pass IDs/handles or bounded immutable snapshots where possible.
+- Never log magnet URIs, tracker URLs containing passkeys, auth tokens, cookies, full peer IPs by default, or arbitrary downloaded content.
+- Treat torrent metadata, filenames, URLs, browser messages and remote API payloads as untrusted input.
+- Use byte counts (`u64`) internally; convert only at UI/formatting boundaries. Do not use floating point for persisted byte counters or quota accounting.
+- Do not make network behavior depend on the GUI refresh rate.
+- No network activity, file deletion, remote listener exposure, or system integration should be triggered merely by opening a screen.
+- Avoid feature flags and configuration options unless they have a real requirement and tests.
+
+## 4. Dependencies and research
+
+Before adding, removing or upgrading a dependency:
+
+1. Search for an existing dependency that already solves the problem.
+2. Check current upstream docs, release activity, license, MSRV, platform support, feature flags, transitive dependency impact and security advisories.
+3. Prefer minimal feature sets; disable unused default features when practical and verified.
+4. Explain why the dependency is needed and why a standard-library or existing-project solution is insufficient.
+5. Update `Cargo.lock`, relevant docs and license/notice inventory.
+6. Run `cargo tree -e features`, `cargo deny check`, `cargo audit` and relevant tests when available.
+
+Never invent an API. Verify it against the exact version in `Cargo.lock` and local compiler errors/docs. If upstream documentation conflicts with the installed version, trust the locked version and record the discrepancy.
+
+## 5. Comments and documentation
+
+- Comments explain **why**, invariants, constraints, safety, protocol subtleties or non-obvious trade-offs. Do not narrate obvious syntax.
+- Public Rust items need useful rustdoc. Include behavior, errors, cancellation, units, invariants and examples where they help.
+- Keep module docs current when boundaries or data flow change.
+- A TODO must include a GitHub issue reference, for example `TODO(#123): ...`. Do not leave vague TODO/FIXME comments.
+- Update product/architecture/database/security docs when behavior or contracts change. Do not claim a feature exists before it does.
+- Never add generated API documentation or a report as a substitute for a meaningful explanation.
+
+## 6. Testing requirements
+
+- Add a failing regression test for a reproduced bug before or alongside the fix.
+- Add unit tests for domain rules and state transitions.
+- Add adapter integration tests for network, database and filesystem behavior.
+- Test failure and cancellation paths, not only the happy path.
+- Add property tests for parsers, range arithmetic, path normalization and quota calculations where useful.
+- Test restart/resume behavior and database migrations.
+- Do not make tests depend on public trackers, public torrents, or uncontrolled internet services.
+- Do not use copyrighted or unlicensed real-world payloads as fixtures. Generate tiny synthetic fixtures locally.
+- Run formatter, Clippy, relevant tests and documentation checks before finishing.
+- Report tests not run and the reason. Never claim a test passed if it was not executed.
+
+## 7. Git and pull-request behavior
+
+- Branch from the current up-to-date `main`, using `scripts/start-branch.sh`.
+- Use small, logical, Conventional Commit-style commits. A feature branch may contain many commits; each commit should describe one coherent step.
+- Do not amend, rebase, reset, force-push, delete branches, merge PRs or push to a remote unless the task explicitly authorizes that specific action.
+- A user request to implement code is not automatically permission to publish it. Use `scripts/open-pr.sh --push --create` only when explicitly authorized.
+- Never commit credentials, access tokens, private torrent URLs, personal downloads, databases, logs or test payloads.
+- PRs must explain the problem, approach, alternatives, tests, risks, docs changes and any AI assistance that materially affected design/implementation.
+- Do not self-approve or merge your own PR. Wait for human review when the workflow requires it.
+
+## 8. Required completion report
+
+Summarize:
+- behavior implemented and deliberately not implemented;
+- files changed and key design decisions;
+- tests/checks run with exact results;
+- risks, assumptions and follow-up issues;
+- commands needed to reproduce verification;
+- commit hashes and PR URL only when actually created.
+
+Never claim a push, PR, release, test, benchmark or security scan succeeded unless the command/result confirms it.

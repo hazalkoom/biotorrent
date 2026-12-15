@@ -1,0 +1,131 @@
+# Database design proposal
+
+**Database:** SQLite.  
+**Access layer:** choose SQLx or rusqlite after a focused migration/concurrency prototype; do not use both in the application.
+
+This is a logical model, not a final SQL migration. Final column types, constraints, indexes and cascade rules must be captured in actual migration files and integration-tested.
+
+## 1. Data principles
+
+- Persist metadata and state, not downloaded file contents.
+- Use stable UUID/ULID identifiers for application downloads; torrent info hash is a separate unique protocol identifier.
+- Store byte counters as integer bytes (`INTEGER`/`u64` mapping), never float.
+- Store UTC timestamps in a consistent representation (integer epoch milliseconds or RFC3339 text; choose one and document it before first migration).
+- Do not persist volatile peer telemetry at high frequency.
+- Avoid duplicating current state in several tables unless a transaction keeps it consistent.
+- Schema changes are additive migrations where possible; destructive changes need a backup/recovery plan.
+
+## 2. Core entities
+
+### `downloads`
+
+One row per user-visible transfer.
+
+Suggested columns: `id`, `kind` (`http`/`torrent`), `name`, `status`, `priority`, `save_directory`, `final_path` (nullable), `bytes_total` (nullable), `bytes_done`, `created_at`, `updated_at`, `started_at`, `completed_at`, `last_error_code` (nullable), `last_error_message` (sanitized nullable), `queue_position`, `scheduled_at` (nullable), `deleted_at` (nullable if soft deletion is chosen).
+
+Indexes: `(status, queue_position)`, `updated_at`, unique ID.
+
+### `http_downloads`
+
+One-to-one extension of `downloads`.
+
+Suggested columns: `download_id` FK, `source_url`, `effective_url`, `etag`, `last_modified`, `accept_ranges`, `expected_length`, `partial_path`, `resume_validator_kind`, `response_filename`, `last_http_status`, `content_type`.
+
+Security: URLs can contain credentials or signed query parameters. Restrict access to local DB, redact from logs and avoid including them in diagnostic exports by default.
+
+### `torrents`
+
+One-to-one extension of `downloads`.
+
+Suggested columns: `download_id` FK, `info_hash` unique, `magnet_uri` (optional and sensitive), `torrent_source_path` (nullable), `save_root`, `seeding_enabled`, `seed_started_at`, `engine_metadata_version`, `private_torrent` (nullable/known flag).
+
+Do not log or casually export magnet URIs or tracker URLs; some can embed passkeys.
+
+### `torrent_files`
+
+One row per file entry in torrent metadata.
+
+Suggested columns: `id`, `download_id` FK, `file_index`, `relative_path`, `length_bytes`, `bytes_done`, `selected`, `priority`, `progress_state`.
+
+Constraints: unique `(download_id, file_index)`. File paths are untrusted metadata and must be validated independently of database constraints.
+
+### `torrent_trackers`
+
+Optional persisted tracker configuration and last known state.
+
+Suggested columns: `id`, `download_id` FK, `tracker_url`, `tier`, `enabled`, `last_status`, `last_error_code`, `last_announce_at`.
+
+Avoid storing peer lists in this table. Consider whether tracker state is available from the selected torrent engine before implementing this table.
+
+### `download_events`
+
+Append-only user-visible history events, not per-chunk progress.
+
+Suggested columns: `id`, `download_id` FK nullable for global events, `event_type`, `occurred_at`, `summary`, `details_json` (sanitized, schema versioned).
+
+Examples: added, started, paused, resumed, completed, failed, removed, seeding-started, quota-paused.
+
+### `quota_usage`
+
+Aggregated transfer counters by time bucket, direction and source.
+
+Suggested columns: `bucket_start`, `bucket_duration`, `source_kind` (`http`, `torrent`, `other`), `direction` (`download`, `upload`), `bytes_total`.
+
+Unique key: `(bucket_start, bucket_duration, source_kind, direction)`. Increment in batches, not for every packet.
+
+### `schedules`
+
+User-defined schedule/rate profiles.
+
+Suggested columns: `id`, `name`, `enabled`, `weekdays_mask`, `start_local_time`, `end_local_time`, `timezone_id`, `download_limit_bytes_per_sec`, `upload_limit_bytes_per_sec`, `action` (`allow`, `pause`, `limited`), `priority`.
+
+Define behavior for schedules crossing midnight, daylight-saving transitions and timezone changes in application tests.
+
+### `settings`
+
+Key/value settings with a schema/version field, or typed tables for stable settings. Settings include theme, language, default download directory, global rate limits, queue concurrency, seeding default, quota thresholds, startup/tray preferences and remote access enabled state.
+
+Do not store secrets as plain settings.
+
+### `remote_credentials` (later)
+
+Suggested columns: `id`, `label`, `token_verifier`, `permissions_json`, `created_at`, `last_used_at`, `revoked_at`. Tokens are shown only at creation and stored as a verifier, not retrievable plaintext.
+
+## 3. Relationships
+
+```text
+downloads 1──0..1 http_downloads
+downloads 1──0..1 torrents
+downloads 1──0..N torrent_files
+downloads 1──0..N torrent_trackers
+downloads 1──0..N download_events
+quota_usage (aggregate counters, not a child of a download)
+schedules (global schedule rules)
+settings (global preferences)
+remote_credentials (later, optional)
+```
+
+## 4. Transaction boundaries
+
+- Adding a task: insert the download row and protocol-specific row in one transaction.
+- Removing a task: update/remove metadata and record the event in one transaction; file deletion is a separate filesystem operation with explicit user confirmation and recovery logging.
+- Completing a transfer: persist final state and event; only set completed after output finalization checks pass.
+- Quota counter increments: batch and upsert atomically.
+- Migrations: run before engines start; fail closed with a recoverable diagnostic if migration cannot complete.
+
+## 5. Retention and maintenance
+
+- User can clear history without deleting downloaded files.
+- Old telemetry/history retention should be configurable or bounded.
+- Run SQLite integrity checks as an optional diagnostics tool, not on every startup.
+- WAL checkpoint and vacuum behavior should be measured; avoid frequent full VACUUM.
+- Back up the database before migrations that rebuild tables.
+
+## 6. Questions before the first migration
+
+- SQLx vs rusqlite and async/sync access pattern.
+- Timestamp representation and timezone library.
+- Soft delete vs immediate metadata deletion.
+- Whether tracker URLs are persisted or re-derived from `.torrent`/magnet metadata.
+- Whether quota windows are daily, monthly or both in the initial UI.
+- Whether the history is event-sourced enough for UI needs; do not build a full event-sourcing system without a requirement.

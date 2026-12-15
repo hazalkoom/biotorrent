@@ -1,0 +1,109 @@
+# Testing strategy
+
+Testing is organized by risk and boundary. A green test suite is necessary but not sufficient; critical manual smoke tests are required before releases.
+
+## 1. Test pyramid
+
+### Unit tests (many, fast)
+
+Target pure domain/application rules:
+- Download state transitions and invalid transitions.
+- Queue order, priorities and concurrency slots.
+- Quota accounting, threshold behavior and monthly rollover.
+- Rate-limit arithmetic and byte/unit formatting.
+- Schedule evaluation across midnight, timezone changes and daylight-saving transitions.
+- HTTP range/validator decision logic.
+- File-name/path normalization and collision policy.
+- Retry/backoff and error classification.
+- Torrent file selection and priority mapping.
+
+Use table-driven tests and `proptest` for arithmetic/parser/path properties. Inject clocks rather than sleeping.
+
+### Integration tests (moderate)
+
+Use temporary directories and local-only fixtures:
+- SQLite migration from empty DB and previous schema version.
+- Repository transactions, uniqueness, recovery and concurrent access behavior.
+- HTTP server fixture that can return ETag, Last-Modified, Range/Content-Range, 200-on-range, 206, 416, redirects, truncated body, slow response, 429, 5xx and changed content.
+- HTTP resume after process/task interruption, validator mismatch and server ignoring Range.
+- Local torrent swarm with synthetic tiny payload and test-only local tracker/DHT setup where feasible. Do not depend on public trackers or uncontrolled peers.
+- Torrent restart, pause/resume, selected files, priority, seed-after-completion and remove-keep/delete behavior.
+- Filesystem failures: disk full simulation where practical, permissions, path traversal names, Windows reserved names and filename collisions.
+- Browser native-messaging frame parser and IPC authorization.
+
+### GUI component tests
+
+Use `egui_kittest` (if egui is selected) to verify accessible labels and user interactions:
+- Adding a URL/torrent.
+- Changing tabs/screens.
+- Pause/resume/remove confirmation.
+- Settings and quota controls.
+- Keyboard navigation and theme behavior.
+
+Use visual snapshots for stable high-value layouts only. Review every changed snapshot; never update snapshots blindly just to make tests pass.
+
+### End-to-end tests
+
+Automate the real application + local fixtures on Linux and Windows:
+1. Launch app with isolated app-data and download directories.
+2. Add a local HTTP URL and a synthetic local torrent.
+3. Verify progress and output bytes/hash.
+4. Pause and resume.
+5. Close/reopen and verify recovery.
+6. Change global/per-task speed settings and verify observed rate envelope within a tolerance.
+7. Reach quota threshold and verify warning/pause policy.
+8. Exercise remove with keep-data and delete-data paths.
+9. Enable LAN remote control and verify unauthorized requests are rejected.
+
+For native OS integration and browser extension, use platform-specific smoke tests; keep the main CI E2E suite deterministic.
+
+## 2. Regression policy
+
+Every bug fix must:
+1. Describe the original observable failure.
+2. Add a test that fails before the fix where practical.
+3. Fix the narrow cause.
+4. Keep the test permanently unless it is demonstrably redundant.
+5. Mention the regression test in the PR.
+
+Critical regressions: corrupted resume, incorrect range append, path traversal, data deletion, quota overrun policy, leaked remote access, unbounded resource use and lost DB state.
+
+## 3. Security testing
+
+- Fuzz `.torrent` bencode parser boundary if app code parses any input itself; otherwise fuzz our validation/conversion boundary and upstream adapter integration.
+- Fuzz magnet URI parsing and browser/remote JSON message parsers.
+- Test path traversal (`../`, absolute paths, drive prefixes, UNC paths, reserved device names, Unicode normalization, symlink/race cases).
+- Test remote API auth bypass, token revocation, request-size limits, origin/CORS policy and unsafe URL schemes.
+- Test secret redaction in structured logs and crash reports.
+- Run `cargo audit`, `cargo deny`, CodeQL and dependency update checks.
+- Threat-model new network listeners and OS integration.
+
+## 4. Performance tests
+
+Establish repeatable workloads and record environment/hardware:
+- Idle app open for 5 minutes; measure CPU/RSS and wakeups if available.
+- One HTTP stream at controlled fixture rate.
+- Multiple HTTP downloads at configured concurrency.
+- A small controlled torrent swarm with known payload size and peer count.
+- Many queued tasks with few active transfers.
+- Large torrent metadata/file lists.
+- Frequent progress updates and large peer list to measure GUI responsiveness.
+- Resume DB checkpoint overhead and shutdown/restart time.
+- Release binary/installer size and cold startup.
+
+Use Criterion for isolated algorithms and scripted end-to-end measurements for actual transfers. Do not compare numbers from different machines as if directly comparable. Store benchmark environment and baseline; investigate material regressions, but avoid flaky hard thresholds until enough stable measurements exist.
+
+## 5. Tools
+
+- `cargo test` initially; `cargo-nextest` for faster/reliable orchestration when the test suite grows. Nextest does not run doctests; run `cargo test --doc` separately.
+- `tempfile` for isolated filesystem tests.
+- `proptest` for properties.
+- `egui_kittest` for egui component interaction tests.
+- `cargo-llvm-cov` for coverage reports.
+- `cargo-mutants` for mutation testing of high-risk pure logic.
+- `cargo-fuzz` for parser and boundary fuzzing on supported Unix-like CI/nightly jobs.
+- Criterion for microbenchmarks.
+
+## 6. Merge gates
+
+At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs build, dependency/security checks. Feature PRs affecting platform code must compile/test on both Linux and Windows. Release candidates must pass cross-platform smoke tests and manual review of file association, tray, notifications, installer/uninstaller and browser native messaging where included.
