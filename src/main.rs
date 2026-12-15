@@ -18,15 +18,25 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Runs the initial tracer-bullet pipeline end-to-end without `unwrap()` or `expect()`.
-fn run() -> Result<(), rustorrent::domain::DomainError> {
+/// Wires the tracer-bullet application and either prints a headless `--summary` or opens the
+/// native `eframe` desktop window.
+fn run() -> Result<(), String> {
     let store = InMemoryStore::new();
     let mut service = AppService::new(store);
 
-    service.add_download("fedora-workstation.iso", DownloadKind::Http)?;
-    service.add_download("rustorrent-sample.torrent", DownloadKind::Torrent)?;
+    service
+        .add_download("fedora-workstation.iso", DownloadKind::Http)
+        .map_err(|err| err.to_string())?;
+    service
+        .add_download("rustorrent-sample.torrent", DownloadKind::Torrent)
+        .map_err(|err| err.to_string())?;
 
-    let summary = ui::render_summary(service.list_downloads());
-    print!("{summary}");
-    Ok(())
+    // `--summary` lets CI and headless terminals run a smoke check without X11/Wayland.
+    if std::env::args().any(|arg| arg == "--summary") {
+        let summary = ui::render_summary(service.list_downloads());
+        print!("{summary}");
+        return Ok(());
+    }
+
+    ui::gui::launch_window(service).map_err(|err| err.to_string())
 }

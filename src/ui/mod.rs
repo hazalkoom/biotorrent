@@ -3,6 +3,8 @@
 //! Functions and widgets here format or render immutable snapshots borrowed from the application
 //! layer. The UI layer must never perform blocking disk, database, or network I/O.
 
+pub mod gui;
+
 use std::fmt::Write;
 
 use crate::domain::Download;
