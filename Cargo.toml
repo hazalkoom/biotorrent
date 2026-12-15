@@ -6,3 +6,11 @@ description = "Cross-platform desktop download manager for HTTP/HTTPS and BitTor
 publish = false
 
 [dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
