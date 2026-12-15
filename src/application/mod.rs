@@ -3,8 +3,46 @@
 //! This layer orchestrates domain entities through abstract traits ("ports") such as
 //! [`DownloadStore`]. Because the application layer depends only on traits—not on SQLite,
 //! `reqwest`, or `librqbit`—we can swap storage or transfer engines without rewriting use cases.
+//!
+//! Express.js mental model:
+//! - [`DownloadStore`] is like a repository/DAO interface (`UserRepo`).
+//! - [`AppService`] is like your Express service layer (`downloadService.ts`), which validates
+//!   inputs and calls the repository, while keeping HTTP/UI framework details outside.
+
+use std::fmt;
 
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind};
+
+/// Errors returned by application-layer use cases.
+///
+/// Separating `AppError` from `DomainError` lets the application layer express "record not found"
+/// (a lookup concern) alongside pure domain validation/transition errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppError {
+    /// A domain invariant or state-transition rule failed.
+    Domain(DomainError),
+    /// No download with the given [`DownloadId`] exists in the store.
+    NotFound(DownloadId),
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Domain(err) => write!(f, "{err}"),
+            Self::NotFound(id) => write!(f, "download {id} was not found"),
+        }
+    }
+}
+
+impl std::error::Error for AppError {}
+
+// Implementing `From<DomainError>` lets us use `?` on functions returning `Result<_, DomainError>`
+// inside methods returning `Result<_, AppError>`.
+impl From<DomainError> for AppError {
+    fn from(err: DomainError) -> Self {
+        Self::Domain(err)
+    }
+}
 
 /// Persistence port for storing and retrieving download tasks.
 ///
@@ -19,6 +57,9 @@ pub trait DownloadStore {
 
     /// Returns a borrowed slice of all stored downloads.
     fn list(&self) -> &[Download];
+
+    /// Returns a mutable reference to the download with `id`, or `None` if it does not exist.
+    fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download>;
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -55,6 +96,30 @@ impl<S: DownloadStore> AppService<S> {
         Ok(id)
     }
 
+    /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
+    /// status transition is invalid.
+    pub fn start_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
+        download.start()?;
+        Ok(())
+    }
+
+    /// Transitions an existing download into [`crate::domain::DownloadStatus::Paused`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
+    /// status transition is invalid.
+    pub fn pause_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
+        download.pause()?;
+        Ok(())
+    }
+
     /// Returns all registered downloads as an immutable slice.
     pub fn list_downloads(&self) -> &[Download] {
         self.store.list()
@@ -64,6 +129,7 @@ impl<S: DownloadStore> AppService<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::DownloadStatus;
 
     /// Minimal fake store used purely to test [`AppService`] in isolation.
     #[derive(Default)]
@@ -84,6 +150,10 @@ mod tests {
 
         fn list(&self) -> &[Download] {
             &self.items
+        }
+
+        fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
+            self.items.iter_mut().find(|d| d.id() == id)
         }
     }
 
@@ -110,5 +180,37 @@ mod tests {
 
         assert_eq!(result, Err(DomainError::EmptyName));
         assert!(service.list_downloads().is_empty());
+    }
+
+    #[test]
+    fn start_and_pause_download_update_status() {
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("ubuntu.iso", DownloadKind::Http)
+            .expect("valid download");
+
+        service.start_download(id).expect("queued -> downloading");
+        assert_eq!(
+            service.list_downloads()[0].status(),
+            DownloadStatus::Downloading
+        );
+
+        service.pause_download(id).expect("downloading -> paused");
+        assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Paused);
+    }
+
+    #[test]
+    fn missing_download_id_returns_not_found() {
+        let mut service = AppService::new(TestStore::default());
+        let missing = DownloadId::new(99);
+
+        assert_eq!(
+            service.start_download(missing),
+            Err(AppError::NotFound(missing))
+        );
+        assert_eq!(
+            service.pause_download(missing),
+            Err(AppError::NotFound(missing))
+        );
     }
 }

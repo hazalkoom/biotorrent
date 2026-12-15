@@ -36,4 +36,8 @@ impl DownloadStore for InMemoryStore {
     fn list(&self) -> &[Download] {
         &self.downloads
     }
+
+    fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
+        self.downloads.iter_mut().find(|d| d.id() == id)
+    }
 }
