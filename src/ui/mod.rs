@@ -1,0 +1,59 @@
+//! Thin presentation layer.
+//!
+//! Functions and widgets here format or render immutable snapshots borrowed from the application
+//! layer. The UI layer must never perform blocking disk, database, or network I/O.
+
+use std::fmt::Write;
+
+use crate::domain::Download;
+
+/// Formats a concise human-readable summary of download tasks.
+///
+/// Borrows `&[Download]` (read-only slice) rather than taking ownership or cloning the list.
+/// Displays `"unknown"` when `bytes_total()` is `None` rather than pretending the size is `0`.
+pub fn render_summary(downloads: &[Download]) -> String {
+    if downloads.is_empty() {
+        return String::from("No downloads in queue.");
+    }
+
+    let mut out = String::from("Rustorrent downloads:\n");
+    for dl in downloads {
+        let total = match dl.bytes_total() {
+            Some(bytes) => format!("{bytes} B"),
+            None => String::from("unknown"),
+        };
+        // Writing into an in-memory `String` via `fmt::Write` cannot fail in practice,
+        // and using `let _ = ...` avoids `unwrap()` in runtime code.
+        let _ = writeln!(
+            out,
+            "  {} [{}] {} — {} ({} B / {})",
+            dl.id(),
+            dl.kind(),
+            dl.status(),
+            dl.name(),
+            dl.bytes_done(),
+            total
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{DownloadId, DownloadKind};
+
+    #[test]
+    fn render_summary_handles_empty_list() {
+        assert_eq!(render_summary(&[]), "No downloads in queue.");
+    }
+
+    #[test]
+    fn render_summary_formats_unknown_total_without_zero() {
+        let dl = Download::new(DownloadId::new(1), "sample.iso", DownloadKind::Http)
+            .expect("valid name");
+        let rendered = render_summary(&[dl]);
+
+        assert!(rendered.contains("#1 [HTTP] Queued — sample.iso (0 B / unknown)"));
+    }
+}
