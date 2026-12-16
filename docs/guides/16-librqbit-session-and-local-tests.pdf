@@ -1,0 +1,119 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3610 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 16: librqbit Session & Local Tests) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/6-torrent-engine | Mutex Guard Scope, Bencode Inspection, Synthetic Swarm) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 16: librqbit Session Adapter & Local Synthetic Tests) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (src/adapters/torrent/mod.rs: Implemented inspect_torrent_bytes and TorrentAdapter wrapping) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (librqbit::Session \(add_magnet, add_torrent_file, pause, resume, remove, stats_snapshot\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 549.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (src/adapters/mod.rs: Exposed pub mod torrent;.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.9 Td (tests/torrent_adapter.rs: Added 2 deterministic local tests using a tiny synthetic v1 bencode) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.9 Td (.torrent \(hello.txt, 11 bytes\) with DHT and trackers disabled.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 488.9 Td (2. Concurrency Rule: Never Hold a MutexGuard Across .await) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 476.0 m 558.0 476.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 463.0 Td (In TorrentAdapter, handles is a std::sync::Mutex<HashMap<DownloadId, usize>>. When we need to read) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 449.0 Td (or update it inside an async fn, we lock it inside a short { ... } block so the MutexGuard is) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 435.0 Td (dropped before any .await:) Tj ET
+0.95 0.96 0.98 rg
+54.0 315.4 504.0 101.6 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 315.4 504.0 101.6 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 404.0 Td (let rqbit_id = {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 392.8 Td (    let Ok\(mut map\) = self.handles.lock\(\) else {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 381.6 Td (        return Err\(String::from\("torrent handle map poisoned"\)\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 370.4 Td (    };) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 359.2 Td (    map.remove\(&id\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 348.0 Td (}; // MutexGuard dropped here!) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 336.8 Td () Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 325.6 Td (self.session.delete\(rqbit_id.into\(\), delete_files\).await?;) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 303.4 Td (Why? Holding a std::sync::Mutex across .await can deadlock the tokio thread pool if another task) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 289.4 Td (tries to lock the same mutex on that thread.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 256.4 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 243.5 m 558.0 243.5 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 230.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 230.5 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 214.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 214.5 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/16-librqbit-session-and-local-tests.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003947 00000 n 
+0000004093 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4142
+%%EOF

@@ -5,6 +5,7 @@
 
 pub mod http;
 pub mod persistence;
+pub mod torrent;
 
 use crate::application::DownloadStore;
 use crate::domain::{Download, DownloadId};
