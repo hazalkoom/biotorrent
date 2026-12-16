@@ -289,3 +289,65 @@ async fn existing_destination_file_is_never_overwritten() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn throttled_download_respects_configured_rate_limit() {
+    let payload = vec![0xABu8; 64 * 1024]; // 64 KiB
+    let expected = payload.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let _req = read_http_request(&mut socket).await;
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        socket.write_all(header.as_bytes()).await.expect("hdr");
+        for chunk in payload.chunks(8192) {
+            socket.write_all(chunk).await.expect("chunk");
+        }
+    });
+
+    let dir = temp_test_dir("throttled");
+    let downloader = HttpDownloader::new().expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (_rate_tx, rate_rx) = watch::channel(Some(128 * 1024)); // 128 KiB/s -> ~0.5s for 64 KiB
+    let (tx, _rx) = mpsc::channel(32);
+
+    let start = std::time::Instant::now();
+    let event = downloader
+        .download_with_limit(
+            DownloadId::new(6),
+            &format!("http://{addr}/throttled.bin"),
+            &dir,
+            "throttled.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            Some(rate_rx),
+            tx,
+        )
+        .await;
+    let elapsed = start.elapsed();
+
+    server.await.expect("server");
+    match event {
+        TransferEvent::Completed {
+            final_path,
+            bytes_total,
+            ..
+        } => {
+            assert_eq!(bytes_total, expected.len() as u64);
+            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+            assert!(
+                elapsed >= std::time::Duration::from_millis(250),
+                "expected throttled transfer >= 250ms, got {elapsed:?}"
+            );
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -110,7 +110,37 @@ impl HttpDownloader {
         save_dir: &Path,
         suggested_name: &str,
         resume_meta: HttpResumeMeta,
+        cancel_rx: watch::Receiver<bool>,
+        events_tx: mpsc::Sender<TransferEvent>,
+    ) -> TransferEvent {
+        self.download_with_limit(
+            id,
+            url,
+            save_dir,
+            suggested_name,
+            resume_meta,
+            cancel_rx,
+            None,
+            events_tx,
+        )
+        .await
+    }
+
+    /// Streams `url` into `save_dir` with an optional live speed limit (`bytes/sec`).
+    ///
+    /// When `rate_limit_rx` yields `Some(limit_bps)`, the worker paces chunk reads using a
+    /// sliding pacing window while keeping cancellation (`cancel_rx`) instantaneous via
+    /// `tokio::select!`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_with_limit(
+        &self,
+        id: DownloadId,
+        url: &str,
+        save_dir: &Path,
+        suggested_name: &str,
+        resume_meta: HttpResumeMeta,
         mut cancel_rx: watch::Receiver<bool>,
+        rate_limit_rx: Option<watch::Receiver<Option<u64>>>,
         events_tx: mpsc::Sender<TransferEvent>,
     ) -> TransferEvent {
         let terminal = self
@@ -121,6 +151,7 @@ impl HttpDownloader {
                 suggested_name,
                 resume_meta,
                 &mut cancel_rx,
+                rate_limit_rx.as_ref(),
                 &events_tx,
             )
             .await;
@@ -137,6 +168,7 @@ impl HttpDownloader {
         suggested_name: &str,
         resume_meta: HttpResumeMeta,
         cancel_rx: &mut watch::Receiver<bool>,
+        rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
         events_tx: &mpsc::Sender<TransferEvent>,
     ) -> TransferEvent {
         let parsed = match Url::parse(url.trim()) {
@@ -267,6 +299,8 @@ impl HttpDownloader {
 
         let mut last_tick = Instant::now();
         let mut bytes_since_tick: u64 = 0;
+        let mut pace_start = Instant::now();
+        let mut bytes_in_pace_window: u64 = 0;
 
         loop {
             if *cancel_rx.borrow() {
@@ -301,6 +335,36 @@ impl HttpDownloader {
                             let len = chunk.len() as u64;
                             bytes_done = bytes_done.saturating_add(len);
                             bytes_since_tick = bytes_since_tick.saturating_add(len);
+                            bytes_in_pace_window = bytes_in_pace_window.saturating_add(len);
+
+                            if let Some(limit_bps) = rate_limit_rx.and_then(|rx| *rx.borrow())
+                                && limit_bps > 0
+                            {
+                                let target = Duration::from_secs_f64(
+                                    bytes_in_pace_window as f64 / limit_bps as f64,
+                                );
+                                let elapsed_pace = pace_start.elapsed();
+                                if target > elapsed_pace {
+                                    let sleep_for = target - elapsed_pace;
+                                    tokio::select! {
+                                        _ = cancel_rx.changed() => {
+                                            if *cancel_rx.borrow() {
+                                                let _ = file.flush().await;
+                                                return TransferEvent::Paused {
+                                                    id,
+                                                    bytes_done,
+                                                    resume_meta: next_meta,
+                                                };
+                                            }
+                                        }
+                                        _ = tokio::time::sleep(sleep_for) => {}
+                                    }
+                                }
+                                if pace_start.elapsed() >= Duration::from_secs(1) {
+                                    pace_start = Instant::now();
+                                    bytes_in_pace_window = 0;
+                                }
+                            }
 
                             let elapsed = last_tick.elapsed();
                             if elapsed >= Duration::from_millis(150) {
