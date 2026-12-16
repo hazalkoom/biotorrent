@@ -14,6 +14,9 @@ use std::path::Path;
 
 use crate::adapters::http::{HttpResumeMeta, TransferEvent};
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaStatus, QuotaTracker, TrafficDirection};
+use crate::domain::schedule::{
+    LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday, evaluate_schedules,
+};
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -108,6 +111,9 @@ pub struct AppService<S: DownloadStore> {
     quota: QuotaTracker,
     quota_policy: QuotaPolicy,
     queue_policy: QueuePolicy,
+    seeding_policy: SeedingPolicy,
+    schedules: Vec<ScheduleRule>,
+    next_schedule_id: u64,
 }
 
 impl<S: DownloadStore> AppService<S> {
@@ -119,6 +125,9 @@ impl<S: DownloadStore> AppService<S> {
             quota,
             quota_policy: QuotaPolicy::default(),
             queue_policy: QueuePolicy::default(),
+            seeding_policy: SeedingPolicy::default(),
+            schedules: Vec::new(),
+            next_schedule_id: 1,
         }
     }
 
@@ -269,6 +278,52 @@ impl<S: DownloadStore> AppService<S> {
     /// Returns queued [`DownloadId`]s eligible to start under the current [`QueuePolicy`].
     pub fn next_queued_to_start(&self) -> Vec<DownloadId> {
         self.queue_policy.next_to_start(self.store.list())
+    }
+
+    /// Returns the active [`SeedingPolicy`].
+    pub const fn seeding_policy(&self) -> SeedingPolicy {
+        self.seeding_policy
+    }
+
+    /// Updates the post-completion [`SeedingPolicy`].
+    pub fn set_seeding_policy(&mut self, policy: SeedingPolicy) {
+        self.seeding_policy = policy;
+    }
+
+    /// Returns all configured [`ScheduleRule`]s.
+    pub fn schedules(&self) -> &[ScheduleRule] {
+        &self.schedules
+    }
+
+    /// Registers a new [`ScheduleRule`] and returns its assigned local ID.
+    pub fn add_schedule(&mut self, mut rule: ScheduleRule) -> u64 {
+        let id = self.next_schedule_id;
+        self.next_schedule_id += 1;
+        rule.id = id;
+        self.schedules.push(rule);
+        id
+    }
+
+    /// Toggles `enabled` on the schedule rule matching `id`.
+    pub fn toggle_schedule(&mut self, id: u64) {
+        if let Some(rule) = self.schedules.iter_mut().find(|r| r.id == id) {
+            rule.enabled = !rule.enabled;
+        }
+    }
+
+    /// Removes the schedule rule matching `id`, returning `true` if one was removed.
+    pub fn remove_schedule(&mut self, id: u64) -> bool {
+        if let Some(idx) = self.schedules.iter().position(|r| r.id == id) {
+            self.schedules.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Evaluates active schedule rules at `(weekday, time)`.
+    pub fn evaluate_schedule(&self, weekday: Weekday, time: LocalTime) -> ScheduleAction {
+        evaluate_schedules(&self.schedules, weekday, time)
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].
@@ -536,5 +591,36 @@ mod tests {
         assert_eq!(file_id, DownloadId::new(2));
         assert_eq!(service.list_downloads()[0].kind(), DownloadKind::Torrent);
         assert_eq!(service.list_downloads()[1].name(), "sample");
+    }
+
+    #[test]
+    fn seeding_policy_and_schedules_manage_rules_cleanly() {
+        use crate::domain::schedule::ALL_WEEKDAYS;
+
+        let mut service = AppService::new(TestStore::default());
+        assert_eq!(service.seeding_policy(), SeedingPolicy::SeedUntilStopped);
+        service.set_seeding_policy(SeedingPolicy::StopOnCompletion);
+        assert_eq!(service.seeding_policy(), SeedingPolicy::StopOnCompletion);
+
+        let id = service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Peak Pause"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(19, 0).expect("t"),
+            end: LocalTime::new(23, 0).expect("t"),
+            action: ScheduleAction::Pause,
+        });
+        assert_eq!(
+            service.evaluate_schedule(Weekday::Mon, LocalTime::new(20, 0).expect("t")),
+            ScheduleAction::Pause
+        );
+        service.toggle_schedule(id);
+        assert_eq!(
+            service.evaluate_schedule(Weekday::Mon, LocalTime::new(20, 0).expect("t")),
+            ScheduleAction::Allow
+        );
+        assert!(service.remove_schedule(id));
+        assert!(service.schedules().is_empty());
     }
 }

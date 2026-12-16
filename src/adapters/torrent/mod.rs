@@ -323,6 +323,27 @@ impl TorrentAdapter {
         })
     }
 
+    /// Returns sanitized [`TorrentFileEntry`] metadata for `id` if the torrent is resolved.
+    pub fn file_entries(&self, id: DownloadId) -> Option<Vec<TorrentFileEntry>> {
+        let rqbit_id = self.lookup_id(id)?;
+        let handle = self.session.get(rqbit_id.into())?;
+        let only_files = handle.only_files();
+        handle
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(index, info)| TorrentFileEntry {
+                        index,
+                        relative_path: sanitize_filename(&info.relative_filename.to_string_lossy()),
+                        length_bytes: info.len,
+                        selected: only_files.as_ref().is_none_or(|sel| sel.contains(&index)),
+                    })
+                    .collect()
+            })
+            .ok()
+    }
+
     fn lookup_id(&self, id: DownloadId) -> Option<usize> {
         self.handles
             .lock()
