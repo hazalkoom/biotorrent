@@ -17,6 +17,7 @@ use tokio::sync::{OnceCell, mpsc, watch};
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
 use crate::adapters::torrent::TorrentAdapter;
 use crate::application::{AppService, DownloadStore, RemoveMode};
+use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority, format_bytes};
 
 /// Left-sidebar navigation filter for the download list.
@@ -33,15 +34,18 @@ pub enum NavSection {
     Paused,
     /// Show finished downloads (`Completed`).
     Completed,
+    /// Dedicated Bandwidth & Quota configuration and counters screen.
+    Quota,
 }
 
 impl NavSection {
-    const ALL_SECTIONS: [Self; 5] = [
+    const ALL_SECTIONS: [Self; 6] = [
         Self::All,
         Self::Active,
         Self::Queued,
         Self::Paused,
         Self::Completed,
+        Self::Quota,
     ];
 
     const fn label(self) -> &'static str {
@@ -51,12 +55,13 @@ impl NavSection {
             Self::Queued => "Queued",
             Self::Paused => "Paused",
             Self::Completed => "Completed",
+            Self::Quota => "Bandwidth & Quota",
         }
     }
 
     const fn matches(self, status: DownloadStatus) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Quota => true,
             Self::Active => matches!(status, DownloadStatus::Downloading),
             Self::Queued => matches!(status, DownloadStatus::Queued),
             Self::Paused => matches!(status, DownloadStatus::Paused),
@@ -110,6 +115,9 @@ pub struct RustorrentApp<S: DownloadStore> {
     torrent_adapter: Arc<OnceCell<TorrentAdapter>>,
     event_tx: mpsc::Sender<TransferEvent>,
     event_rx: mpsc::Receiver<TransferEvent>,
+    rate_limit_tx: watch::Sender<Option<u64>>,
+    rate_limit_kbps_input: String,
+    quota_limit_mb_input: String,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
     resume_meta: HashMap<DownloadId, HttpResumeMeta>,
 }
@@ -118,6 +126,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
     /// Creates a new GUI state wrapping the given [`AppService`].
     pub fn new(service: AppService<S>) -> Self {
         let (event_tx, event_rx) = mpsc::channel(128);
+        let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
         let downloader = HttpDownloader::new().ok();
         Self {
@@ -136,6 +145,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
             torrent_adapter: Arc::new(OnceCell::new()),
             event_tx,
             event_rx,
+            rate_limit_tx,
+            rate_limit_kbps_input: String::new(),
+            quota_limit_mb_input: String::new(),
             active_cancels: HashMap::new(),
             resume_meta: HashMap::new(),
         }
@@ -163,11 +175,57 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 self.new_name.clear();
                 self.last_error = None;
                 self.selected_id = Some(id);
-                self.start_task(id);
+                self.start_next_queued();
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
             }
+        }
+    }
+
+    /// Updates the live global download speed cap (`bytes/sec`, or `None` for unlimited).
+    pub fn set_global_rate_limit(&mut self, limit: RateLimit) {
+        self.rate_limit_tx.send_replace(limit.as_option());
+    }
+
+    /// Starts queued tasks up to `QueuePolicy::max_concurrent` when quota allows.
+    pub fn start_next_queued(&mut self) {
+        if matches!(self.service.quota_status(), QuotaStatus::Exceeded { .. })
+            && self.service.quota_policy().auto_pause_on_limit
+        {
+            return;
+        }
+        for id in self.service.next_queued_to_start() {
+            self.start_task(id);
+        }
+    }
+
+    /// Pauses all active transfers when the monthly quota is exceeded and auto-pause is enabled.
+    pub fn enforce_quota_policy(&mut self) {
+        if !self.service.quota_policy().auto_pause_on_limit {
+            return;
+        }
+        if let QuotaStatus::Exceeded {
+            used_bytes,
+            limit_bytes,
+        } = self.service.quota_status()
+        {
+            let active_ids: Vec<DownloadId> = self
+                .service
+                .list_downloads()
+                .iter()
+                .filter(|d| d.status() == DownloadStatus::Downloading)
+                .map(Download::id)
+                .collect();
+            for id in active_ids {
+                self.cancel_task(id);
+                let _ = self.service.pause_download(id);
+            }
+            self.last_error = Some(format!(
+                "Monthly quota reached ({} / {}); active transfers paused.",
+                format_bytes(used_bytes),
+                format_bytes(limit_bytes)
+            ));
         }
     }
 
@@ -283,15 +341,17 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     .or_else(|| self.service.load_resume_meta(id))
                     .unwrap_or_default();
 
+                let rate_rx = self.rate_limit_tx.subscribe();
                 runtime.spawn(async move {
                     let _ = downloader
-                        .download(
+                        .download_with_limit(
                             id,
                             &source,
                             &save_dir,
                             &name,
                             resume_meta,
                             cancel_rx,
+                            Some(rate_rx),
                             events_tx,
                         )
                         .await;
@@ -379,7 +439,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 
     fn drain_transfer_events(&mut self) {
+        let mut saw_event = false;
         while let Ok(event) = self.event_rx.try_recv() {
+            saw_event = true;
             self.service.apply_transfer_event(&event);
             match event {
                 TransferEvent::Progress(_) => {}
@@ -399,6 +461,10 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     self.last_error = Some(error);
                 }
             }
+        }
+        if saw_event {
+            self.enforce_quota_policy();
+            self.start_next_queued();
         }
     }
 
@@ -470,14 +536,36 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 ui.separator();
 
                 for section in NavSection::ALL_SECTIONS {
-                    let count = self.count_for(section);
-                    let label = format!("{} ({count})", section.label());
+                    let label = if section == NavSection::Quota {
+                        String::from(section.label())
+                    } else {
+                        let count = self.count_for(section);
+                        format!("{} ({count})", section.label())
+                    };
                     if ui
                         .selectable_label(self.active_section == section, label)
                         .clicked()
                     {
                         self.active_section = section;
                     }
+                }
+
+                ui.separator();
+                let used = format_bytes(self.service.quota().total_bytes());
+                ui.label(format!("Session/Month: {used}"));
+                if let QuotaStatus::Warning {
+                    used_bytes,
+                    limit_bytes,
+                } = self.service.quota_status()
+                {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        format!(
+                            "Quota warning: {} / {}",
+                            format_bytes(used_bytes),
+                            format_bytes(limit_bytes)
+                        ),
+                    );
                 }
 
                 ui.separator();
@@ -578,8 +666,13 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 });
         }
 
-        // Main panel: search, save dir, inline add bar, remove confirmation, and filtered list.
+        // Main panel: either Bandwidth & Quota view or download list.
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.active_section == NavSection::Quota {
+                self.render_quota_panel(ui);
+                return;
+            }
+
             ui.horizontal(|ui| {
                 ui.label("Search:");
                 ui.text_edit_singleline(&mut self.search_query);
@@ -701,6 +794,105 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
     }
 }
 
+impl<S: DownloadStore> RustorrentApp<S> {
+    fn render_quota_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Bandwidth & Quota Controls");
+        ui.label("Application payload estimate -- may differ from your ISP meter.");
+        ui.separator();
+
+        let q = self.service.quota().clone();
+        ui.label(format!(
+            "HTTP Download: {}   |   HTTP Upload: {}",
+            format_bytes(q.http_down_bytes),
+            format_bytes(q.http_up_bytes)
+        ));
+        ui.label(format!(
+            "Torrent Download: {}   |   Torrent Upload: {}",
+            format_bytes(q.torrent_down_bytes),
+            format_bytes(q.torrent_up_bytes)
+        ));
+        ui.label(format!("Combined Total: {}", format_bytes(q.total_bytes())));
+
+        ui.separator();
+        ui.heading("Global Download Speed Limit");
+        ui.horizontal(|ui| {
+            let current = *self.rate_limit_tx.borrow();
+            if ui
+                .selectable_label(current.is_none(), "Unlimited")
+                .clicked()
+            {
+                self.set_global_rate_limit(RateLimit::unlimited());
+            }
+            for (label, bps) in [
+                ("500 KB/s", 500 * 1024),
+                ("1 MB/s", 1024 * 1024),
+                ("3.5 MB/s", 3584 * 1024),
+            ] {
+                if ui.selectable_label(current == Some(bps), label).clicked() {
+                    self.set_global_rate_limit(RateLimit::bytes_per_sec(bps));
+                }
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Custom KB/s (0 = unlimited):");
+            ui.text_edit_singleline(&mut self.rate_limit_kbps_input);
+            if ui.button("Apply Speed").clicked()
+                && let Ok(kbps) = self.rate_limit_kbps_input.trim().parse::<u64>()
+            {
+                self.set_global_rate_limit(RateLimit::bytes_per_sec(kbps.saturating_mul(1024)));
+            }
+        });
+
+        ui.separator();
+        ui.heading("Queue Concurrency & Monthly Quota");
+        ui.horizontal(|ui| {
+            ui.label("Max concurrent downloads:");
+            let cur_max = self.service.queue_policy().max_concurrent();
+            for n in [1usize, 2, 3, 5, 8] {
+                if ui.selectable_label(cur_max == n, format!("{n}")).clicked() {
+                    self.service.set_max_concurrent(n);
+                    self.start_next_queued();
+                }
+            }
+        });
+
+        let mut policy = self.service.quota_policy().clone();
+        ui.horizontal(|ui| {
+            ui.label("Monthly limit (MB, empty = unlimited):");
+            ui.text_edit_singleline(&mut self.quota_limit_mb_input);
+            if ui.button("Apply Quota").clicked() {
+                let trimmed = self.quota_limit_mb_input.trim();
+                if trimmed.is_empty() {
+                    policy.monthly_limit_bytes = None;
+                } else if let Ok(mb) = trimmed.parse::<u64>() {
+                    policy.monthly_limit_bytes = Some(mb.saturating_mul(1024 * 1024));
+                }
+                self.service.set_quota_policy(policy.clone());
+                self.enforce_quota_policy();
+            }
+        });
+
+        let mut auto_pause = policy.auto_pause_on_limit;
+        if ui
+            .checkbox(
+                &mut auto_pause,
+                "Automatically pause active transfers when quota is exceeded",
+            )
+            .changed()
+        {
+            policy.auto_pause_on_limit = auto_pause;
+            self.service.set_quota_policy(policy);
+            self.enforce_quota_policy();
+        }
+
+        if ui.button("Reset Quota Counters").clicked() {
+            self.service.reset_quota();
+            self.last_error = None;
+        }
+    }
+}
+
 /// Opens the native `eframe` desktop window and runs the event loop until closed.
 ///
 /// # Errors
@@ -805,5 +997,41 @@ mod tests {
         assert!(app.downloads().is_empty());
         assert_eq!(app.selected_id, None);
         assert_eq!(app.pending_remove, None);
+    }
+
+    #[test]
+    fn quota_auto_pause_pauses_active_transfers_when_exceeded() {
+        use crate::domain::quota::QuotaPolicy;
+
+        let mut service = AppService::new(InMemoryStore::new());
+        let id = service
+            .add_http_download("https://example.com/big.bin", None)
+            .expect("valid");
+        service.start_download(id).expect("start");
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: Some(1000),
+            warning_percent: 80,
+            auto_pause_on_limit: true,
+        });
+        service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 1200,
+            bytes_total: Some(5000),
+            speed_bytes_per_sec: 1000,
+        }));
+
+        let mut app = RustorrentApp::new(service);
+        app.enforce_quota_policy();
+
+        assert_eq!(app.downloads()[0].status(), DownloadStatus::Paused);
+        assert!(app.last_error().is_some());
+    }
+
+    #[test]
+    fn global_rate_limit_updates_watch_channel() {
+        let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(512 * 1024));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(512 * 1024));
     }
 }
