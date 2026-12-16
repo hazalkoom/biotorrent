@@ -1,0 +1,222 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4518 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 03: Domain Priority & Stop Transition) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/3-ui-shell-and-domain | #[default] Enums, &self vs &mut self, State Machine) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 03: Domain Priority & Stop State Transition) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (In src/domain/mod.rs, this commit adds:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 561.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 561.9 Td (pub enum Priority { Low, Normal, High } with #[default] on Normal.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 545.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.9 Td (priority: Priority field on Download, defaulting to Priority::Normal inside Download::new.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 529.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 529.9 Td (priority\(&self\) -> Priority and set_priority\(&mut self, priority: Priority\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 513.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 513.9 Td (stop\(&mut self\) -> Result<\(\), DomainError> enforcing valid state transitions into) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 499.9 Td (DownloadStatus::Stopped.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 479.9 Td (Why distinguish Stopped from Paused and Removed? In a download manager, Paused means "temporarily) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 465.9 Td (halt, ready to resume quickly", Stopped means "halt transfer and release network/file handles while) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 451.9 Td (keeping the task entry in the list", and Remove deletes the task from the queue \(with a separate) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 437.9 Td (choice to keep or delete files\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 404.9 Td (2. Rust Concepts Explained \(vs Express.js / TypeScript\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 392.0 m 558.0 392.0 l S
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 372.0 Td (#[derive\(Default\)] and #[default] on an enum) Tj ET
+0.95 0.96 0.98 rg
+54.0 267.0 504.0 90.4 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 267.0 504.0 90.4 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 344.4 Td (#[derive\(Debug, Clone, Copy, PartialEq, Eq, Default\)]) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 333.2 Td (pub enum Priority {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 322.0 Td (    Low,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 310.8 Td (    #[default]) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 299.6 Td (    Normal,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 288.4 Td (    High,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 277.2 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 255.0 Td (In TypeScript, you might write type Priority = 'low' | 'normal' | 'high' and a helper const) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 241.0 Td (DEFAULT_PRIORITY = 'normal'. In Rust, #[derive\(Default\)] + #[default] on the Normal variant lets any) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 227.0 Td (struct or test call Priority::default\(\) and get Priority::Normal in a type-safe way.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 198.0 Td (&self vs &mut self \(Read-Only vs Mutating Methods\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 179.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 179.4 Td (pub const fn priority\(&self\) -> Priority: takes &self \(immutable borrow\). Calling it cannot change) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 165.4 Td (Download.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 149.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 149.4 Td (pub fn set_priority\(&mut self, priority: Priority\): takes &mut self \(mutable borrow\). In Rust, you) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 135.4 Td (can only mutate a struct if you hold an exclusive &mut reference to it.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 119.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 119.4 Td (pub const fn: tells Rust this getter is so simple it can even be evaluated at compile time, with) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 105.4 Td (zero runtime cost.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 3490 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 03: Domain Priority & Stop Transition) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 731.0 Td (State Machine Invariants in stop\(&mut self\)) Tj ET
+0.95 0.96 0.98 rg
+54.0 570.0 504.0 146.4 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 570.0 504.0 146.4 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 703.4 Td (pub fn stop\(&mut self\) -> Result<\(\), DomainError> {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 692.2 Td (    match self.status {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 681.0 Td (        DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 669.8 Td (            self.status = DownloadStatus::Stopped;) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 658.6 Td (            Ok\(\(\)\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 647.4 Td (        }) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 636.2 Td (        from => Err\(DomainError::InvalidTransition {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 625.0 Td (            from,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 613.8 Td (            to: DownloadStatus::Stopped,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 602.6 Td (        }\),) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 591.4 Td (    }) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 580.2 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 558.0 Td (Compare this to an Express handler where someone sends PATCH /downloads/:id { status: "stopped" }.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 544.0 Td (Instead of blindly overwriting download.status = req.body.status, the domain entity itself decides) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 530.0 Td (which transitions are legal \(Queued, Downloading, Paused -> Stopped\) and returns) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 516.0 Td (Err\(DomainError::InvalidTransition\) for Completed, Stopped, or Failed.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 483.0 Td (3. Unit Tests Added) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 470.1 m 558.0 470.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.1 Td (new_download_starts_queued_with_trimmed_name now asserts dl.priority\(\) == Priority::Normal.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 441.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 441.1 Td (set_priority_updates_task_priority verifies updating to High and Low.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 425.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 425.1 Td (stop_transitions_from_active_and_paused_states_and_rejects_stopped verifies Downloading ->) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 411.1 Td (Stopped, Paused -> Stopped, and that stopping an already Stopped task returns) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 397.1 Td (Err\(DomainError::InvalidTransition\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 366.1 Td (4. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 353.3 m 558.0 353.3 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 340.3 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 340.3 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 324.3 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 324.3 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/03-domain-priority-and-stop.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000004861 00000 n 
+0000005007 00000 n 
+0000008549 00000 n 
+0000008695 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+8744
+%%EOF

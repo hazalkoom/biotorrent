@@ -78,6 +78,31 @@ impl fmt::Display for DownloadStatus {
     }
 }
 
+/// Queue scheduling priority for a download task.
+///
+/// `#[derive(Default)]` paired with `#[default]` on [`Priority::Normal`] lets structs and tests
+/// construct a default priority without hardcoding a magic number or string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Priority {
+    /// Background priority; yields queue slots to normal and high-priority tasks.
+    Low,
+    /// Standard priority assigned to newly added downloads.
+    #[default]
+    Normal,
+    /// Elevated priority; scheduled ahead of normal and low-priority tasks.
+    High,
+}
+
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Low => write!(f, "Low"),
+            Self::Normal => write!(f, "Normal"),
+            Self::High => write!(f, "High"),
+        }
+    }
+}
+
 /// Errors produced when constructing or mutating domain entities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {
@@ -115,6 +140,7 @@ pub struct Download {
     name: String,
     kind: DownloadKind,
     status: DownloadStatus,
+    priority: Priority,
     // Always store byte counts as unsigned integers (`u64`), never floats, to avoid rounding drift.
     bytes_done: u64,
     // `Option<u64>` distinguishes "unknown total size" (`None`) from "0 bytes" (`Some(0)`).
@@ -145,6 +171,7 @@ impl Download {
             name: trimmed,
             kind,
             status: DownloadStatus::Queued,
+            priority: Priority::default(),
             bytes_done: 0,
             bytes_total: None,
         })
@@ -168,6 +195,16 @@ impl Download {
     /// Returns the current lifecycle status.
     pub const fn status(&self) -> DownloadStatus {
         self.status
+    }
+
+    /// Returns the task's queue priority.
+    pub const fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// Updates the task's queue priority.
+    pub fn set_priority(&mut self, priority: Priority) {
+        self.priority = priority;
     }
 
     /// Returns the number of payload bytes downloaded so far.
@@ -221,6 +258,29 @@ impl Download {
             }),
         }
     }
+
+    /// Transitions the task into [`DownloadStatus::Stopped`] while keeping it in the list.
+    ///
+    /// Unlike `remove`, stopping halts transfer activity without deleting task metadata or files.
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Downloading`], or
+    /// [`DownloadStatus::Paused`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTransition`] if the task is already stopped, completed,
+    /// or failed.
+    pub fn stop(&mut self) -> Result<(), DomainError> {
+        match self.status {
+            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {
+                self.status = DownloadStatus::Stopped;
+                Ok(())
+            }
+            from => Err(DomainError::InvalidTransition {
+                from,
+                to: DownloadStatus::Stopped,
+            }),
+        }
+    }
 }
 
 // `#[cfg(test)]` ensures unit tests are compiled and run only during `cargo test`,
@@ -238,8 +298,44 @@ mod tests {
         assert_eq!(dl.name(), "ubuntu.iso");
         assert_eq!(dl.kind(), DownloadKind::Http);
         assert_eq!(dl.status(), DownloadStatus::Queued);
+        assert_eq!(dl.priority(), Priority::Normal);
         assert_eq!(dl.bytes_done(), 0);
         assert_eq!(dl.bytes_total(), None);
+    }
+
+    #[test]
+    fn set_priority_updates_task_priority() {
+        let mut dl = Download::new(DownloadId::new(1), "debian.iso", DownloadKind::Http)
+            .expect("valid name");
+
+        dl.set_priority(Priority::High);
+        assert_eq!(dl.priority(), Priority::High);
+
+        dl.set_priority(Priority::Low);
+        assert_eq!(dl.priority(), Priority::Low);
+    }
+
+    #[test]
+    fn stop_transitions_from_active_and_paused_states_and_rejects_stopped() {
+        let mut dl =
+            Download::new(DownloadId::new(1), "arch.iso", DownloadKind::Http).expect("valid name");
+        dl.start().expect("queued -> downloading");
+        dl.stop().expect("downloading -> stopped");
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
+
+        assert_eq!(
+            dl.stop(),
+            Err(DomainError::InvalidTransition {
+                from: DownloadStatus::Stopped,
+                to: DownloadStatus::Stopped,
+            })
+        );
+
+        let mut paused = Download::new(DownloadId::new(2), "nix.torrent", DownloadKind::Torrent)
+            .expect("valid name");
+        paused.pause().expect("queued -> paused");
+        paused.stop().expect("paused -> stopped");
+        assert_eq!(paused.status(), DownloadStatus::Stopped);
     }
 
     #[test]
