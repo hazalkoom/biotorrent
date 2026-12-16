@@ -1,0 +1,357 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R] /Count 3 >>
+endobj
+5 0 obj
+<< /Length 5398 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 01: Rustorrent Foundation & Architecture) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.0.1 | Tracer-Bullet Layers, Rust Syntax vs Express.js, and PDF Generator) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 01: Rustorrent Foundation & Tracer-Bullet Architecture) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit & Milestone Built) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (Milestone 0.0.1 established the Rust package \(Cargo.toml\), toolchain pinning \(rust-toolchain.toml,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 565.9 Td (rustfmt.toml\), license/security policy \(deny.toml\), and a 4-layer tracer-bullet skeleton) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 551.9 Td (\(src/lib.rs, src/domain/, src/application/, src/adapters/, src/ui/, src/main.rs\). This commit adds) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 537.9 Td (scripts/make-guide-pdf.py so every commit can generate a self-contained PDF study guide in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 523.9 Td (docs/guides/.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 501.9 Td (Why tracer-bullet architecture instead of putting everything in main.rs? In an Express.js app,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 487.9 Td (putting SQL queries, validation, and HTML rendering inside app.get\('/downloads', ...\) works for 50) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 473.9 Td (lines, then becomes impossible to test or swap later. By wiring all 4 layers from day one with) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 459.9 Td (minimal code, we can test business rules without a GUI or database, and swap InMemoryStore for) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 445.9 Td (SQLite later without touching domain/ or ui/.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 412.9 Td (2. Node.js / Express.js to Rust Cheat Sheet) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 400.0 m 558.0 400.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 387.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 387.0 Td (Cargo.toml ~= package.json: Declares package name, version, Rust edition \(2024\), and dependencies) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 373.0 Td (\(eframe\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 357.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 357.0 Td (Cargo.lock ~= package-lock.json: Pins exact transitive crate versions so CI and your machine build) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 343.0 Td (the exact same code.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 327.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 327.0 Td (mod and pub ~= ES import / export: In Rust, everything is private by default. pub mod domain; in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 313.0 Td (src/lib.rs exports the domain folder; pub fn exports a function.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 297.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 297.0 Td (struct + impl ~= JavaScript class: struct Download { ... } defines the data fields \(like) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 283.0 Td (constructor properties\), and impl Download { ... } attaches methods to that struct.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 267.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 267.0 Td (enum ~= TypeScript discriminated union: enum DownloadStatus { Queued, Downloading, Paused, ... }) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 253.0 Td (lists every possible state. The compiler forces you to handle every case in a match expression.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 237.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 237.0 Td (trait ~= TypeScript interface: pub trait DownloadStore defines method signatures \(next_id, save,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 223.0 Td (list, get_mut\) without picking an implementation \(memory vs SQLite\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 207.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 207.0 Td (Option<T> ~= T | null | undefined: Rust has no null. bytes_total: Option<u64> is either Some\(1024\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 193.0 Td (or None \(unknown size\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 177.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 177.0 Td (Result<T, E> and ? ~= Explicit error return instead of throw: Functions return Ok\(value\) or) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 163.0 Td (Err\(error\). Putting ? at the end of a call means: "if it returned Err, return that Err immediately) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 149.0 Td (from this function.") Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 133.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 133.0 Td (#[derive\(Debug, Clone, Copy, PartialEq, Eq\)] ~= Auto-generated boilerplate: The compiler writes) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 119.0 Td (toString\(\) \(Debug\), === \(PartialEq\), and value-copying \(Clone/Copy\) for you.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 88.0 Td (3. Layer-by-Layer Code Walkthrough) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 75.1 m 558.0 75.1 l S
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 3) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 5196 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 01: Rustorrent Foundation & Architecture) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 731.0 Td (Layer 1: Domain \(src/domain/mod.rs\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 712.4 Td (Pure business rules with zero I/O and zero external crates. Think of this as your pure TypeScript) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 698.4 Td (models and state machine.) Tj ET
+0.95 0.96 0.98 rg
+54.0 646.0 504.0 34.4 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 646.0 504.0 34.4 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 667.4 Td (#[derive\(Debug, Clone, Copy, PartialEq, Eq, Hash\)]) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 656.2 Td (pub struct DownloadId\(u64\);) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 634.0 Td (This is the "newtype" pattern. Instead of passing raw u64 numbers everywhere \(where you could) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 620.0 Td (accidentally pass a byte count as an ID\), wrapping u64 in DownloadId\(u64\) makes the compiler reject) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 606.0 Td (type mismatches at compile time.) Tj ET
+0.95 0.96 0.98 rg
+54.0 441.6 504.0 146.4 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 441.6 504.0 146.4 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 575.0 Td (pub fn new\() Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 563.8 Td (    id: DownloadId,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 552.6 Td (    name: impl Into<String>,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 541.4 Td (    kind: DownloadKind,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 530.2 Td (\) -> Result<Self, DomainError> {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 519.0 Td (    let trimmed = name.into\(\).trim\(\).to_string\(\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 507.8 Td (    if trimmed.is_empty\(\) {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 496.6 Td (        return Err\(DomainError::EmptyName\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 485.4 Td (    }) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 474.2 Td (    Ok\(Self { id, name: trimmed, kind, status: DownloadStatus::Queued, bytes_done: 0, ) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 463.0 Td (bytes_total: None }\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 451.8 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 429.6 Td (Key design invariants in Download:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 411.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 411.6 Td (Fields are private so no outside code can set status = Completed or name = "" directly.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 395.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 395.6 Td (bytes_done is u64 \(unsigned integer bytes\), never f64, preventing floating-point rounding drift.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 379.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 379.6 Td (start\(&mut self\) and pause\(&mut self\) enforce valid state transitions via match self.status,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 365.6 Td (returning Err\(DomainError::InvalidTransition { from, to }\) on illegal jumps.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 338.6 Td (Layer 2: Application \(src/application/mod.rs\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 320.0 Td (Equivalent to your Express.js service layer \(downloadService.ts\). It owns a generic store: S where) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 306.0 Td (S: DownloadStore.) Tj ET
+0.95 0.96 0.98 rg
+54.0 164.0 504.0 124.0 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 164.0 504.0 124.0 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 275.0 Td (pub trait DownloadStore {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 263.8 Td (    fn next_id\(&mut self\) -> DownloadId;) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 252.6 Td (    fn save\(&mut self, download: Download\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 241.4 Td (    fn list\(&self\) -> &[Download];) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 230.2 Td (    fn get_mut\(&mut self, id: DownloadId\) -> Option<&mut Download>;) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 219.0 Td (}) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 207.8 Td () Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 196.6 Td (pub struct AppService<S: DownloadStore> {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 185.4 Td (    store: S,) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 174.2 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 152.0 Td (Why <S: DownloadStore>? In Node/TS you might pass { store: DownloadRepo } via dependency injection.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 138.0 Td (In Rust, <S: DownloadStore> lets AppService accept InMemoryStore in production today, TestStore in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 124.0 Td (unit tests, and SqliteStore in Milestone 0.0.4 with zero heap allocation or interface overhead.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 95.0 Td (Layer 3: Adapters \(src/adapters/mod.rs\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 76.5 Td (Equivalent to your DAO / repository implementation \(inMemoryDownloadRepo.ts\). InMemoryStore holds) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 3) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Length 4406 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 01: Rustorrent Foundation & Architecture) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 738.0 Td (next_raw_id: u64 and downloads: Vec<Download> \(like a JS array Download[]\) and implements) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 724.0 Td (DownloadStore.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 695.0 Td (Layer 4: UI & Entry Point \(src/ui/mod.rs, src/ui/gui.rs, src/main.rs\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 676.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 676.4 Td (src/ui/mod.rs provides render_summary\(downloads: &[Download]\) -> String. Notice &[Download]: this) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 662.4 Td (is a read-only borrowed slice. In JS, passing an array passes a mutable reference; in Rust,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 648.4 Td (&[Download] guarantees the UI cannot mutate or delete items while formatting them.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 632.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 632.4 Td (src/ui/gui.rs implements eframe::App::ui \(immediate-mode GUI\). Every frame, it renders the form) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 618.4 Td (and list, collects at most one RowAction \(Start\(id\) or Pause\(id\)\), and applies it to self.service) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 604.4 Td (after the immutable borrow of list_downloads\(\) ends.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 588.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 588.4 Td (src/main.rs returns ExitCode instead of using .unwrap\(\). In Rust, .unwrap\(\) crashes the process) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 574.4 Td (\(like an uncaught exception\). Using if let Err\(err\) = run\(\) prints a clean message to stderr and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 560.4 Td (exits with code 1.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 529.4 Td (4. How scripts/make-guide-pdf.py Works) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 516.5 m 558.0 516.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 503.5 Td (The PDF generator uses only Python 3's standard library \(re, textwrap, pathlib, argparse\). It parses) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 489.5 Td (headings \(#, ##, ###\), paragraphs, bullet lists, and fenced code blocks, lays them out onto US) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 475.5 Td (Letter \(612 x 792 pt\) pages using PDF 1.4 drawing operators \(BT ... Tj ET for text, re f for shaded) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 461.5 Td (code boxes, m ... l S for divider lines\), and writes a valid xref table and trailer so any PDF) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 447.5 Td (reader or Ghostscript \(gs\) can open it.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 414.5 Td (5. Verification Commands) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 401.7 m 558.0 401.7 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 388.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 388.7 Td (cargo fmt --all -- --check -- verifies formatting matches rustfmt.toml.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 372.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 372.7 Td (cargo clippy --workspace --all-targets -- -D warnings -- runs Rust's linter and fails on any) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 358.7 Td (warning.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 342.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 342.7 Td (cargo test --workspace -- runs all unit tests \(#[cfg\(test\)] mod tests\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 326.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 326.7 Td (RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps -- verifies every public item has valid) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 312.7 Td (doc comments.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 296.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 296.7 Td (cargo run -- --summary -- runs the headless tracer-bullet smoke check.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 280.7 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 280.7 Td (gs -o /dev/null -sDEVICE=nullpage docs/guides/01-foundation-and-pdf-generator.pdf -- validates PDF) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 266.7 Td (structure.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 3 of 3) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 9 0 R >>
+endobj
+11 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000298 00000 n 
+0000005748 00000 n 
+0000005894 00000 n 
+0000011142 00000 n 
+0000011288 00000 n 
+0000015746 00000 n 
+0000015893 00000 n 
+trailer
+<< /Size 12 /Root 11 0 R >>
+startxref
+15943
+%%EOF
