@@ -115,6 +115,10 @@ pub enum DomainError {
     InvalidUrl(String),
     /// A URL used a scheme other than `http` or `https`.
     UnsupportedScheme(String),
+    /// A magnet URI was missing the `magnet:?` prefix or `xt=urn:btih:`/`btmh:` topic.
+    InvalidMagnet(String),
+    /// A `.torrent` file path was empty or did not end with `.torrent`.
+    InvalidTorrentPath(String),
     /// A requested state transition is not permitted from the current status.
     InvalidTransition {
         /// Status before the attempted transition.
@@ -135,11 +139,29 @@ impl fmt::Display for DomainError {
                     "unsupported URL scheme '{scheme}'; only http and https are allowed"
                 )
             }
+            Self::InvalidMagnet(msg) => write!(f, "invalid magnet URI: {msg}"),
+            Self::InvalidTorrentPath(msg) => write!(f, "invalid .torrent path: {msg}"),
             Self::InvalidTransition { from, to } => {
                 write!(f, "cannot transition download from {from} to {to}")
             }
         }
     }
+}
+
+/// Metadata for a single file inside a BitTorrent payload, owned by our domain layer.
+///
+/// Keeping this struct in `domain` lets the UI and application inspect/select torrent files
+/// without importing `librqbit` types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentFileEntry {
+    /// Zero-based file index inside the torrent metadata.
+    pub index: usize,
+    /// Sanitized relative path inside the torrent's save root.
+    pub relative_path: String,
+    /// File size in bytes.
+    pub length_bytes: u64,
+    /// Whether this file is selected for download.
+    pub selected: bool,
 }
 
 impl std::error::Error for DomainError {}
@@ -237,6 +259,106 @@ impl Download {
             status: DownloadStatus::Queued,
             priority: Priority::default(),
             source_url: Some(parsed.to_string()),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates a BitTorrent download task from a magnet URI (`magnet:?xt=urn:btih:...`).
+    ///
+    /// Security: magnet URIs can embed tracker passkeys, so callers must never log the raw URI.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidMagnet`] if the URI lacks `magnet:?` or a valid `xt=`
+    /// BitTorrent info-hash prefix.
+    pub fn with_magnet(id: DownloadId, magnet_uri: &str) -> Result<Self, DomainError> {
+        let trimmed = magnet_uri.trim();
+        if !trimmed.starts_with("magnet:?") {
+            return Err(DomainError::InvalidMagnet(String::from(
+                "must start with 'magnet:?'",
+            )));
+        }
+
+        let parsed =
+            Url::parse(trimmed).map_err(|err| DomainError::InvalidMagnet(err.to_string()))?;
+
+        let mut has_bt_xt = false;
+        let mut display_name: Option<String> = None;
+        for (key, value) in parsed.query_pairs() {
+            if key == "xt" {
+                let lower = value.to_ascii_lowercase();
+                if lower.starts_with("urn:btih:") || lower.starts_with("urn:btmh:") {
+                    has_bt_xt = true;
+                }
+            } else if key == "dn" && !value.trim().is_empty() {
+                display_name = Some(value.into_owned());
+            }
+        }
+
+        if !has_bt_xt {
+            return Err(DomainError::InvalidMagnet(String::from(
+                "missing 'xt=urn:btih:' or 'xt=urn:btmh:' info hash",
+            )));
+        }
+
+        let safe_name = display_name
+            .as_deref()
+            .map(sanitize_filename)
+            .unwrap_or_else(|| String::from("magnet-download"));
+
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Torrent,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(trimmed.to_string()),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates a BitTorrent download task from a local `.torrent` file path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is empty or does not have a
+    /// `.torrent` extension.
+    pub fn with_torrent_file(id: DownloadId, path: &Path) -> Result<Self, DomainError> {
+        let raw = path.to_string_lossy().trim().to_string();
+        if raw.is_empty() {
+            return Err(DomainError::InvalidTorrentPath(String::from(
+                "path must not be empty",
+            )));
+        }
+        let is_torrent_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
+        if !is_torrent_ext {
+            return Err(DomainError::InvalidTorrentPath(String::from(
+                "file must have a .torrent extension",
+            )));
+        }
+
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("torrent-download");
+        let safe_name = sanitize_filename(stem);
+
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Torrent,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(raw),
             bytes_done: 0,
             bytes_total: None,
             speed_bytes_per_sec: 0,
@@ -712,5 +834,39 @@ mod tests {
         assert_eq!(format_bytes(500), "500 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
+    }
+
+    #[test]
+    fn with_magnet_parses_dn_and_rejects_invalid_uris() {
+        let dl = Download::with_magnet(
+            DownloadId::new(1),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20ISO",
+        )
+        .expect("valid magnet");
+        assert_eq!(dl.kind(), DownloadKind::Torrent);
+        assert_eq!(dl.name(), "Ubuntu ISO");
+
+        assert!(matches!(
+            Download::with_magnet(DownloadId::new(2), "https://example.com/file.iso"),
+            Err(DomainError::InvalidMagnet(_))
+        ));
+        assert!(matches!(
+            Download::with_magnet(DownloadId::new(3), "magnet:?dn=NoHash"),
+            Err(DomainError::InvalidMagnet(_))
+        ));
+    }
+
+    #[test]
+    fn with_torrent_file_validates_extension_and_sanitizes_name() {
+        let dl =
+            Download::with_torrent_file(DownloadId::new(1), Path::new("/tmp/debian-12.torrent"))
+                .expect("valid torrent path");
+        assert_eq!(dl.kind(), DownloadKind::Torrent);
+        assert_eq!(dl.name(), "debian-12");
+
+        assert!(matches!(
+            Download::with_torrent_file(DownloadId::new(2), Path::new("/tmp/notes.txt")),
+            Err(DomainError::InvalidTorrentPath(_))
+        ));
     }
 }

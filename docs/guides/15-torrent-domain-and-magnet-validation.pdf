@@ -1,0 +1,111 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3097 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 15: Magnet & .torrent Domain Validation) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/6-torrent-engine | TorrentFileEntry, with_magnet, with_torrent_file) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 15: Domain Magnet & .torrent Validation) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (src/domain/mod.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.9 Td (Added DomainError::InvalidMagnet and DomainError::InvalidTorrentPath.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 547.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.9 Td (Added TorrentFileEntry \(index, relative_path, length_bytes, selected\) in domain/ so the rest of) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.9 Td (the app never depends on librqbit types.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 517.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 517.9 Td (Added Download::with_magnet\(id, magnet_uri\) \(validates magnet:? and xt=urn:btih:/btmh:, extracts) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 503.9 Td (URL-decoded dn= name, sanitizes it\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 487.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.9 Td (Added Download::with_torrent_file\(id, path\) \(validates .torrent extension, derives sanitized) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.9 Td (display name\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.9 Td (src/application/mod.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 441.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 441.9 Td (Added AppService::add_magnet_download and AppService::add_torrent_file_download.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 410.9 Td (2. Security & Privacy Note) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 398.0 m 558.0 398.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 385.0 Td (Magnet URIs can embed private tracker passkeys or secret query parameters. That is why domain parses) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 371.0 Td (dn= safely without logging the raw magnet string.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 338.0 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 325.1 m 558.0 325.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 312.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 312.1 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 296.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 296.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/15-torrent-domain-and-magnet-validation.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003434 00000 n 
+0000003580 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3629
+%%EOF

@@ -10,6 +10,7 @@
 //!   inputs and calls the repository, while keeping HTTP/UI framework details outside.
 
 use std::fmt;
+use std::path::Path;
 
 use crate::adapters::http::{HttpResumeMeta, TransferEvent};
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
@@ -136,6 +137,30 @@ impl<S: DownloadStore> AppService<S> {
     ) -> Result<DownloadId, DomainError> {
         let id = self.store.next_id();
         let download = Download::with_url(id, url, name_override)?;
+        self.store.save(download);
+        Ok(id)
+    }
+
+    /// Validates a magnet URI and registers a new BitTorrent download task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidMagnet`] if the magnet URI is invalid.
+    pub fn add_magnet_download(&mut self, magnet_uri: &str) -> Result<DownloadId, DomainError> {
+        let id = self.store.next_id();
+        let download = Download::with_magnet(id, magnet_uri)?;
+        self.store.save(download);
+        Ok(id)
+    }
+
+    /// Validates a local `.torrent` path and registers a new BitTorrent download task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is invalid.
+    pub fn add_torrent_file_download(&mut self, path: &Path) -> Result<DownloadId, DomainError> {
+        let id = self.store.next_id();
+        let download = Download::with_torrent_file(id, path)?;
         self.store.save(download);
         Ok(id)
     }
@@ -419,5 +444,23 @@ mod tests {
             DownloadStatus::Completed
         );
         assert_eq!(service.list_downloads()[0].bytes_done(), 1024);
+    }
+
+    #[test]
+    fn add_magnet_and_torrent_file_register_torrent_tasks() {
+        let mut service = AppService::new(TestStore::default());
+        let mag_id = service
+            .add_magnet_download(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample",
+            )
+            .expect("valid magnet");
+        let file_id = service
+            .add_torrent_file_download(Path::new("/tmp/sample.torrent"))
+            .expect("valid torrent path");
+
+        assert_eq!(mag_id, DownloadId::new(1));
+        assert_eq!(file_id, DownloadId::new(2));
+        assert_eq!(service.list_downloads()[0].kind(), DownloadKind::Torrent);
+        assert_eq!(service.list_downloads()[1].name(), "sample");
     }
 }
