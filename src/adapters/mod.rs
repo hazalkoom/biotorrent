@@ -40,4 +40,11 @@ impl DownloadStore for InMemoryStore {
     fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
         self.downloads.iter_mut().find(|d| d.id() == id)
     }
+
+    fn remove(&mut self, id: DownloadId) -> Option<Download> {
+        self.downloads
+            .iter()
+            .position(|d| d.id() == id)
+            .map(|idx| self.downloads.remove(idx))
+    }
 }

@@ -11,7 +11,19 @@
 
 use std::fmt;
 
-use crate::domain::{DomainError, Download, DownloadId, DownloadKind};
+use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
+
+/// Explicit user choice for what happens to downloaded files when removing a task.
+///
+/// Using a two-variant `enum` instead of a `delete_files: bool` parameter prevents callers
+/// from accidentally passing `true` vs `false` backwards at call sites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveMode {
+    /// Remove the task entry from the queue while keeping any files on disk.
+    KeepFiles,
+    /// Remove the task entry and delete any associated files on disk (wired in 0.0.3+).
+    DeleteFiles,
+}
 
 /// Errors returned by application-layer use cases.
 ///
@@ -60,6 +72,9 @@ pub trait DownloadStore {
 
     /// Returns a mutable reference to the download with `id`, or `None` if it does not exist.
     fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download>;
+
+    /// Removes and returns the download with `id`, or `None` if it does not exist.
+    fn remove(&mut self, id: DownloadId) -> Option<Download>;
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -120,6 +135,45 @@ impl<S: DownloadStore> AppService<S> {
         Ok(())
     }
 
+    /// Transitions an existing download into [`crate::domain::DownloadStatus::Stopped`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
+    /// status transition is invalid.
+    pub fn stop_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
+        download.stop()?;
+        Ok(())
+    }
+
+    /// Updates the queue [`Priority`] of an existing download.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist.
+    pub fn set_priority(&mut self, id: DownloadId, priority: Priority) -> Result<(), AppError> {
+        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
+        download.set_priority(priority);
+        Ok(())
+    }
+
+    /// Removes a download task from the store using the caller's explicit [`RemoveMode`].
+    ///
+    /// In Milestone 0.0.2 there are no on-disk files yet; Milestone 0.0.3+ will delegate
+    /// `RemoveMode::DeleteFiles` to the filesystem adapter after removing metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist.
+    pub fn remove_download(
+        &mut self,
+        id: DownloadId,
+        _mode: RemoveMode,
+    ) -> Result<Download, AppError> {
+        self.store.remove(id).ok_or(AppError::NotFound(id))
+    }
+
     /// Returns all registered downloads as an immutable slice.
     pub fn list_downloads(&self) -> &[Download] {
         self.store.list()
@@ -154,6 +208,13 @@ mod tests {
 
         fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
             self.items.iter_mut().find(|d| d.id() == id)
+        }
+
+        fn remove(&mut self, id: DownloadId) -> Option<Download> {
+            self.items
+                .iter()
+                .position(|d| d.id() == id)
+                .map(|idx| self.items.remove(idx))
         }
     }
 
@@ -212,5 +273,43 @@ mod tests {
             service.pause_download(missing),
             Err(AppError::NotFound(missing))
         );
+        assert_eq!(
+            service.stop_download(missing),
+            Err(AppError::NotFound(missing))
+        );
+        assert_eq!(
+            service.set_priority(missing, Priority::High),
+            Err(AppError::NotFound(missing))
+        );
+        assert_eq!(
+            service.remove_download(missing, RemoveMode::KeepFiles),
+            Err(AppError::NotFound(missing))
+        );
+    }
+
+    #[test]
+    fn stop_set_priority_and_remove_download_succeed() {
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("fedora.iso", DownloadKind::Http)
+            .expect("valid download");
+
+        service
+            .set_priority(id, Priority::High)
+            .expect("priority update");
+        assert_eq!(service.list_downloads()[0].priority(), Priority::High);
+
+        service.start_download(id).expect("start");
+        service.stop_download(id).expect("stop");
+        assert_eq!(
+            service.list_downloads()[0].status(),
+            DownloadStatus::Stopped
+        );
+
+        let removed = service
+            .remove_download(id, RemoveMode::KeepFiles)
+            .expect("remove existing task");
+        assert_eq!(removed.id(), id);
+        assert!(service.list_downloads().is_empty());
     }
 }
