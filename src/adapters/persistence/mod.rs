@@ -14,10 +14,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::adapters::http::HttpResumeMeta;
 use crate::application::DownloadStore;
 use crate::domain::quota::QuotaTracker;
+use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
+const MIGRATION_0003: &str = include_str!("../../../migrations/0003_schedules.sql");
 
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
@@ -104,6 +106,118 @@ impl SqliteStore {
             )
             .map_err(|err| format!("failed to count events: {err}"))?;
         Ok(count.max(0) as u64)
+    }
+
+    /// Inserts a [`ScheduleRule`] into the `schedules` table and returns its assigned ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the SQLite insert fails.
+    pub fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
+        let (action_str, dl_bps, ul_bps) = match rule.action {
+            ScheduleAction::Allow => ("Allow", None, None),
+            ScheduleAction::Pause => ("Pause", None, None),
+            ScheduleAction::Limited {
+                download_bps,
+                upload_bps,
+            } => (
+                "Limited",
+                download_bps.map(|v| v as i64),
+                upload_bps.map(|v| v as i64),
+            ),
+        };
+        self.conn
+            .execute(
+                "INSERT INTO schedules (
+                    name, enabled, weekdays_mask, start_minute, end_minute,
+                    action, download_limit_bps, upload_limit_bps
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    rule.name,
+                    i64::from(rule.enabled),
+                    i64::from(rule.weekdays_mask),
+                    i64::from(rule.start.minutes_since_midnight()),
+                    i64::from(rule.end.minutes_since_midnight()),
+                    action_str,
+                    dl_bps,
+                    ul_bps,
+                ],
+            )
+            .map_err(|err| format!("failed to insert schedule: {err}"))?;
+        Ok(self.conn.last_insert_rowid().max(0) as u64)
+    }
+
+    /// Loads all [`ScheduleRule`] rows ordered by `id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the query or row decoding fails.
+    pub fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, enabled, weekdays_mask, start_minute, end_minute,
+                        action, download_limit_bps, upload_limit_bps
+                 FROM schedules ORDER BY id ASC",
+            )
+            .map_err(|err| format!("failed to prepare schedule query: {err}"))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                ))
+            })
+            .map_err(|err| format!("failed to query schedules: {err}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, enabled, mask, start_m, end_m, action_s, dl_bps, ul_bps) =
+                row.map_err(|err| format!("failed to decode schedule row: {err}"))?;
+            let start = LocalTime::from_minutes(start_m.clamp(0, 1439) as u16)
+                .ok_or_else(|| String::from("invalid start_minute in schedules"))?;
+            let end = LocalTime::from_minutes(end_m.clamp(0, 1439) as u16)
+                .ok_or_else(|| String::from("invalid end_minute in schedules"))?;
+            let action = match action_s.as_str() {
+                "Allow" => ScheduleAction::Allow,
+                "Pause" => ScheduleAction::Pause,
+                "Limited" => ScheduleAction::Limited {
+                    download_bps: dl_bps.map(|v| v.max(0) as u64),
+                    upload_bps: ul_bps.map(|v| v.max(0) as u64),
+                },
+                other => return Err(format!("unknown schedule action in db: {other}")),
+            };
+            out.push(ScheduleRule {
+                id: id.max(0) as u64,
+                name,
+                enabled: enabled != 0,
+                weekdays_mask: (mask & 0x7f) as u8,
+                start,
+                end,
+                action,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Deletes a schedule rule by `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the SQLite delete fails.
+    pub fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM schedules WHERE id = ?1", params![id as i64])
+            .map_err(|err| format!("failed to delete schedule {id}: {err}"))?;
+        Ok(())
     }
 }
 
@@ -332,6 +446,29 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(|err| format!("failed to record migration 0002: {err}"))?;
         tx.commit()
             .map_err(|err| format!("failed to commit migration 0002: {err}"))?;
+    }
+
+    let applied_v3: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to check migration 0003: {err}"))?;
+
+    if !applied_v3 {
+        let tx = conn
+            .transaction()
+            .map_err(|err| format!("failed to start migration 0003 tx: {err}"))?;
+        tx.execute_batch(MIGRATION_0003)
+            .map_err(|err| format!("failed to apply migration 0003: {err}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            params![now_epoch_ms()],
+        )
+        .map_err(|err| format!("failed to record migration 0003: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit migration 0003: {err}"))?;
     }
     Ok(())
 }

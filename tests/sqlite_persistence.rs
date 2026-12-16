@@ -173,3 +173,42 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn persists_schedules_across_restarts_and_applies_migration_0003() {
+    use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
+
+    let (dir, db_path) = temp_db_path("schedules");
+
+    let assigned_id = {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let rule = ScheduleRule {
+            id: 0,
+            name: String::from("Night Owl"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(23, 0).expect("time"),
+            end: LocalTime::new(6, 0).expect("time"),
+            action: ScheduleAction::Limited {
+                download_bps: Some(1_048_576),
+                upload_bps: Some(262_144),
+            },
+        };
+        store.save_schedule(&rule).expect("save schedule")
+    };
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("reopen db");
+        let loaded = store.load_schedules().expect("load schedules");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, assigned_id);
+        assert_eq!(loaded[0].name, "Night Owl");
+        assert_eq!(loaded[0].start.minutes_since_midnight(), 23 * 60);
+        assert_eq!(loaded[0].end.minutes_since_midnight(), 6 * 60);
+
+        store.delete_schedule(assigned_id).expect("delete");
+        assert!(store.load_schedules().expect("empty").is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
