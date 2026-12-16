@@ -1,0 +1,101 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2821 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 22: Domain Schedules & Seeding Policy) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/8-schedules-and-torrent-details | Bitmasks, Overnight Windows, SeedingPolicy) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 22: Domain Schedules & Seeding Policy) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (Created src/domain/schedule.rs \(exposed as domain::schedule\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 561.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 561.9 Td (Weekday bitmask \(1 << 0..1 << 6, ALL_WEEKDAYS = 0b0111_1111\) + Weekday::previous\(\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 545.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.9 Td (LocalTime \(00:00..23:59, from_minutes, minutes_since_midnight, Display\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 529.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 529.9 Td (ScheduleRule & ScheduleAction \(Allow, Pause, Limited { download_bps, upload_bps }\), handling both) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.9 Td (same-day windows \(start <= end\) and overnight windows crossing midnight \(start > end, including) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.9 Td (Sunday 23:30 -> Monday 02:00\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 485.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 485.9 Td (SeedingPolicy \(#[default] SeedUntilStopped, StopOnCompletion\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 454.9 Td (2. Why Pure \(weekday, time\) Inputs?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 442.0 m 558.0 442.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 429.0 Td (Instead of calling SystemTime::now\(\) inside ScheduleRule::matches, we pass \(weekday, time\) as) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 415.0 Td (arguments. That makes overnight and Sunday->Monday rollover unit tests 100% deterministic and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 401.0 Td (instant.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 368.0 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 355.1 m 558.0 355.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 342.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 342.1 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 326.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 326.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/22-domain-schedules-and-seeding-policy.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003158 00000 n 
+0000003304 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3353
+%%EOF

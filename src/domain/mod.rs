@@ -4,6 +4,7 @@
 //! or network crate. Putting state-transition rules here lets us test them directly in memory.
 
 pub mod quota;
+pub mod schedule;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
