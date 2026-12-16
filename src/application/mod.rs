@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use crate::adapters::http::TransferEvent;
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -109,6 +110,52 @@ impl<S: DownloadStore> AppService<S> {
         let download = Download::new(id, name, kind)?;
         self.store.save(download);
         Ok(id)
+    }
+
+    /// Validates an HTTP/HTTPS URL and registers a new download task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidUrl`] or [`DomainError::UnsupportedScheme`] if the URL is
+    /// invalid or not `http`/`https`.
+    pub fn add_http_download(
+        &mut self,
+        url: &str,
+        name_override: Option<&str>,
+    ) -> Result<DownloadId, DomainError> {
+        let id = self.store.next_id();
+        let download = Download::with_url(id, url, name_override)?;
+        self.store.save(download);
+        Ok(id)
+    }
+
+    /// Applies a [`TransferEvent`] from a background worker to the matching domain record.
+    pub fn apply_transfer_event(&mut self, event: &TransferEvent) {
+        match event {
+            TransferEvent::Progress(prog) => {
+                if let Some(dl) = self.store.get_mut(prog.id) {
+                    dl.update_progress(prog.bytes_done, prog.bytes_total, prog.speed_bytes_per_sec);
+                }
+            }
+            TransferEvent::Completed {
+                id, bytes_total, ..
+            } => {
+                if let Some(dl) = self.store.get_mut(*id) {
+                    dl.mark_completed(*bytes_total);
+                }
+            }
+            TransferEvent::Paused { id, bytes_done, .. } => {
+                if let Some(dl) = self.store.get_mut(*id) {
+                    dl.update_progress(*bytes_done, dl.bytes_total(), 0);
+                    let _ = dl.pause();
+                }
+            }
+            TransferEvent::Failed { id, error } => {
+                if let Some(dl) = self.store.get_mut(*id) {
+                    dl.mark_failed(error);
+                }
+            }
+        }
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].
@@ -311,5 +358,38 @@ mod tests {
             .expect("remove existing task");
         assert_eq!(removed.id(), id);
         assert!(service.list_downloads().is_empty());
+    }
+
+    #[test]
+    fn add_http_download_and_apply_transfer_events_update_state() {
+        use std::path::PathBuf;
+
+        use crate::adapters::http::TransferProgress;
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/archive.tar.gz", None)
+            .expect("valid https url");
+        service.start_download(id).expect("start");
+
+        service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 512,
+            bytes_total: Some(1024),
+            speed_bytes_per_sec: 4096,
+        }));
+        assert_eq!(service.list_downloads()[0].bytes_done(), 512);
+        assert_eq!(service.list_downloads()[0].speed_bytes_per_sec(), 4096);
+
+        service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: PathBuf::from("downloads/archive.tar.gz"),
+            bytes_total: 1024,
+        });
+        assert_eq!(
+            service.list_downloads()[0].status(),
+            DownloadStatus::Completed
+        );
+        assert_eq!(service.list_downloads()[0].bytes_done(), 1024);
     }
 }

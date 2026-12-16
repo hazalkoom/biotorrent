@@ -2,14 +2,20 @@
 //!
 //! Express.js + React mental model:
 //! - Think of this module as a thin immediate-mode view that talks to [`AppService`] instead of
-//!   a database. Every frame, `egui` re-draws the sidebar, list, and details panel from current
-//!   state and collects user clicks into `UiAction` before mutating [`AppService`].
-//! - Never perform blocking disk, SQLite, or network work inside `ui()`.
+//!   a database. Background HTTP downloads run on a `tokio` runtime and send `TransferEvent`s
+//!   back over a bounded `mpsc` channel; the UI drains those events on each frame without ever
+//!   blocking on network or disk I/O.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use eframe::egui;
+use tokio::sync::{mpsc, watch};
 
+use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
 use crate::application::{AppService, DownloadStore, RemoveMode};
-use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
+use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority, format_bytes};
 
 /// Left-sidebar navigation filter for the download list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,7 +78,7 @@ pub enum ThemeMode {
 /// Why this exists (borrow-checker rule):
 /// While we iterate over `self.filtered_downloads()`, `self.service` is immutably borrowed.
 /// Rust forbids mutating `self.service` inside that same loop. Collecting the clicked
-/// [`UiAction`] first and applying it *after* the UI panels finish rendering keeps borrowing
+/// `UiAction` first and applying it *after* the UI panels finish rendering keeps borrowing
 /// clean and explicit.
 enum UiAction {
     Start(DownloadId),
@@ -85,45 +91,72 @@ enum UiAction {
     Select(DownloadId),
 }
 
-/// Top-level `eframe` application state for Rustorrent's Milestone `0.0.2` shell.
+/// Top-level `eframe` application state for Rustorrent's Milestone `0.0.3` shell.
 pub struct RustorrentApp<S: DownloadStore> {
     service: AppService<S>,
     active_section: NavSection,
     theme: ThemeMode,
     search_query: String,
+    save_dir_input: String,
     selected_id: Option<DownloadId>,
     pending_remove: Option<DownloadId>,
     new_name: String,
     new_kind: DownloadKind,
     last_error: Option<String>,
+    runtime: Option<tokio::runtime::Runtime>,
+    downloader: Option<HttpDownloader>,
+    event_tx: mpsc::Sender<TransferEvent>,
+    event_rx: mpsc::Receiver<TransferEvent>,
+    active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
+    resume_meta: HashMap<DownloadId, HttpResumeMeta>,
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
     /// Creates a new GUI state wrapping the given [`AppService`].
     pub fn new(service: AppService<S>) -> Self {
+        let (event_tx, event_rx) = mpsc::channel(128);
+        let runtime = tokio::runtime::Runtime::new().ok();
+        let downloader = HttpDownloader::new().ok();
         Self {
             service,
             active_section: NavSection::default(),
             theme: ThemeMode::default(),
             search_query: String::new(),
+            save_dir_input: String::from("downloads"),
             selected_id: None,
             pending_remove: None,
             new_name: String::new(),
             new_kind: DownloadKind::Http,
             last_error: None,
+            runtime,
+            downloader,
+            event_tx,
+            event_rx,
+            active_cancels: HashMap::new(),
+            resume_meta: HashMap::new(),
         }
     }
 
     /// Validates and submits the current "Add download" form input to [`AppService`].
     ///
-    /// Keeping this logic in a plain method (outside `egui` widget calls) lets unit tests verify
-    /// form validation and state updates without needing a display server.
+    /// For [`DownloadKind::Http`], validates the URL via `add_http_download` and starts the
+    /// background HTTP transfer immediately when a runtime is available.
     pub fn submit_new_download(&mut self) {
-        match self.service.add_download(&self.new_name, self.new_kind) {
+        let result = match self.new_kind {
+            DownloadKind::Http => self.service.add_http_download(&self.new_name, None),
+            DownloadKind::Torrent => self
+                .service
+                .add_download(&self.new_name, DownloadKind::Torrent),
+        };
+
+        match result {
             Ok(id) => {
                 self.new_name.clear();
                 self.last_error = None;
                 self.selected_id = Some(id);
+                if self.new_kind == DownloadKind::Http {
+                    self.start_task(id);
+                }
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
@@ -155,6 +188,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
         let Some(id) = self.pending_remove.take() else {
             return;
         };
+        self.cancel_task(id);
+        self.resume_meta.remove(&id);
         match self.service.remove_download(id, mode) {
             Ok(_) => {
                 if self.selected_id == Some(id) {
@@ -191,16 +226,83 @@ impl<S: DownloadStore> RustorrentApp<S> {
             .count()
     }
 
+    fn start_task(&mut self, id: DownloadId) {
+        if let Err(err) = self.service.start_download(id) {
+            self.last_error = Some(err.to_string());
+            return;
+        }
+        self.last_error = None;
+
+        let Some(dl) = self.service.list_downloads().iter().find(|d| d.id() == id) else {
+            return;
+        };
+        let Some(url) = dl.source_url().map(ToOwned::to_owned) else {
+            return;
+        };
+        let name = dl.name().to_owned();
+
+        let (Some(runtime), Some(downloader)) = (&self.runtime, &self.downloader) else {
+            self.last_error = Some(String::from("HTTP background runtime is unavailable"));
+            return;
+        };
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.active_cancels.insert(id, cancel_tx);
+
+        let downloader = downloader.clone();
+        let save_dir = PathBuf::from(self.save_dir_input.trim());
+        let resume_meta = self.resume_meta.get(&id).cloned().unwrap_or_default();
+        let events_tx = self.event_tx.clone();
+
+        runtime.spawn(async move {
+            let _ = downloader
+                .download(
+                    id,
+                    &url,
+                    &save_dir,
+                    &name,
+                    resume_meta,
+                    cancel_rx,
+                    events_tx,
+                )
+                .await;
+        });
+    }
+
+    fn cancel_task(&mut self, id: DownloadId) {
+        if let Some(cancel_tx) = self.active_cancels.remove(&id) {
+            let _ = cancel_tx.send(true);
+        }
+    }
+
+    fn drain_transfer_events(&mut self) {
+        while let Ok(event) = self.event_rx.try_recv() {
+            self.service.apply_transfer_event(&event);
+            match event {
+                TransferEvent::Progress(_) => {}
+                TransferEvent::Completed { id, .. } => {
+                    self.active_cancels.remove(&id);
+                    self.resume_meta.remove(&id);
+                }
+                TransferEvent::Paused {
+                    id, resume_meta, ..
+                } => {
+                    self.active_cancels.remove(&id);
+                    self.resume_meta.insert(id, resume_meta);
+                }
+                TransferEvent::Failed { id, error } => {
+                    self.active_cancels.remove(&id);
+                    self.last_error = Some(error);
+                }
+            }
+        }
+    }
+
     fn apply_action(&mut self, action: UiAction) {
         match action {
-            UiAction::Start(id) => {
-                self.last_error = self
-                    .service
-                    .start_download(id)
-                    .err()
-                    .map(|err| err.to_string());
-            }
+            UiAction::Start(id) => self.start_task(id),
             UiAction::Pause(id) => {
+                self.cancel_task(id);
                 self.last_error = self
                     .service
                     .pause_download(id)
@@ -208,6 +310,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     .map(|err| err.to_string());
             }
             UiAction::Stop(id) => {
+                self.cancel_task(id);
                 self.last_error = self
                     .service
                     .stop_download(id)
@@ -239,6 +342,13 @@ impl<S: DownloadStore> RustorrentApp<S> {
 
 impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.drain_transfer_events();
+
+        // Only wake the UI loop periodically while transfers are active (zero idle polling).
+        if !self.active_cancels.is_empty() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+
         let visuals = match self.theme {
             ThemeMode::Dark => egui::Visuals::dark(),
             ThemeMode::Light => egui::Visuals::light(),
@@ -285,19 +395,36 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 .find(|d| d.id() == selected_id)
         {
             egui::Panel::right("details")
-                .default_size(250.0)
+                .default_size(270.0)
                 .show(ui, |ui| {
                     ui.heading("Details");
                     ui.separator();
                     ui.label(format!("ID: {}", selected.id()));
                     ui.label(format!("Name: {}", selected.name()));
+                    if let Some(url) = selected.source_url() {
+                        ui.label(format!("URL: {url}"));
+                    }
                     ui.label(format!("Type: {}", selected.kind()));
                     ui.label(format!("Status: {}", selected.status()));
-                    let total = match selected.bytes_total() {
-                        Some(bytes) => format!("{bytes} B"),
+
+                    let total_label = match selected.bytes_total() {
+                        Some(bytes) => format_bytes(bytes),
                         None => String::from("unknown"),
                     };
-                    ui.label(format!("Progress: {} B / {total}", selected.bytes_done()));
+                    ui.label(format!(
+                        "Progress: {} / {total_label}",
+                        format_bytes(selected.bytes_done())
+                    ));
+                    ui.label(format!(
+                        "Speed: {}/s",
+                        format_bytes(selected.speed_bytes_per_sec())
+                    ));
+                    if let Some(frac) = selected.progress_fraction() {
+                        ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    }
+                    if let Some(err) = selected.last_error() {
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    }
 
                     ui.separator();
                     ui.label("Priority:");
@@ -318,7 +445,8 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                         match selected.status() {
                             DownloadStatus::Queued
                             | DownloadStatus::Paused
-                            | DownloadStatus::Stopped => {
+                            | DownloadStatus::Stopped
+                            | DownloadStatus::Failed => {
                                 if ui.button("Start").clicked() {
                                     pending_action = Some(UiAction::Start(selected.id()));
                                 }
@@ -328,7 +456,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                                     pending_action = Some(UiAction::Pause(selected.id()));
                                 }
                             }
-                            DownloadStatus::Completed | DownloadStatus::Failed => {}
+                            DownloadStatus::Completed => {}
                         }
                         if matches!(
                             selected.status(),
@@ -346,7 +474,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 });
         }
 
-        // Main panel: search, inline add bar, remove confirmation, and filtered list.
+        // Main panel: search, save dir, inline add bar, remove confirmation, and filtered list.
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Search:");
@@ -354,10 +482,13 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 if !self.search_query.is_empty() && ui.button("Clear").clicked() {
                     self.search_query.clear();
                 }
+                ui.separator();
+                ui.label("Save to:");
+                ui.text_edit_singleline(&mut self.save_dir_input);
             });
 
             ui.horizontal(|ui| {
-                ui.label("Add:");
+                ui.label("Add URL:");
                 let response = ui.text_edit_singleline(&mut self.new_name);
                 ui.selectable_value(&mut self.new_kind, DownloadKind::Http, "HTTP");
                 ui.selectable_value(&mut self.new_kind, DownloadKind::Torrent, "Torrent");
@@ -397,47 +528,65 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let downloads = self.filtered_downloads();
                 if downloads.is_empty() {
-                    ui.label("No matching downloads.");
+                    ui.label(
+                        "No matching downloads. Paste an http:// or https:// URL above to start.",
+                    );
                     return;
                 }
 
                 for dl in downloads {
                     let is_selected = self.selected_id == Some(dl.id());
-                    ui.horizontal(|ui| {
-                        let total = match dl.bytes_total() {
-                            Some(bytes) => format!("{bytes} B"),
-                            None => String::from("unknown"),
-                        };
-                        let row_text = format!(
-                            "{} [{}] {} ({}) — {} ({} B / {})",
-                            dl.id(),
-                            dl.kind(),
-                            dl.status(),
-                            dl.priority(),
-                            dl.name(),
-                            dl.bytes_done(),
-                            total
-                        );
-                        if ui.selectable_label(is_selected, row_text).clicked() {
-                            pending_action = Some(UiAction::Select(dl.id()));
-                        }
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let total = match dl.bytes_total() {
+                                Some(bytes) => format_bytes(bytes),
+                                None => String::from("unknown"),
+                            };
+                            let speed_txt = if dl.speed_bytes_per_sec() > 0 {
+                                format!(" @ {}/s", format_bytes(dl.speed_bytes_per_sec()))
+                            } else {
+                                String::new()
+                            };
+                            let row_text = format!(
+                                "{} [{}] {} ({}) — {} ({} / {total}{speed_txt})",
+                                dl.id(),
+                                dl.kind(),
+                                dl.status(),
+                                dl.priority(),
+                                dl.name(),
+                                format_bytes(dl.bytes_done()),
+                            );
+                            if ui.selectable_label(is_selected, row_text).clicked() {
+                                pending_action = Some(UiAction::Select(dl.id()));
+                            }
 
-                        match dl.status() {
-                            DownloadStatus::Queued
-                            | DownloadStatus::Paused
-                            | DownloadStatus::Stopped => {
-                                if ui.button("Start").clicked() {
-                                    pending_action = Some(UiAction::Start(dl.id()));
+                            match dl.status() {
+                                DownloadStatus::Queued
+                                | DownloadStatus::Paused
+                                | DownloadStatus::Stopped
+                                | DownloadStatus::Failed => {
+                                    if ui.button("Start").clicked() {
+                                        pending_action = Some(UiAction::Start(dl.id()));
+                                    }
                                 }
-                            }
-                            DownloadStatus::Downloading => {
-                                if ui.button("Pause").clicked() {
-                                    pending_action = Some(UiAction::Pause(dl.id()));
+                                DownloadStatus::Downloading => {
+                                    if ui.button("Pause").clicked() {
+                                        pending_action = Some(UiAction::Pause(dl.id()));
+                                    }
                                 }
+                                DownloadStatus::Completed => {}
                             }
-                            DownloadStatus::Completed | DownloadStatus::Failed => {}
+                        });
+
+                        if let Some(frac) = dl.progress_fraction() {
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width(420.0)
+                                    .show_percentage(),
+                            );
                         }
                     });
+                    ui.add_space(4.0);
                 }
             });
         });
@@ -457,7 +606,7 @@ pub fn launch_window<S: DownloadStore + 'static>(
     service: AppService<S>,
 ) -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 620.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 640.0]),
         ..Default::default()
     };
 
@@ -474,9 +623,9 @@ mod tests {
     use crate::adapters::InMemoryStore;
 
     #[test]
-    fn submit_valid_download_clears_input_and_adds_task() {
+    fn submit_valid_http_url_clears_input_and_adds_task() {
         let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
-        app.new_name = String::from("ubuntu.iso");
+        app.new_name = String::from("https://example.com/ubuntu.iso");
         app.new_kind = DownloadKind::Http;
 
         app.submit_new_download();
@@ -485,12 +634,14 @@ mod tests {
         assert_eq!(app.downloads()[0].name(), "ubuntu.iso");
         assert!(app.new_name.is_empty());
         assert_eq!(app.last_error(), None);
+        app.cancel_task(app.downloads()[0].id());
     }
 
     #[test]
-    fn submit_empty_download_sets_error_without_adding_task() {
+    fn submit_invalid_url_sets_error_without_adding_task() {
         let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
-        app.new_name = String::from("   ");
+        app.new_name = String::from("not-a-valid-url");
+        app.new_kind = DownloadKind::Http;
 
         app.submit_new_download();
 
@@ -502,7 +653,7 @@ mod tests {
     fn filtered_downloads_respects_section_and_search_query() {
         let mut service = AppService::new(InMemoryStore::new());
         let id1 = service
-            .add_download("Ubuntu-24.04.iso", DownloadKind::Http)
+            .add_download("Ubuntu-24.04.iso", DownloadKind::Torrent)
             .expect("valid");
         let id2 = service
             .add_download("Fedora-Workstation.iso", DownloadKind::Torrent)
@@ -539,7 +690,7 @@ mod tests {
     fn confirm_remove_deletes_selected_task_and_clears_selection() {
         let mut service = AppService::new(InMemoryStore::new());
         let id = service
-            .add_download("sample.iso", DownloadKind::Http)
+            .add_download("sample.iso", DownloadKind::Torrent)
             .expect("valid");
         let mut app = RustorrentApp::new(service);
         app.selected_id = Some(id);

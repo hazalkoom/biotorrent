@@ -1,0 +1,170 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4753 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 09: Live GUI Progress & Tokio Bridge) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/4-http-downloader | mpsc/watch Channels, ProgressBar, CLI --download) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 09: Live GUI Progress, Tokio Bridge & CLI Download) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (src/application/mod.rs: Added add_http_download and apply_transfer_event so AppService updates) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (Download progress, speed, completion, pause, and failure states from background worker events.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 549.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (src/ui/gui.rs: Wired tokio::runtime::Runtime + HttpDownloader into RustorrentApp, added a Save to:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.9 Td (folder field, egui::ProgressBar on rows and details, live speed \(KB/s, MB/s\), and zero-idle-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.9 Td (polling repainting \(request_repaint_after\(100ms\) only while transfers are active\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 505.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.9 Td (src/main.rs: Added --download <URL> [SAVE_DIR] CLI mode alongside --summary and the default) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (desktop GUI window.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 460.9 Td (2. How the Sync GUI Thread Talks to Async Tokio Tasks) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 448.0 m 558.0 448.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 435.0 Td (In egui/eframe, the GUI runs on the main OS window thread and must never block. Background HTTP) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 421.0 Td (downloads run on tokio worker threads. They communicate through two lock-free channels:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 399.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 399.0 Td (mpsc::channel\(128\) \(event_tx -> event_rx\): Background tasks push TransferEvents \(Progress,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 385.0 Td (Completed, Paused, Failed\). Each frame, ui\(\) drains all queued events with try_recv\(\) without) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 371.0 Td (waiting.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 355.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 355.0 Td (watch::channel\(false\) \(cancel_tx -> cancel_rx\): When the user clicks Pause, Stop, or Remove, the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 341.0 Td (UI sends true on cancel_tx, and the background tokio::select! loop flushes .part and exits) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 327.0 Td (cleanly.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 296.0 Td (3. How to Run and See Live Progress Right Now) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 283.1 m 558.0 283.1 l S
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 263.1 Td (Desktop GUI Mode) Tj ET
+0.95 0.96 0.98 rg
+54.0 229.3 504.0 23.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 229.3 504.0 23.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 239.5 Td (cargo run) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 221.3 Td (1. Set Save to: \(default: downloads\). 2. Paste any http:// or https:// URL into Add URL:, keep HTTP) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 207.3 Td (selected, and click Add \(or press Enter\). 3. Watch the live ProgressBar, transferred bytes, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 193.3 Td (speed \(MB/s or KB/s\) update in real time. Click a row to open the right Details panel, where you can) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 179.3 Td (Pause, Resume, Stop, change Priority, or Remove.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 150.3 Td (Terminal CLI Mode \(with local test server\)) Tj ET
+0.95 0.96 0.98 rg
+54.0 71.8 504.0 68.0 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 71.8 504.0 68.0 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 126.8 Td (# Terminal 1: serve a local file) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 115.6 Td (python3 -m http.server 18765 --bind 127.0.0.1) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 104.4 Td () Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 93.2 Td (# Terminal 2: download it with Rustorrent) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 82.0 Td (cargo run -- --download http://127.0.0.1:18765/your-file.bin ./downloads) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 910 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 09: Live GUI Progress & Tokio Bridge) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 727.0 Td (4. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 714.1 m 558.0 714.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 701.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 701.1 Td (cargo fmt --all && bash scripts/dev.sh all \(24 unit tests + 5 HTTP integration tests\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 685.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 685.1 Td (cargo run -- --summary) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 669.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 669.1 Td (Manual E2E test: 2.00 MB local HTTP download verified with matching sha256sum.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000005096 00000 n 
+0000005242 00000 n 
+0000006203 00000 n 
+0000006349 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+6398
+%%EOF
