@@ -4,6 +4,9 @@
 //! or network crate. Putting state-transition rules here lets us test them directly in memory.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
+
+use url::Url;
 
 /// Opaque local identifier for a download task.
 ///
@@ -108,6 +111,10 @@ impl fmt::Display for Priority {
 pub enum DomainError {
     /// A download name was empty or contained only whitespace.
     EmptyName,
+    /// A URL string could not be parsed according to the WHATWG URL standard.
+    InvalidUrl(String),
+    /// A URL used a scheme other than `http` or `https`.
+    UnsupportedScheme(String),
     /// A requested state transition is not permitted from the current status.
     InvalidTransition {
         /// Status before the attempted transition.
@@ -121,6 +128,13 @@ impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyName => write!(f, "download name must not be empty"),
+            Self::InvalidUrl(msg) => write!(f, "invalid URL: {msg}"),
+            Self::UnsupportedScheme(scheme) => {
+                write!(
+                    f,
+                    "unsupported URL scheme '{scheme}'; only http and https are allowed"
+                )
+            }
             Self::InvalidTransition { from, to } => {
                 write!(f, "cannot transition download from {from} to {to}")
             }
@@ -141,10 +155,13 @@ pub struct Download {
     kind: DownloadKind,
     status: DownloadStatus,
     priority: Priority,
+    source_url: Option<String>,
     // Always store byte counts as unsigned integers (`u64`), never floats, to avoid rounding drift.
     bytes_done: u64,
     // `Option<u64>` distinguishes "unknown total size" (`None`) from "0 bytes" (`Some(0)`).
     bytes_total: Option<u64>,
+    speed_bytes_per_sec: u64,
+    last_error: Option<String>,
 }
 
 impl Download {
@@ -172,8 +189,58 @@ impl Download {
             kind,
             status: DownloadStatus::Queued,
             priority: Priority::default(),
+            source_url: None,
             bytes_done: 0,
             bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates an HTTP/HTTPS download task from an untrusted URL string.
+    ///
+    /// Rejects non-HTTP(S) schemes (such as `file://`, `ftp://`, or `javascript:`) so remote or
+    /// browser-submitted URLs cannot access local files or unexpected protocols.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidUrl`] if parsing fails or [`DomainError::UnsupportedScheme`]
+    /// if the scheme is not `http` or `https`.
+    pub fn with_url(
+        id: DownloadId,
+        url_raw: &str,
+        name_override: Option<&str>,
+    ) -> Result<Self, DomainError> {
+        let parsed =
+            Url::parse(url_raw.trim()).map_err(|err| DomainError::InvalidUrl(err.to_string()))?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(DomainError::UnsupportedScheme(scheme.to_string()));
+        }
+
+        let derived = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                parsed
+                    .path_segments()
+                    .and_then(|mut segs| segs.next_back())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("download.bin");
+
+        let safe_name = sanitize_filename(derived);
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Http,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(parsed.to_string()),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
         })
     }
 
@@ -217,6 +284,60 @@ impl Download {
         self.bytes_total
     }
 
+    /// Returns the source URL if this task was created from an HTTP/HTTPS URL.
+    pub fn source_url(&self) -> Option<&str> {
+        self.source_url.as_deref()
+    }
+
+    /// Returns the latest measured transfer speed in bytes per second.
+    pub const fn speed_bytes_per_sec(&self) -> u64 {
+        self.speed_bytes_per_sec
+    }
+
+    /// Returns the most recent sanitized failure message, if any.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Returns completion progress in `[0.0, 1.0]` when `bytes_total` is known and positive.
+    pub fn progress_fraction(&self) -> Option<f32> {
+        let total = self.bytes_total?;
+        if total == 0 {
+            return Some(1.0);
+        }
+        Some((self.bytes_done as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Records live transfer progress and speed from an adapter event.
+    pub fn update_progress(
+        &mut self,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+        speed_bytes_per_sec: u64,
+    ) {
+        self.bytes_done = bytes_done;
+        if bytes_total.is_some() {
+            self.bytes_total = bytes_total;
+        }
+        self.speed_bytes_per_sec = speed_bytes_per_sec;
+    }
+
+    /// Marks the task as [`DownloadStatus::Completed`] and clears transient speed/error state.
+    pub fn mark_completed(&mut self, final_bytes: u64) {
+        self.bytes_done = final_bytes;
+        self.bytes_total = Some(final_bytes);
+        self.speed_bytes_per_sec = 0;
+        self.last_error = None;
+        self.status = DownloadStatus::Completed;
+    }
+
+    /// Marks the task as [`DownloadStatus::Failed`] with a user-visible error summary.
+    pub fn mark_failed(&mut self, message: impl Into<String>) {
+        self.speed_bytes_per_sec = 0;
+        self.last_error = Some(message.into());
+        self.status = DownloadStatus::Failed;
+    }
+
     /// Transitions the task into [`DownloadStatus::Downloading`].
     ///
     /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Paused`], or
@@ -228,7 +349,11 @@ impl Download {
     /// or failed.
     pub fn start(&mut self) -> Result<(), DomainError> {
         match self.status {
-            DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Stopped => {
+            DownloadStatus::Queued
+            | DownloadStatus::Paused
+            | DownloadStatus::Stopped
+            | DownloadStatus::Failed => {
+                self.last_error = None;
                 self.status = DownloadStatus::Downloading;
                 Ok(())
             }
@@ -249,6 +374,7 @@ impl Download {
     pub fn pause(&mut self) -> Result<(), DomainError> {
         match self.status {
             DownloadStatus::Downloading | DownloadStatus::Queued => {
+                self.speed_bytes_per_sec = 0;
                 self.status = DownloadStatus::Paused;
                 Ok(())
             }
@@ -272,6 +398,7 @@ impl Download {
     pub fn stop(&mut self) -> Result<(), DomainError> {
         match self.status {
             DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {
+                self.speed_bytes_per_sec = 0;
                 self.status = DownloadStatus::Stopped;
                 Ok(())
             }
@@ -280,6 +407,117 @@ impl Download {
                 to: DownloadStatus::Stopped,
             }),
         }
+    }
+}
+
+/// Sanitizes an untrusted filename from a URL or `Content-Disposition` header.
+///
+/// Security invariant:
+/// - Never allows `/`, `\`, `..`, or control characters to escape the target save directory.
+/// - Rejects Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+///   `LPT1`..`LPT9`) so the same code is safe on both Linux and Windows.
+pub fn sanitize_filename(raw: &str) -> String {
+    // Take only the final path segment if any directory separators were included.
+    let tail = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = tail
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+
+    if trimmed.is_empty() || trimmed == ".." || trimmed == "." {
+        return String::from("download.bin");
+    }
+
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    if is_windows_reserved_name(stem) {
+        return format!("_{trimmed}");
+    }
+
+    trimmed.to_string()
+}
+
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Resolves a non-colliding destination path inside `dir` for `filename`.
+///
+/// Safety invariant: never silently overwrites an existing file. If `dir/filename` already
+/// exists, appends ` (1)`, ` (2)`, ... before the extension.
+pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
+    let safe = sanitize_filename(filename);
+    let candidate = dir.join(&safe);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path = Path::new(&safe);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = path.extension().and_then(|e| e.to_str());
+
+    for n in 1..=9999u32 {
+        let next_name = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(next_name);
+        if !next.exists() {
+            return next;
+        }
+    }
+
+    dir.join(format!("{stem}-copy"))
+}
+
+/// Formats an unsigned byte count for human-readable UI display.
+///
+/// Byte counters are always stored as exact `u64` internally and converted to `KB`/`MB`/`GB`
+/// only at the UI formatting boundary.
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -371,5 +609,78 @@ mod tests {
                 to: DownloadStatus::Paused,
             })
         );
+    }
+
+    #[test]
+    fn with_url_accepts_http_https_and_rejects_unsafe_schemes() {
+        let ok = Download::with_url(
+            DownloadId::new(1),
+            "https://example.com/files/ubuntu-24.04.iso",
+            None,
+        )
+        .expect("https should be accepted");
+        assert_eq!(ok.name(), "ubuntu-24.04.iso");
+        assert_eq!(
+            ok.source_url(),
+            Some("https://example.com/files/ubuntu-24.04.iso")
+        );
+
+        assert_eq!(
+            Download::with_url(DownloadId::new(2), "file:///etc/passwd", None),
+            Err(DomainError::UnsupportedScheme(String::from("file")))
+        );
+        assert!(matches!(
+            Download::with_url(DownloadId::new(3), "not a url", None),
+            Err(DomainError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn sanitize_filename_blocks_traversal_and_windows_reserved_names() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("..\\..\\secret.txt"), "secret.txt");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("..."), "download.bin");
+    }
+
+    #[test]
+    fn resolve_non_colliding_path_appends_counter_when_file_exists() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("rustorrent_path_test_{nanos}"));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let first = resolve_non_colliding_path(&temp_dir, "sample.bin");
+        assert_eq!(first, temp_dir.join("sample.bin"));
+        std::fs::write(&first, b"existing").expect("write existing");
+
+        let second = resolve_non_colliding_path(&temp_dir, "sample.bin");
+        assert_eq!(second, temp_dir.join("sample (1).bin"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn progress_and_format_bytes_behave_accurately() {
+        let mut dl = Download::with_url(
+            DownloadId::new(1),
+            "http://localhost/file.bin",
+            Some("file.bin"),
+        )
+        .expect("valid");
+        dl.update_progress(512, Some(1024), 2048);
+        assert_eq!(dl.progress_fraction(), Some(0.5));
+        assert_eq!(dl.speed_bytes_per_sec(), 2048);
+
+        dl.mark_completed(1024);
+        assert_eq!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.progress_fraction(), Some(1.0));
+        assert_eq!(dl.speed_bytes_per_sec(), 0);
+
+        assert_eq!(format_bytes(500), "500 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
     }
 }
