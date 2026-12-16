@@ -18,6 +18,9 @@ use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, Trans
 use crate::adapters::torrent::TorrentAdapter;
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::quota::{QuotaStatus, RateLimit};
+use crate::domain::schedule::{
+    ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
+};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority, format_bytes};
 
 /// Left-sidebar navigation filter for the download list.
@@ -36,16 +39,19 @@ pub enum NavSection {
     Completed,
     /// Dedicated Bandwidth & Quota configuration and counters screen.
     Quota,
+    /// Time-based schedule rules screen.
+    Schedules,
 }
 
 impl NavSection {
-    const ALL_SECTIONS: [Self; 6] = [
+    const ALL_SECTIONS: [Self; 7] = [
         Self::All,
         Self::Active,
         Self::Queued,
         Self::Paused,
         Self::Completed,
         Self::Quota,
+        Self::Schedules,
     ];
 
     const fn label(self) -> &'static str {
@@ -56,12 +62,13 @@ impl NavSection {
             Self::Paused => "Paused",
             Self::Completed => "Completed",
             Self::Quota => "Bandwidth & Quota",
+            Self::Schedules => "Schedules",
         }
     }
 
     const fn matches(self, status: DownloadStatus) -> bool {
         match self {
-            Self::All | Self::Quota => true,
+            Self::All | Self::Quota | Self::Schedules => true,
             Self::Active => matches!(status, DownloadStatus::Downloading),
             Self::Queued => matches!(status, DownloadStatus::Queued),
             Self::Paused => matches!(status, DownloadStatus::Paused),
@@ -115,6 +122,9 @@ pub struct RustorrentApp<S: DownloadStore> {
     torrent_adapter: Arc<OnceCell<TorrentAdapter>>,
     event_tx: mpsc::Sender<TransferEvent>,
     event_rx: mpsc::Receiver<TransferEvent>,
+    telemetry_tx: mpsc::Sender<(DownloadId, usize, u64)>,
+    telemetry_rx: mpsc::Receiver<(DownloadId, usize, u64)>,
+    torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     rate_limit_tx: watch::Sender<Option<u64>>,
     rate_limit_kbps_input: String,
     quota_limit_mb_input: String,
@@ -126,6 +136,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
     /// Creates a new GUI state wrapping the given [`AppService`].
     pub fn new(service: AppService<S>) -> Self {
         let (event_tx, event_rx) = mpsc::channel(128);
+        let (telemetry_tx, telemetry_rx) = mpsc::channel(64);
         let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
         let downloader = HttpDownloader::new().ok();
@@ -145,6 +156,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
             torrent_adapter: Arc::new(OnceCell::new()),
             event_tx,
             event_rx,
+            telemetry_tx,
+            telemetry_rx,
+            torrent_telemetry: HashMap::new(),
             rate_limit_tx,
             rate_limit_kbps_input: String::new(),
             quota_limit_mb_input: String::new(),
@@ -359,6 +373,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
             }
             DownloadKind::Torrent => {
                 let cell = Arc::clone(&self.torrent_adapter);
+                let telemetry_tx = self.telemetry_tx.clone();
+                let seeding_policy = self.service.seeding_policy();
                 runtime.spawn(async move {
                     // Lazy initialization: no torrent sockets are opened until the user starts a torrent.
                     let adapter = match cell
@@ -404,6 +420,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
                         }
 
                         if let Some(snap) = adapter.stats_snapshot(id) {
+                            let _ =
+                                telemetry_tx.try_send((id, snap.peers_live, snap.upload_speed_bps));
                             let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
                                 id,
                                 bytes_done: snap.bytes_done,
@@ -411,6 +429,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
                                 speed_bytes_per_sec: snap.download_speed_bps,
                             }));
                             if snap.finished {
+                                if seeding_policy == SeedingPolicy::StopOnCompletion {
+                                    let _ = adapter.pause(id).await;
+                                }
                                 let _ = events_tx
                                     .send(TransferEvent::Completed {
                                         id,
@@ -439,6 +460,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 
     fn drain_transfer_events(&mut self) {
+        while let Ok((id, peers, up_bps)) = self.telemetry_rx.try_recv() {
+            self.torrent_telemetry.insert(id, (peers, up_bps));
+        }
         let mut saw_event = false;
         while let Ok(event) = self.event_rx.try_recv() {
             saw_event = true;
@@ -536,7 +560,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 ui.separator();
 
                 for section in NavSection::ALL_SECTIONS {
-                    let label = if section == NavSection::Quota {
+                    let label = if matches!(section, NavSection::Quota | NavSection::Schedules) {
                         String::from(section.label())
                     } else {
                         let count = self.count_for(section);
@@ -611,6 +635,15 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                         "Speed: {}/s",
                         format_bytes(selected.speed_bytes_per_sec())
                     ));
+                    if selected.kind() == DownloadKind::Torrent {
+                        let (peers, up_bps) = self
+                            .torrent_telemetry
+                            .get(&selected.id())
+                            .copied()
+                            .unwrap_or((0, 0));
+                        ui.label(format!("Peers (live): {peers}"));
+                        ui.label(format!("Upload speed: {}/s", format_bytes(up_bps)));
+                    }
                     if let Some(frac) = selected.progress_fraction() {
                         ui.add(egui::ProgressBar::new(frac).show_percentage());
                     }
@@ -666,10 +699,14 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 });
         }
 
-        // Main panel: either Bandwidth & Quota view or download list.
+        // Main panel: Bandwidth & Quota, Schedules, or download list.
         egui::CentralPanel::default().show(ui, |ui| {
             if self.active_section == NavSection::Quota {
                 self.render_quota_panel(ui);
+                return;
+            }
+            if self.active_section == NavSection::Schedules {
+                self.render_schedules_panel(ui);
                 return;
             }
 
@@ -891,6 +928,107 @@ impl<S: DownloadStore> RustorrentApp<S> {
             self.last_error = None;
         }
     }
+
+    fn render_schedules_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Schedules & Seeding Policy");
+        ui.separator();
+
+        let cur_seed = self.service.seeding_policy();
+        ui.horizontal(|ui| {
+            ui.label("Torrent seeding policy:");
+            if ui
+                .selectable_label(
+                    cur_seed == SeedingPolicy::SeedUntilStopped,
+                    "Seed until stopped (default)",
+                )
+                .clicked()
+            {
+                self.service
+                    .set_seeding_policy(SeedingPolicy::SeedUntilStopped);
+            }
+            if ui
+                .selectable_label(
+                    cur_seed == SeedingPolicy::StopOnCompletion,
+                    "Stop on completion",
+                )
+                .clicked()
+            {
+                self.service
+                    .set_seeding_policy(SeedingPolicy::StopOnCompletion);
+            }
+        });
+
+        ui.separator();
+        ui.heading("Quick Schedule Presets");
+        ui.horizontal(|ui| {
+            if ui.button("+ Night Owl (23:00-06:00 Allow)").clicked()
+                && let (Some(start), Some(end)) = (LocalTime::new(23, 0), LocalTime::new(6, 0))
+            {
+                self.service.add_schedule(ScheduleRule {
+                    id: 0,
+                    name: String::from("Night Owl"),
+                    enabled: true,
+                    weekdays_mask: ALL_WEEKDAYS,
+                    start,
+                    end,
+                    action: ScheduleAction::Allow,
+                });
+            }
+            if ui
+                .button("+ Work Hours (09:00-17:00 Limit 500 KB/s)")
+                .clicked()
+                && let (Some(start), Some(end)) = (LocalTime::new(9, 0), LocalTime::new(17, 0))
+            {
+                self.service.add_schedule(ScheduleRule {
+                    id: 0,
+                    name: String::from("Work Hours"),
+                    enabled: true,
+                    weekdays_mask: ALL_WEEKDAYS,
+                    start,
+                    end,
+                    action: ScheduleAction::Limited {
+                        download_bps: Some(500 * 1024),
+                        upload_bps: None,
+                    },
+                });
+            }
+            if ui.button("+ Evening Peak (19:00-23:00 Pause)").clicked()
+                && let (Some(start), Some(end)) = (LocalTime::new(19, 0), LocalTime::new(23, 0))
+            {
+                self.service.add_schedule(ScheduleRule {
+                    id: 0,
+                    name: String::from("Evening Peak"),
+                    enabled: true,
+                    weekdays_mask: ALL_WEEKDAYS,
+                    start,
+                    end,
+                    action: ScheduleAction::Pause,
+                });
+            }
+        });
+
+        ui.separator();
+        let rules = self.service.schedules().to_vec();
+        if rules.is_empty() {
+            ui.label("No schedules configured. Transfers run whenever started.");
+            return;
+        }
+        for rule in rules {
+            ui.horizontal(|ui| {
+                let state = if rule.enabled { "Enabled" } else { "Disabled" };
+                ui.label(format!(
+                    "#{} {} [{} - {}] ({state}) -> {:?}",
+                    rule.id, rule.name, rule.start, rule.end, rule.action
+                ));
+                if ui.button("Toggle").clicked() {
+                    self.service.toggle_schedule(rule.id);
+                }
+                if ui.button("Remove").clicked() {
+                    self.service.remove_schedule(rule.id);
+                }
+            });
+        }
+    }
 }
 
 /// Opens the native `eframe` desktop window and runs the event loop until closed.
@@ -1033,5 +1171,35 @@ mod tests {
         assert_eq!(*app.rate_limit_tx.borrow(), None);
         app.set_global_rate_limit(RateLimit::bytes_per_sec(512 * 1024));
         assert_eq!(*app.rate_limit_tx.borrow(), Some(512 * 1024));
+    }
+
+    #[test]
+    fn schedules_and_seeding_policy_update_through_app_service() {
+        let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
+        assert_eq!(
+            app.service.seeding_policy(),
+            SeedingPolicy::SeedUntilStopped
+        );
+        app.service
+            .set_seeding_policy(SeedingPolicy::StopOnCompletion);
+        assert_eq!(
+            app.service.seeding_policy(),
+            SeedingPolicy::StopOnCompletion
+        );
+
+        let id = app.service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Night Owl"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(23, 0).expect("t"),
+            end: LocalTime::new(6, 0).expect("t"),
+            action: ScheduleAction::Allow,
+        });
+        assert_eq!(app.service.schedules().len(), 1);
+        app.service.toggle_schedule(id);
+        assert!(!app.service.schedules()[0].enabled);
+        assert!(app.service.remove_schedule(id));
+        assert!(app.service.schedules().is_empty());
     }
 }
