@@ -13,6 +13,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::adapters::http::{HttpResumeMeta, TransferEvent};
+use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaStatus, QuotaTracker, TrafficDirection};
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -88,6 +89,14 @@ pub trait DownloadStore {
     fn load_resume_meta(&self, _id: DownloadId) -> Option<HttpResumeMeta> {
         None
     }
+
+    /// Persists aggregate bandwidth quota counters (no-op for memory stores).
+    fn save_quota(&mut self, _tracker: &QuotaTracker) {}
+
+    /// Loads persisted bandwidth quota counters (defaults to zero for memory stores).
+    fn load_quota(&self) -> QuotaTracker {
+        QuotaTracker::default()
+    }
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -96,12 +105,21 @@ pub trait DownloadStore {
 /// (static dispatch with zero heap boxing overhead).
 pub struct AppService<S: DownloadStore> {
     store: S,
+    quota: QuotaTracker,
+    quota_policy: QuotaPolicy,
+    queue_policy: QueuePolicy,
 }
 
 impl<S: DownloadStore> AppService<S> {
-    /// Creates a new [`AppService`] owning the given `store`.
+    /// Creates a new [`AppService`] owning the given `store` and loading persisted quota counters.
     pub fn new(store: S) -> Self {
-        Self { store }
+        let quota = store.load_quota();
+        Self {
+            store,
+            quota,
+            quota_policy: QuotaPolicy::default(),
+            queue_policy: QueuePolicy::default(),
+        }
     }
 
     /// Validates and registers a new download task, returning its assigned [`DownloadId`].
@@ -165,28 +183,43 @@ impl<S: DownloadStore> AppService<S> {
         Ok(id)
     }
 
-    /// Applies a [`TransferEvent`] from a background worker to the matching domain record.
+    /// Applies a [`TransferEvent`] from a background worker to the matching domain record
+    /// and updates incremental payload quota counters.
     pub fn apply_transfer_event(&mut self, event: &TransferEvent) {
         match event {
             TransferEvent::Progress(prog) => {
                 if let Some(dl) = self.store.get_mut(prog.id) {
+                    let prev = dl.bytes_done();
+                    let kind = dl.kind();
                     dl.update_progress(prog.bytes_done, prog.bytes_total, prog.speed_bytes_per_sec);
+                    let delta = prog.bytes_done.saturating_sub(prev);
+                    self.quota.record(kind, TrafficDirection::Download, delta);
                 }
             }
             TransferEvent::Completed {
                 id, bytes_total, ..
             } => {
                 if let Some(dl) = self.store.get_mut(*id) {
+                    let prev = dl.bytes_done();
+                    let kind = dl.kind();
                     dl.mark_completed(*bytes_total);
+                    let delta = bytes_total.saturating_sub(prev);
+                    self.quota.record(kind, TrafficDirection::Download, delta);
                 }
                 self.store.persist(*id);
+                self.store.save_quota(&self.quota);
             }
             TransferEvent::Paused { id, bytes_done, .. } => {
                 if let Some(dl) = self.store.get_mut(*id) {
+                    let prev = dl.bytes_done();
+                    let kind = dl.kind();
                     dl.update_progress(*bytes_done, dl.bytes_total(), 0);
                     let _ = dl.pause();
+                    let delta = bytes_done.saturating_sub(prev);
+                    self.quota.record(kind, TrafficDirection::Download, delta);
                 }
                 self.store.persist(*id);
+                self.store.save_quota(&self.quota);
             }
             TransferEvent::Failed { id, error } => {
                 if let Some(dl) = self.store.get_mut(*id) {
@@ -195,6 +228,47 @@ impl<S: DownloadStore> AppService<S> {
                 self.store.persist(*id);
             }
         }
+    }
+
+    /// Returns current aggregate payload counters.
+    pub const fn quota(&self) -> &QuotaTracker {
+        &self.quota
+    }
+
+    /// Returns the active [`QuotaPolicy`].
+    pub const fn quota_policy(&self) -> &QuotaPolicy {
+        &self.quota_policy
+    }
+
+    /// Updates the [`QuotaPolicy`].
+    pub fn set_quota_policy(&mut self, policy: QuotaPolicy) {
+        self.quota_policy = policy;
+    }
+
+    /// Evaluates current quota usage against the active [`QuotaPolicy`].
+    pub fn quota_status(&self) -> QuotaStatus {
+        self.quota.evaluate(&self.quota_policy)
+    }
+
+    /// Resets quota counters to zero and persists the reset.
+    pub fn reset_quota(&mut self) {
+        self.quota.reset();
+        self.store.save_quota(&self.quota);
+    }
+
+    /// Returns the active [`QueuePolicy`].
+    pub const fn queue_policy(&self) -> QueuePolicy {
+        self.queue_policy
+    }
+
+    /// Updates maximum simultaneous active downloads (clamped `>= 1`).
+    pub fn set_max_concurrent(&mut self, max_concurrent: usize) {
+        self.queue_policy = QueuePolicy::new(max_concurrent);
+    }
+
+    /// Returns queued [`DownloadId`]s eligible to start under the current [`QueuePolicy`].
+    pub fn next_queued_to_start(&self) -> Vec<DownloadId> {
+        self.queue_policy.next_to_start(self.store.list())
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].

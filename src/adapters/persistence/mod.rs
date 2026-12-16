@@ -13,9 +13,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::adapters::http::HttpResumeMeta;
 use crate::application::DownloadStore;
+use crate::domain::quota::QuotaTracker;
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
+const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
 
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
@@ -229,6 +231,49 @@ impl DownloadStore for SqliteStore {
             .ok()
             .flatten()
     }
+
+    fn save_quota(&mut self, tracker: &QuotaTracker) {
+        let now = now_epoch_ms();
+        let _ = self.conn.execute(
+            "INSERT INTO quota_usage (
+                id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                http_down_bytes = excluded.http_down_bytes,
+                http_up_bytes = excluded.http_up_bytes,
+                torrent_down_bytes = excluded.torrent_down_bytes,
+                torrent_up_bytes = excluded.torrent_up_bytes,
+                updated_at = excluded.updated_at",
+            params![
+                tracker.http_down_bytes as i64,
+                tracker.http_up_bytes as i64,
+                tracker.torrent_down_bytes as i64,
+                tracker.torrent_up_bytes as i64,
+                now,
+            ],
+        );
+    }
+
+    fn load_quota(&self) -> QuotaTracker {
+        self.conn
+            .query_row(
+                "SELECT http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes
+                 FROM quota_usage WHERE id = 1",
+                [],
+                |row| {
+                    Ok(QuotaTracker {
+                        http_down_bytes: row.get::<_, i64>(0)?.max(0) as u64,
+                        http_up_bytes: row.get::<_, i64>(1)?.max(0) as u64,
+                        torrent_down_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                        torrent_up_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
@@ -264,6 +309,29 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(|err| format!("failed to record migration 0001: {err}"))?;
         tx.commit()
             .map_err(|err| format!("failed to commit migration 0001: {err}"))?;
+    }
+
+    let applied_v2: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to check migration 0002: {err}"))?;
+
+    if !applied_v2 {
+        let tx = conn
+            .transaction()
+            .map_err(|err| format!("failed to start migration 0002 tx: {err}"))?;
+        tx.execute_batch(MIGRATION_0002)
+            .map_err(|err| format!("failed to apply migration 0002: {err}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            params![now_epoch_ms()],
+        )
+        .map_err(|err| format!("failed to record migration 0002: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit migration 0002: {err}"))?;
     }
     Ok(())
 }

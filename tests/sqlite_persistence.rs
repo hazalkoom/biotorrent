@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rustorrent::adapters::http::HttpResumeMeta;
+use rustorrent::adapters::http::{HttpResumeMeta, TransferEvent, TransferProgress};
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::{AppService, RemoveMode};
 use rustorrent::domain::{DownloadKind, DownloadStatus, Priority};
@@ -125,6 +125,50 @@ fn reopening_migrated_database_is_idempotent() {
     for _ in 0..3 {
         let store = SqliteStore::open(&db_path).expect("open idempotent");
         drop(store);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
+    let (dir, db_path) = temp_db_path("quota");
+
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        let id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 500,
+            bytes_total: Some(1000),
+            speed_bytes_per_sec: 1000,
+        }));
+        service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: PathBuf::from("downloads/file.bin"),
+            bytes_total: 1000,
+        });
+        assert_eq!(service.quota().http_down_bytes, 1000);
+    }
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let mut service = AppService::new(store);
+        assert_eq!(service.quota().http_down_bytes, 1000);
+        assert_eq!(service.quota().total_bytes(), 1000);
+
+        service.reset_quota();
+        assert_eq!(service.quota().total_bytes(), 0);
+    }
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen after reset");
+        let service = AppService::new(store);
+        assert_eq!(service.quota().total_bytes(), 0);
     }
 
     let _ = std::fs::remove_dir_all(&dir);
