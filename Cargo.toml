@@ -29,3 +29,4 @@ tokio = { version = "1.54.2", features = [
     "time",
 ] }
 url = "2.5.9"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
