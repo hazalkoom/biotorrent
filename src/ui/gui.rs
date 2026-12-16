@@ -7,13 +7,15 @@
 //!   blocking on network or disk I/O.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 
-use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
+use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
+use crate::adapters::torrent::TorrentAdapter;
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority, format_bytes};
 
@@ -105,6 +107,7 @@ pub struct RustorrentApp<S: DownloadStore> {
     last_error: Option<String>,
     runtime: Option<tokio::runtime::Runtime>,
     downloader: Option<HttpDownloader>,
+    torrent_adapter: Arc<OnceCell<TorrentAdapter>>,
     event_tx: mpsc::Sender<TransferEvent>,
     event_rx: mpsc::Receiver<TransferEvent>,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
@@ -130,6 +133,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
             last_error: None,
             runtime,
             downloader,
+            torrent_adapter: Arc::new(OnceCell::new()),
             event_tx,
             event_rx,
             active_cancels: HashMap::new(),
@@ -142,11 +146,16 @@ impl<S: DownloadStore> RustorrentApp<S> {
     /// For [`DownloadKind::Http`], validates the URL via `add_http_download` and starts the
     /// background HTTP transfer immediately when a runtime is available.
     pub fn submit_new_download(&mut self) {
+        let trimmed = self.new_name.trim().to_string();
         let result = match self.new_kind {
-            DownloadKind::Http => self.service.add_http_download(&self.new_name, None),
-            DownloadKind::Torrent => self
-                .service
-                .add_download(&self.new_name, DownloadKind::Torrent),
+            DownloadKind::Http => self.service.add_http_download(&trimmed, None),
+            DownloadKind::Torrent => {
+                if trimmed.starts_with("magnet:?") {
+                    self.service.add_magnet_download(&trimmed)
+                } else {
+                    self.service.add_torrent_file_download(Path::new(&trimmed))
+                }
+            }
         };
 
         match result {
@@ -154,9 +163,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 self.new_name.clear();
                 self.last_error = None;
                 self.selected_id = Some(id);
-                if self.new_kind == DownloadKind::Http {
-                    self.start_task(id);
-                }
+                self.start_task(id);
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
@@ -190,6 +197,14 @@ impl<S: DownloadStore> RustorrentApp<S> {
         };
         self.cancel_task(id);
         self.resume_meta.remove(&id);
+        if let Some(adapter) = self.torrent_adapter.get().cloned()
+            && let Some(runtime) = &self.runtime
+        {
+            let delete_files = mode == RemoveMode::DeleteFiles;
+            runtime.spawn(async move {
+                let _ = adapter.remove(id, delete_files).await;
+            });
+        }
         match self.service.remove_download(id, mode) {
             Ok(_) => {
                 if self.selected_id == Some(id) {
@@ -236,42 +251,125 @@ impl<S: DownloadStore> RustorrentApp<S> {
         let Some(dl) = self.service.list_downloads().iter().find(|d| d.id() == id) else {
             return;
         };
-        let Some(url) = dl.source_url().map(ToOwned::to_owned) else {
+        let kind = dl.kind();
+        let Some(source) = dl.source_url().map(ToOwned::to_owned) else {
             return;
         };
         let name = dl.name().to_owned();
 
-        let (Some(runtime), Some(downloader)) = (&self.runtime, &self.downloader) else {
-            self.last_error = Some(String::from("HTTP background runtime is unavailable"));
+        let Some(runtime) = &self.runtime else {
+            self.last_error = Some(String::from("background runtime is unavailable"));
             return;
         };
 
-        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
         self.active_cancels.insert(id, cancel_tx);
 
-        let downloader = downloader.clone();
         let save_dir = PathBuf::from(self.save_dir_input.trim());
-        let resume_meta = self
-            .resume_meta
-            .get(&id)
-            .cloned()
-            .or_else(|| self.service.load_resume_meta(id))
-            .unwrap_or_default();
         let events_tx = self.event_tx.clone();
 
-        runtime.spawn(async move {
-            let _ = downloader
-                .download(
-                    id,
-                    &url,
-                    &save_dir,
-                    &name,
-                    resume_meta,
-                    cancel_rx,
-                    events_tx,
-                )
-                .await;
-        });
+        match kind {
+            DownloadKind::Http => {
+                let Some(downloader) = &self.downloader else {
+                    self.active_cancels.remove(&id);
+                    self.last_error = Some(String::from("HTTP background client is unavailable"));
+                    return;
+                };
+                let downloader = downloader.clone();
+                let resume_meta = self
+                    .resume_meta
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| self.service.load_resume_meta(id))
+                    .unwrap_or_default();
+
+                runtime.spawn(async move {
+                    let _ = downloader
+                        .download(
+                            id,
+                            &source,
+                            &save_dir,
+                            &name,
+                            resume_meta,
+                            cancel_rx,
+                            events_tx,
+                        )
+                        .await;
+                });
+            }
+            DownloadKind::Torrent => {
+                let cell = Arc::clone(&self.torrent_adapter);
+                runtime.spawn(async move {
+                    // Lazy initialization: no torrent sockets are opened until the user starts a torrent.
+                    let adapter = match cell
+                        .get_or_try_init(|| TorrentAdapter::new(save_dir.clone(), false))
+                        .await
+                    {
+                        Ok(a) => a.clone(),
+                        Err(err) => {
+                            let _ = events_tx
+                                .send(TransferEvent::Failed { id, error: err })
+                                .await;
+                            return;
+                        }
+                    };
+
+                    let add_res = if source.starts_with("magnet:?") {
+                        adapter.add_magnet(id, &source, None).await
+                    } else {
+                        adapter.add_torrent_file(id, Path::new(&source), None).await
+                    };
+                    if let Err(err) = add_res {
+                        let _ = events_tx
+                            .send(TransferEvent::Failed { id, error: err })
+                            .await;
+                        return;
+                    }
+
+                    loop {
+                        if *cancel_rx.borrow() {
+                            let _ = adapter.pause(id).await;
+                            let bytes_done = adapter
+                                .stats_snapshot(id)
+                                .map(|s| s.bytes_done)
+                                .unwrap_or(0);
+                            let _ = events_tx
+                                .send(TransferEvent::Paused {
+                                    id,
+                                    bytes_done,
+                                    resume_meta: HttpResumeMeta::default(),
+                                })
+                                .await;
+                            break;
+                        }
+
+                        if let Some(snap) = adapter.stats_snapshot(id) {
+                            let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
+                                id,
+                                bytes_done: snap.bytes_done,
+                                bytes_total: Some(snap.bytes_total),
+                                speed_bytes_per_sec: snap.download_speed_bps,
+                            }));
+                            if snap.finished {
+                                let _ = events_tx
+                                    .send(TransferEvent::Completed {
+                                        id,
+                                        final_path: save_dir.join(&name),
+                                        bytes_total: snap.bytes_total,
+                                    })
+                                    .await;
+                                break;
+                            }
+                        }
+
+                        tokio::select! {
+                            _ = cancel_rx.changed() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                        }
+                    }
+                });
+            }
+        }
     }
 
     fn cancel_task(&mut self, id: DownloadId) {

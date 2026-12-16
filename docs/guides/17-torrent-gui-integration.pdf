@@ -1,0 +1,109 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3099 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 17: Torrent GUI Integration & CLI) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/6-torrent-engine | Lazy OnceCell, Torrent Polling, --inspect-torrent) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 17: Torrent GUI Integration & --inspect-torrent CLI) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (src/ui/gui.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.9 Td (Added lazy Arc<OnceCell<TorrentAdapter>> so opening Rustorrent opens zero BitTorrent sockets until) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (you actually add/start a torrent.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.9 Td (Wired submit_new_download and start_task for DownloadKind::Torrent \(both magnet:? URIs and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.9 Td (.torrent file paths\), polling stats_snapshot every 500ms and forwarding TransferEvents to the same) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.9 Td (unified progress bar and details panel.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 489.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 489.9 Td (Wired confirm_remove to remove the torrent from librqbit's session cleanly.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 473.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.9 Td (src/main.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.9 Td (Added cargo run -- --inspect-torrent <PATH> to inspect .torrent files locally with zero network) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 443.9 Td (activity.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 412.9 Td (2. How OnceCell Gives Lazy Initialization) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 400.0 m 558.0 400.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 387.0 Td (tokio::sync::OnceCell<TorrentAdapter> guarantees that TorrentAdapter::new\(...\) runs at most once, on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 373.0 Td (the first Torrent start, and all subsequent torrents share that single Session.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 340.0 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 327.1 m 558.0 327.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 314.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 314.1 Td (cargo fmt --all && bash scripts/dev.sh all && cargo run -- --summary) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 298.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 298.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/17-torrent-gui-integration.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003436 00000 n 
+0000003582 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3631
+%%EOF

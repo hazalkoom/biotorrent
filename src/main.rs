@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
 use rustorrent::adapters::persistence::SqliteStore;
+use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
 use rustorrent::domain::{Download, DownloadId, DownloadKind, format_bytes};
 use rustorrent::ui;
@@ -38,6 +39,30 @@ fn run() -> Result<(), String> {
             .add_download("rustorrent-sample.torrent", DownloadKind::Torrent)
             .map_err(|err| err.to_string())?;
         print!("{}", ui::render_summary(service.list_downloads()));
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--inspect-torrent") {
+        let path = args
+            .get(pos + 1)
+            .ok_or_else(|| String::from("usage: rustorrent --inspect-torrent <PATH>"))?;
+        let bytes = std::fs::read(path).map_err(|err| format!("failed to read '{path}': {err}"))?;
+        let meta = inspect_torrent_bytes(&bytes)?;
+        println!(
+            "torrent: {} (info_hash: {}, total: {}, files: {})",
+            meta.name,
+            meta.info_hash,
+            format_bytes(meta.total_bytes),
+            meta.files.len()
+        );
+        for f in meta.files {
+            println!(
+                "  [{}] {} ({})",
+                f.index,
+                f.relative_path,
+                format_bytes(f.length_bytes)
+            );
+        }
         return Ok(());
     }
 
