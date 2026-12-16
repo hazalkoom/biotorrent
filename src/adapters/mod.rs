@@ -3,6 +3,8 @@
 //! Adapters translate between external technologies (memory, SQLite, HTTP, BitTorrent, OS)
 //! and the traits defined in [`crate::application`].
 
+pub mod http;
+
 use crate::application::DownloadStore;
 use crate::domain::{Download, DownloadId};
 

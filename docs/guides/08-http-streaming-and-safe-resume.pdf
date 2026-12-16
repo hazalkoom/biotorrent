@@ -1,0 +1,127 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4536 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 08: HTTP Streaming & Safe Resume) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/4-http-downloader | Range/If-Range, tokio::select!, Local TCP Tests) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 08: Streaming HTTP Downloader & Safe Resume) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (Added src/adapters/http/mod.rs \(HttpDownloader, HttpResumeMeta, TransferProgress, TransferEvent,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (parse_content_range_start\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 549.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (Exposed pub mod http; from src/adapters/mod.rs.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.9 Td (Added 5 deterministic local integration tests in tests/http_download.rs using) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.9 Td (tokio::net::TcpListener \(no public internet required\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 488.9 Td (2. How Safe HTTP Resume Works \(Protocol Invariants\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 476.0 m 558.0 476.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 463.0 Td (1. Downloads stream chunk-by-chunk into <filename>.part \(tokio::fs::OpenOptions\) so RAM usage stays) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 449.0 Td (tiny even for multi-GB files. 2. When resuming an existing .part file, Rustorrent sends Range:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 435.0 Td (bytes=<existing_len>- AND If-Range: <ETag or Last-Modified> only if a validator exists. 3. If the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 421.0 Td (server responds 206 Partial Content with a matching Content-Range: bytes <existing_len>-..., we open) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 407.0 Td (.part in append mode. 4. If the server responds 200 OK \(meaning it ignored Range or the file changed) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 393.0 Td (on the server\), we truncate .part and restart from byte 0 so incompatible bytes are never stitched) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 379.0 Td (together. 5. On EOF, we verify bytes_done == expected_total \(if known\), flush, and atomically rename) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 365.0 Td (.part to a non-colliding path \(resolve_non_colliding_path\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 332.0 Td (3. Rust Async Patterns \(vs Node.js / Express.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 319.1 m 558.0 319.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 306.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 306.1 Td (tokio::select!: Races two async operations at once--cancel_rx.changed\(\) \(user clicked Pause/Stop\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 292.1 Td (and response.chunk\(\) \(next network bytes arrived\). Whichever finishes first runs immediately.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 276.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 276.1 Td (mpsc::Sender<TransferEvent> with try_send: Equivalent to an in-memory bounded event queue. Using) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 262.1 Td (try_send for progress updates means if the GUI is busy, the network download never blocks.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 246.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 246.1 Td (watch::Receiver<bool>: A lightweight single-value broadcast channel used to signal cancellation) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 232.1 Td (\(true\) from the UI thread to the background worker.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 201.1 Td (4. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 188.2 m 558.0 188.2 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 175.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 175.2 Td (cargo fmt --all && bash scripts/dev.sh all \(runs all unit tests + all 5 HTTP integration tests\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 159.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 159.2 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/08-http-streaming-and-safe-resume.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004873 00000 n 
+0000005019 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5068
+%%EOF
