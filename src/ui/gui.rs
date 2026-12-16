@@ -251,7 +251,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
 
         let downloader = downloader.clone();
         let save_dir = PathBuf::from(self.save_dir_input.trim());
-        let resume_meta = self.resume_meta.get(&id).cloned().unwrap_or_default();
+        let resume_meta = self
+            .resume_meta
+            .get(&id)
+            .cloned()
+            .or_else(|| self.service.load_resume_meta(id))
+            .unwrap_or_default();
         let events_tx = self.event_tx.clone();
 
         runtime.spawn(async move {
@@ -288,6 +293,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     id, resume_meta, ..
                 } => {
                     self.active_cancels.remove(&id);
+                    self.service.save_resume_meta(id, &resume_meta);
                     self.resume_meta.insert(id, resume_meta);
                 }
                 TransferEvent::Failed { id, error } => {

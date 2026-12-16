@@ -6,11 +6,12 @@
 //! - `--download <URL> [SAVE_DIR]`: downloads one HTTP/HTTPS URL from the terminal with live
 //!   progress output.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
+use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::AppService;
 use rustorrent::domain::{Download, DownloadId, DownloadKind, format_bytes};
 use rustorrent::ui;
@@ -51,7 +52,8 @@ fn run() -> Result<(), String> {
         return run_cli_download(url, save_dir);
     }
 
-    let service = AppService::new(InMemoryStore::new());
+    let store = SqliteStore::open(Path::new("rustorrent.db"))?;
+    let service = AppService::new(store);
     ui::gui::launch_window(service).map_err(|err| err.to_string())
 }
 
