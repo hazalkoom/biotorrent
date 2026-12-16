@@ -4,6 +4,7 @@
 //! and the traits defined in [`crate::application`].
 
 pub mod http;
+pub mod persistence;
 
 use crate::application::DownloadStore;
 use crate::domain::{Download, DownloadId};

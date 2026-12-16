@@ -1,0 +1,427 @@
+//! SQLite persistence adapter with versioned migrations and crash recovery.
+//!
+//! Express.js mental model:
+//! - Think of [`SqliteStore`] as your `better-sqlite3` repository/DAO.
+//! - On startup (`SqliteStore::open`), it enables WAL mode, applies any pending `.sql` migrations
+//!   inside a transaction, recovers any tasks that were interrupted mid-download (`Downloading` ->
+//!   `Paused`), and loads all tasks into memory.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::adapters::http::HttpResumeMeta;
+use crate::application::DownloadStore;
+use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
+
+const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
+
+/// SQLite-backed [`DownloadStore`] implementation.
+pub struct SqliteStore {
+    conn: Connection,
+    next_raw_id: u64,
+    downloads: Vec<Download>,
+}
+
+impl SqliteStore {
+    /// Opens (or creates) the SQLite database at `path`, runs migrations, and performs crash
+    /// recovery for interrupted transfers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the database cannot be opened, a migration fails, or persisted
+    /// rows contain invalid enum encodings.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create db directory: {err}"))?;
+        }
+
+        let mut conn =
+            Connection::open(path).map_err(|err| format!("failed to open sqlite db: {err}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|err| format!("failed to configure sqlite pragmas: {err}"))?;
+
+        apply_migrations(&mut conn)?;
+        recover_interrupted_downloads(&mut conn)?;
+        let (downloads, next_raw_id) = load_downloads(&conn)?;
+
+        Ok(Self {
+            conn,
+            next_raw_id,
+            downloads,
+        })
+    }
+
+    /// Reads a persisted key/value setting from the `settings` table.
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Upserts a key/value setting in the `settings` table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the SQLite write fails.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(|err| format!("failed to save setting '{key}': {err}"))?;
+        Ok(())
+    }
+
+    /// Counts recorded events of a given `event_type` in `download_events`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the query fails.
+    pub fn event_count(&self, event_type: &str) -> Result<u64, String> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM download_events WHERE event_type = ?1",
+                params![event_type],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("failed to count events: {err}"))?;
+        Ok(count.max(0) as u64)
+    }
+}
+
+impl DownloadStore for SqliteStore {
+    fn next_id(&mut self) -> DownloadId {
+        self.next_raw_id += 1;
+        DownloadId::new(self.next_raw_id)
+    }
+
+    fn save(&mut self, download: Download) {
+        let now = now_epoch_ms();
+        let id_i64 = download.id().as_u64() as i64;
+        let bytes_done_i64 = download.bytes_done() as i64;
+        let bytes_total_i64 = download.bytes_total().map(|b| b as i64);
+
+        let _ = self.conn.execute(
+            "INSERT INTO downloads (
+                id, kind, name, status, priority, source_url,
+                bytes_done, bytes_total, last_error, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                id_i64,
+                kind_to_str(download.kind()),
+                download.name(),
+                status_to_str(download.status()),
+                priority_to_str(download.priority()),
+                download.source_url(),
+                bytes_done_i64,
+                bytes_total_i64,
+                download.last_error(),
+                now,
+                now,
+            ],
+        );
+        let _ = self.conn.execute(
+            "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
+             VALUES (?1, 'added', ?2, ?3)",
+            params![id_i64, now, format!("Added {}", download.name())],
+        );
+
+        self.downloads.push(download);
+    }
+
+    fn list(&self) -> &[Download] {
+        &self.downloads
+    }
+
+    fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
+        self.downloads.iter_mut().find(|d| d.id() == id)
+    }
+
+    fn remove(&mut self, id: DownloadId) -> Option<Download> {
+        let idx = self.downloads.iter().position(|d| d.id() == id)?;
+        let removed = self.downloads.remove(idx);
+        let now = now_epoch_ms();
+        let id_i64 = id.as_u64() as i64;
+
+        let _ = self
+            .conn
+            .execute("DELETE FROM downloads WHERE id = ?1", params![id_i64]);
+        let _ = self.conn.execute(
+            "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
+             VALUES (?1, 'removed', ?2, ?3)",
+            params![id_i64, now, format!("Removed {}", removed.name())],
+        );
+        Some(removed)
+    }
+
+    fn persist(&mut self, id: DownloadId) {
+        let Some(dl) = self.downloads.iter().find(|d| d.id() == id) else {
+            return;
+        };
+        let now = now_epoch_ms();
+        let _ = self.conn.execute(
+            "UPDATE downloads
+             SET status = ?1, priority = ?2, bytes_done = ?3, bytes_total = ?4,
+                 last_error = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                status_to_str(dl.status()),
+                priority_to_str(dl.priority()),
+                dl.bytes_done() as i64,
+                dl.bytes_total().map(|b| b as i64),
+                dl.last_error(),
+                now,
+                dl.id().as_u64() as i64,
+            ],
+        );
+    }
+
+    fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) {
+        let now = now_epoch_ms();
+        let _ = self.conn.execute(
+            "UPDATE downloads
+             SET etag = ?1, last_modified = ?2, bytes_total = COALESCE(?3, bytes_total),
+                 updated_at = ?4
+             WHERE id = ?5",
+            params![
+                meta.etag.as_deref(),
+                meta.last_modified.as_deref(),
+                meta.expected_total.map(|b| b as i64),
+                now,
+                id.as_u64() as i64,
+            ],
+        );
+    }
+
+    fn load_resume_meta(&self, id: DownloadId) -> Option<HttpResumeMeta> {
+        self.conn
+            .query_row(
+                "SELECT etag, last_modified, bytes_total FROM downloads WHERE id = ?1",
+                params![id.as_u64() as i64],
+                |row| {
+                    let etag: Option<String> = row.get(0)?;
+                    let last_modified: Option<String> = row.get(1)?;
+                    let expected_total: Option<i64> = row.get(2)?;
+                    Ok(HttpResumeMeta {
+                        etag,
+                        last_modified,
+                        expected_total: expected_total.map(|v| v.max(0) as u64),
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+}
+
+fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to inspect sqlite_master: {err}"))?;
+
+    let applied_v1 = if has_table {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|err| format!("failed to check schema_migrations: {err}"))?
+    } else {
+        false
+    };
+
+    if !applied_v1 {
+        let tx = conn
+            .transaction()
+            .map_err(|err| format!("failed to start migration tx: {err}"))?;
+        tx.execute_batch(MIGRATION_0001)
+            .map_err(|err| format!("failed to apply migration 0001: {err}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+            params![now_epoch_ms()],
+        )
+        .map_err(|err| format!("failed to record migration 0001: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit migration 0001: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Crash-recovery invariant: any task left in `Downloading` when the process terminated
+/// unexpectedly must be downgraded to `Paused` (never `Completed`) so the user/app validates
+/// `.part` and server validators before resuming.
+fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|err| format!("failed to start recovery tx: {err}"))?;
+
+    let interrupted_ids: Vec<i64> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM downloads WHERE status = 'Downloading'")
+            .map_err(|err| format!("failed to query interrupted downloads: {err}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(|err| format!("failed to map interrupted downloads: {err}"))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(|err| format!("row error during recovery: {err}"))?);
+        }
+        ids
+    };
+
+    if !interrupted_ids.is_empty() {
+        let now = now_epoch_ms();
+        tx.execute(
+            "UPDATE downloads SET status = 'Paused', updated_at = ?1 WHERE status = 'Downloading'",
+            params![now],
+        )
+        .map_err(|err| format!("failed to recover interrupted downloads: {err}"))?;
+
+        for id in interrupted_ids {
+            tx.execute(
+                "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
+                 VALUES (?1, 'recovered', ?2, 'Recovered interrupted download as Paused')",
+                params![id, now],
+            )
+            .map_err(|err| format!("failed to log recovery event: {err}"))?;
+        }
+    }
+
+    tx.commit()
+        .map_err(|err| format!("failed to commit recovery tx: {err}"))?;
+    Ok(())
+}
+
+fn load_downloads(conn: &Connection) -> Result<(Vec<Download>, u64), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, name, status, priority, source_url, bytes_done, bytes_total, last_error
+             FROM downloads
+             ORDER BY id ASC",
+        )
+        .map_err(|err| format!("failed to prepare download query: {err}"))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
+        .map_err(|err| format!("failed to load downloads: {err}"))?;
+
+    let mut downloads = Vec::new();
+    let mut max_id: u64 = 0;
+
+    for row in rows {
+        let (id_raw, kind_s, name, status_s, prio_s, source_url, done_i, total_i, last_err) =
+            row.map_err(|err| format!("failed to decode download row: {err}"))?;
+        let id_u64 = id_raw.max(0) as u64;
+        max_id = max_id.max(id_u64);
+
+        let dl = Download::from_persisted(
+            DownloadId::new(id_u64),
+            name,
+            str_to_kind(&kind_s)?,
+            str_to_status(&status_s)?,
+            str_to_priority(&prio_s)?,
+            source_url,
+            done_i.max(0) as u64,
+            total_i.map(|v| v.max(0) as u64),
+            last_err,
+        );
+        downloads.push(dl);
+    }
+
+    Ok((downloads, max_id))
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+const fn kind_to_str(kind: DownloadKind) -> &'static str {
+    match kind {
+        DownloadKind::Http => "Http",
+        DownloadKind::Torrent => "Torrent",
+    }
+}
+
+fn str_to_kind(raw: &str) -> Result<DownloadKind, String> {
+    match raw {
+        "Http" => Ok(DownloadKind::Http),
+        "Torrent" => Ok(DownloadKind::Torrent),
+        other => Err(format!("unknown download kind in db: {other}")),
+    }
+}
+
+const fn status_to_str(status: DownloadStatus) -> &'static str {
+    match status {
+        DownloadStatus::Queued => "Queued",
+        DownloadStatus::Downloading => "Downloading",
+        DownloadStatus::Paused => "Paused",
+        DownloadStatus::Completed => "Completed",
+        DownloadStatus::Stopped => "Stopped",
+        DownloadStatus::Failed => "Failed",
+    }
+}
+
+fn str_to_status(raw: &str) -> Result<DownloadStatus, String> {
+    match raw {
+        "Queued" => Ok(DownloadStatus::Queued),
+        "Downloading" => Ok(DownloadStatus::Downloading),
+        "Paused" => Ok(DownloadStatus::Paused),
+        "Completed" => Ok(DownloadStatus::Completed),
+        "Stopped" => Ok(DownloadStatus::Stopped),
+        "Failed" => Ok(DownloadStatus::Failed),
+        other => Err(format!("unknown download status in db: {other}")),
+    }
+}
+
+const fn priority_to_str(priority: Priority) -> &'static str {
+    match priority {
+        Priority::Low => "Low",
+        Priority::Normal => "Normal",
+        Priority::High => "High",
+    }
+}
+
+fn str_to_priority(raw: &str) -> Result<Priority, String> {
+    match raw {
+        "Low" => Ok(Priority::Low),
+        "Normal" => Ok(Priority::Normal),
+        "High" => Ok(Priority::High),
+        other => Err(format!("unknown priority in db: {other}")),
+    }
+}

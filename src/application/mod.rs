@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use crate::adapters::http::TransferEvent;
+use crate::adapters::http::{HttpResumeMeta, TransferEvent};
 use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -76,6 +76,17 @@ pub trait DownloadStore {
 
     /// Removes and returns the download with `id`, or `None` if it does not exist.
     fn remove(&mut self, id: DownloadId) -> Option<Download>;
+
+    /// Flushes in-memory changes for `id` to durable storage (no-op for memory stores).
+    fn persist(&mut self, _id: DownloadId) {}
+
+    /// Persists HTTP `ETag` / `Last-Modified` resume validators for `id`.
+    fn save_resume_meta(&mut self, _id: DownloadId, _meta: &HttpResumeMeta) {}
+
+    /// Loads persisted HTTP resume validators for `id`, if any.
+    fn load_resume_meta(&self, _id: DownloadId) -> Option<HttpResumeMeta> {
+        None
+    }
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -143,17 +154,20 @@ impl<S: DownloadStore> AppService<S> {
                 if let Some(dl) = self.store.get_mut(*id) {
                     dl.mark_completed(*bytes_total);
                 }
+                self.store.persist(*id);
             }
             TransferEvent::Paused { id, bytes_done, .. } => {
                 if let Some(dl) = self.store.get_mut(*id) {
                     dl.update_progress(*bytes_done, dl.bytes_total(), 0);
                     let _ = dl.pause();
                 }
+                self.store.persist(*id);
             }
             TransferEvent::Failed { id, error } => {
                 if let Some(dl) = self.store.get_mut(*id) {
                     dl.mark_failed(error);
                 }
+                self.store.persist(*id);
             }
         }
     }
@@ -167,6 +181,7 @@ impl<S: DownloadStore> AppService<S> {
     pub fn start_download(&mut self, id: DownloadId) -> Result<(), AppError> {
         let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
         download.start()?;
+        self.store.persist(id);
         Ok(())
     }
 
@@ -179,6 +194,7 @@ impl<S: DownloadStore> AppService<S> {
     pub fn pause_download(&mut self, id: DownloadId) -> Result<(), AppError> {
         let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
         download.pause()?;
+        self.store.persist(id);
         Ok(())
     }
 
@@ -191,6 +207,7 @@ impl<S: DownloadStore> AppService<S> {
     pub fn stop_download(&mut self, id: DownloadId) -> Result<(), AppError> {
         let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
         download.stop()?;
+        self.store.persist(id);
         Ok(())
     }
 
@@ -202,7 +219,18 @@ impl<S: DownloadStore> AppService<S> {
     pub fn set_priority(&mut self, id: DownloadId, priority: Priority) -> Result<(), AppError> {
         let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
         download.set_priority(priority);
+        self.store.persist(id);
         Ok(())
+    }
+
+    /// Saves HTTP resume validators (`ETag` / `Last-Modified`) for `id`.
+    pub fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) {
+        self.store.save_resume_meta(id, meta);
+    }
+
+    /// Loads persisted HTTP resume validators for `id`, if available.
+    pub fn load_resume_meta(&self, id: DownloadId) -> Option<HttpResumeMeta> {
+        self.store.load_resume_meta(id)
     }
 
     /// Removes a download task from the store using the caller's explicit [`RemoveMode`].

@@ -244,6 +244,36 @@ impl Download {
         })
     }
 
+    /// Reconstructs a [`Download`] from persisted storage (e.g., SQLite).
+    ///
+    /// Keeps `Download`'s fields private while letting persistence adapters restore saved tasks
+    /// with `speed_bytes_per_sec` reset to `0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_persisted(
+        id: DownloadId,
+        name: String,
+        kind: DownloadKind,
+        status: DownloadStatus,
+        priority: Priority,
+        source_url: Option<String>,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+        last_error: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            status,
+            priority,
+            source_url,
+            bytes_done,
+            bytes_total,
+            speed_bytes_per_sec: 0,
+            last_error,
+        }
+    }
+
     /// Returns the task's unique local identifier.
     pub const fn id(&self) -> DownloadId {
         self.id
