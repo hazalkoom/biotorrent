@@ -1,0 +1,219 @@
+//! End-to-end authorization, revocation, and rate-limit tests for the LAN remote API.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use reqwest::StatusCode;
+use rustorrent::adapters::InMemoryStore;
+use rustorrent::adapters::remote::{
+    RemoteConfig, RemoteState, TokenRegistry, TokenScope, start_remote_server,
+};
+use rustorrent::application::AppService;
+
+fn loopback_config(rate_limit_per_minute: u32) -> RemoteConfig {
+    RemoteConfig {
+        enabled: true,
+        bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        rate_limit_per_minute,
+    }
+}
+
+#[tokio::test]
+async fn remote_api_is_disabled_by_default() {
+    let cfg = RemoteConfig::default();
+    assert!(!cfg.enabled);
+    let state = RemoteState::new(
+        AppService::new(InMemoryStore::new()),
+        TokenRegistry::default(),
+        60,
+    );
+    assert!(start_remote_server(&cfg, state).await.is_err());
+}
+
+#[tokio::test]
+async fn unauthenticated_and_revoked_tokens_return_401() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token("t1", "admin", TokenScope::Control, "tok-admin-1");
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state.clone())
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}", server.local_addr);
+    let client = reqwest::Client::new();
+
+    // Health endpoint is public; downloads endpoint requires Bearer auth.
+    let health = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .expect("health");
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let no_auth = client
+        .get(format!("{base}/api/v1/downloads"))
+        .send()
+        .await
+        .expect("no auth");
+    assert_eq!(no_auth.status(), StatusCode::UNAUTHORIZED);
+
+    let valid = client
+        .get(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-admin-1")
+        .send()
+        .await
+        .expect("valid auth");
+    assert_eq!(valid.status(), StatusCode::OK);
+
+    // Revoke token and verify immediate 401 rejection.
+    {
+        let mut reg = state.tokens.lock().expect("lock tokens");
+        assert!(reg.revoke("t1"));
+    }
+    let revoked = client
+        .get(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-admin-1")
+        .send()
+        .await
+        .expect("revoked auth");
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn readonly_token_can_list_but_cannot_mutate_returns_403() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token("ro", "viewer", TokenScope::ReadOnly, "tok-read-1");
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state)
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}", server.local_addr);
+    let client = reqwest::Client::new();
+
+    let list = client
+        .get(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-read-1")
+        .send()
+        .await
+        .expect("list");
+    assert_eq!(list.status(), StatusCode::OK);
+
+    let add = client
+        .post(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-read-1")
+        .json(&serde_json::json!({ "url": "https://example.com/file.iso" }))
+        .send()
+        .await
+        .expect("add");
+    assert_eq!(add.status(), StatusCode::FORBIDDEN);
+
+    let del = client
+        .delete(format!("{base}/api/v1/downloads/1"))
+        .bearer_auth("tok-read-1")
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), StatusCode::FORBIDDEN);
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn control_token_can_add_pause_start_stop_and_delete_downloads() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token("rw", "controller", TokenScope::Control, "tok-ctrl-1");
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state)
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}", server.local_addr);
+    let client = reqwest::Client::new();
+
+    let add = client
+        .post(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-ctrl-1")
+        .json(&serde_json::json!({ "url": "https://example.com/ubuntu.iso" }))
+        .send()
+        .await
+        .expect("add");
+    assert_eq!(add.status(), StatusCode::CREATED);
+    let added: serde_json::Value = add.json().await.expect("parse id");
+    let id = added["id"].as_u64().expect("u64 id");
+
+    let start = client
+        .post(format!("{base}/api/v1/downloads/{id}/start"))
+        .bearer_auth("tok-ctrl-1")
+        .send()
+        .await
+        .expect("start");
+    assert_eq!(start.status(), StatusCode::OK);
+
+    let pause = client
+        .post(format!("{base}/api/v1/downloads/{id}/pause"))
+        .bearer_auth("tok-ctrl-1")
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status(), StatusCode::OK);
+
+    let stop = client
+        .post(format!("{base}/api/v1/downloads/{id}/stop"))
+        .bearer_auth("tok-ctrl-1")
+        .send()
+        .await
+        .expect("stop");
+    assert_eq!(stop.status(), StatusCode::OK);
+
+    let del = client
+        .delete(format!("{base}/api/v1/downloads/{id}"))
+        .bearer_auth("tok-ctrl-1")
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), StatusCode::OK);
+
+    let list: serde_json::Value = client
+        .get(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-ctrl-1")
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json list");
+    assert_eq!(list.as_array().map(Vec::len), Some(0));
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn rate_limiter_enforces_429_when_limit_exceeded() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token("rl", "limited", TokenScope::ReadOnly, "tok-rl-1");
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 2);
+    let mut server = start_remote_server(&loopback_config(2), state)
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}", server.local_addr);
+    let client = reqwest::Client::new();
+
+    for _ in 0..2 {
+        let res = client
+            .get(format!("{base}/api/v1/downloads"))
+            .bearer_auth("tok-rl-1")
+            .send()
+            .await
+            .expect("allowed");
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    let blocked = client
+        .get(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-rl-1")
+        .send()
+        .await
+        .expect("rate limited");
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    server.shutdown();
+}

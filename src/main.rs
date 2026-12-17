@@ -20,6 +20,9 @@ use rustorrent::adapters::os::{
     render_windows_reg_file,
 };
 use rustorrent::adapters::persistence::SqliteStore;
+use rustorrent::adapters::remote::{
+    RemoteConfig, RemoteState, TokenRegistry, TokenScope, start_remote_server,
+};
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
 use rustorrent::domain::{Download, DownloadId, DownloadKind, format_bytes};
@@ -64,6 +67,11 @@ fn run() -> Result<(), String> {
 
     if args.iter().any(|arg| arg == "--native-host") {
         return run_native_host();
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--remote-api") {
+        let bind_override = args.get(pos + 1).filter(|s| !s.starts_with("--"));
+        return run_remote_api(bind_override.map(String::as_str));
     }
 
     if let Some(pos) = args
@@ -243,4 +251,61 @@ fn run_native_host() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Runs the opt-in LAN remote management HTTP server until Ctrl-C.
+fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
+    let mut config = RemoteConfig {
+        enabled: true,
+        ..RemoteConfig::default()
+    };
+    if let Some(raw) = bind_override {
+        config.bind_addr = raw
+            .parse()
+            .map_err(|err| format!("invalid bind address '{raw}': {err}"))?;
+    }
+
+    let paths = AppPaths::resolve();
+    let store = SqliteStore::open(&paths.db_path)?;
+    let service = AppService::new(store);
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let control_secret = format!("rt-ctrl-{pid}-{nanos:x}");
+    let readonly_secret = format!("rt-read-{pid}-{:x}", nanos.wrapping_add(1));
+
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token(
+        "cli-ctrl",
+        "CLI Control",
+        TokenScope::Control,
+        &control_secret,
+    );
+    tokens.issue_token(
+        "cli-read",
+        "CLI ReadOnly",
+        TokenScope::ReadOnly,
+        &readonly_secret,
+    );
+
+    let state = RemoteState::new(service, tokens, config.rate_limit_per_minute);
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|err| format!("failed to start tokio runtime: {err}"))?;
+
+    runtime.block_on(async move {
+        let mut handle = start_remote_server(&config, state).await?;
+        eprintln!(
+            "Rustorrent LAN Remote listening on http://{}",
+            handle.local_addr
+        );
+        eprintln!("Control Bearer token : {control_secret}");
+        eprintln!("ReadOnly Bearer token: {readonly_secret}");
+        eprintln!("Press Ctrl-C to stop.");
+        std::future::pending::<()>().await;
+        handle.shutdown();
+        Ok(())
+    })
 }
