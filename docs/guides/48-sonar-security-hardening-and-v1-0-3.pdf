@@ -1,0 +1,95 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2877 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 48: SonarCloud Hardening & v1.0.3) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Security & Release v1.0.3) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 48 -- SonarCloud Security Hardening, Supply-Chain Gates) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (& v1.0.3) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why SonarCloud Failed Before \(C Security Rating\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (SonarCloud flagged 19 issues, including security hotspots & workflow permissions: 1. Unpinned GitHub) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.6 Td (Actions \(githubactions:S7637\): actions/upload-artifact@v4, actions/download-artifact@v4, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 535.6 Td (taiki-e/install-action@cargo-llvm-cov used mutable tags instead of 40-character commit SHAs. 2.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 521.6 Td (Workflow-wide contents: write \(githubactions:S8233\): release.yml granted write permissions to the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 507.6 Td (entire workflow rather than only publish-release. 3. Path Traversal & Argument Injection in Python) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 493.6 Td (tools \(pythonsecurity:S8707, S8705\): make-guide-pdf.py and agent-context.py accepted raw CLI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 479.6 Td (paths/git refs without confining them to the repo / /tmp or validating --base. 4. Rust OsStr::to_str) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 465.6 Td (closures \(rust:S1612\): Replaced .and_then\(|e| e.to_str\(\)\) with .and_then\(std::ffi::OsStr::to_str\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 432.6 Td (2. Hard CI Gates Added) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 419.8 m 558.0 419.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 410.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 410.8 Td (Supply-chain security \(security-audit job\): runs cargo deny check bans sources and cargo audit on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 396.8 Td (every push/PR.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 380.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 380.8 Td (Strict Clippy: denies clippy::dbg_macro, clippy::todo, clippy::unimplemented, and clippy::exit in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 366.8 Td (addition to -D warnings.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 350.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 350.8 Td (Windows 10 & 11 Installer \(MinVersion=10.0\): explicitly targets Windows 10 and Windows 11 x86-64.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003214 00000 n 
+0000003360 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3409
+%%EOF

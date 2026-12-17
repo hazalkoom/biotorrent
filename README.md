@@ -1,7 +1,7 @@
 # BioTorrent
 
-[![CI](https://github.com/hazalkoom/rustorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/hazalkoom/rustorrent/actions/workflows/ci.yml)
-[![Release](https://github.com/hazalkoom/rustorrent/actions/workflows/release.yml/badge.svg)](https://github.com/hazalkoom/rustorrent/actions/workflows/release.yml)
+[![CI](https://github.com/hazalkoom/biotorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/hazalkoom/biotorrent/actions/workflows/ci.yml)
+[![Release](https://github.com/hazalkoom/biotorrent/actions/workflows/release.yml/badge.svg)](https://github.com/hazalkoom/biotorrent/actions/workflows/release.yml)
 
 **BioTorrent** is a fast, lightweight, cross-platform desktop download manager written in Rust. It combines ordinary **HTTP/HTTPS** file downloading with **BitTorrent** (`.torrent` files and `magnet:?` links) in a single clean interface—without background bloat, telemetry, or cloud relays.
 
@@ -19,7 +19,7 @@
 ## Installation
 
 ### Prebuilt Releases (Windows 10 & Linux Fedora / x86-64)
-Open the [GitHub Releases](https://github.com/hazalkoom/rustorrent/releases) page and download the package for your OS:
+Open the [GitHub Releases](https://github.com/hazalkoom/biotorrent/releases) page and download the package for your OS:
 
 - **Windows 10/11 (Installer — recommended):**
   Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. It installs `biotorrent.exe` into `Program Files\BioTorrent`, adds a Start Menu shortcut, and registers `.torrent` and `magnet:` handlers cleanly.
@@ -32,8 +32,8 @@ Open the [GitHub Releases](https://github.com/hazalkoom/rustorrent/releases) pag
 Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C build tools.
 
 ```bash
-git clone https://github.com/hazalkoom/rustorrent.git
-cd rustorrent
+git clone https://github.com/hazalkoom/biotorrent.git
+cd biotorrent
 cargo build --release --locked --bin biotorrent
 ./target/release/biotorrent
 ```

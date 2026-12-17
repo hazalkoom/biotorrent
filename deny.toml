@@ -3,7 +3,9 @@
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0293", reason = "Transitive dependency via librqbit-utp 0.7.0 (pinned to ringbuf 0.4.x; awaiting upstream librqbit upgrade to >=0.5.2)" },
+]
 
 [licenses]
 version = 2

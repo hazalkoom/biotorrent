@@ -359,7 +359,7 @@ impl Download {
         }
         let is_torrent_ext = path
             .extension()
-            .and_then(|e| e.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
         if !is_torrent_ext {
             return Err(DomainError::InvalidTorrentPath(String::from(
@@ -369,7 +369,7 @@ impl Download {
 
         let fallback_stem = path
             .file_stem()
-            .and_then(|s| s.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("torrent-download");
         let raw_name = name_override
             .map(str::trim)
@@ -659,9 +659,9 @@ pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
     let path = Path::new(&safe);
     let stem = path
         .file_stem()
-        .and_then(|s| s.to_str())
+        .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("download");
-    let ext = path.extension().and_then(|e| e.to_str());
+    let ext = path.extension().and_then(std::ffi::OsStr::to_str);
 
     for n in 1..=9999u32 {
         let next_name = match ext {
