@@ -1,0 +1,101 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3370 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 51 -- CI and Packaging Budget Enforcement) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 51 -- Enforcing Budgets in CI and Packaging Scripts) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains how GitHub Actions \(.github/workflows/ci.yml\) and release packagers) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (\(scripts/package-linux.sh and scripts/package-windows.ps1\) block bloated binaries and slow) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 588.8 Td (regressions before any pull request merges.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 555.8 Td (1. Continuous Integration Pipeline Gates) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 542.9 m 558.0 542.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (Each push and pull request now enforces three automated budget layers:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 507.9 Td (1. quality-and-tests \(Linux\): Runs python3 scripts/check-budgets.py static alongside cargo fmt,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 493.9 Td (strict clippy, workspace tests, and rustdoc. 2. benchmarks: Pipes cargo bench --bench) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 479.9 Td (core_benchmarks --locked -- --json directly into python3 scripts/check-budgets.py bench --input -,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 465.9 Td (failing the workflow if any ns/op benchmark crosses its ceiling. 3. release-build: Builds the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 451.9 Td (stripped LTO binary on Linux \(<= 48.0 MiB\), macOS \(<= 35.0 MiB\), and Windows \(<= 16.0 MiB\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 437.9 Td (verifying binary size on every OS matrix target.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 404.9 Td (2. Package Archive Ceilings) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 392.0 m 558.0 392.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 379.0 Td (Before generating SHA256SUMS and publishing release artifacts, both packagers enforce tight) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 365.0 Td (compressed ceilings derived from v1.0.3:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 343.0 Td (| Package | v1.0.3 Baseline | Hard Ceiling | | --- | --- | --- | | biotorrent-linux-x86_64.zip |) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 329.0 Td (17.93 MiB | <= 19.50 MiB | | biotorrent-windows-x86_64.zip | 5.10 MiB | <= 5.80 MiB | | biotorrent-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 315.0 Td (windows-x86_64-setup.exe | 5.59 MiB | <= 6.50 MiB |) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 282.0 Td (3. Express/Node Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 269.1 m 558.0 269.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 256.1 Td (In Node.js/Docker CI, this corresponds to failing the GitHub Actions workflow when bundlesize) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 242.1 Td (exceeds KB limits or clinic/microbenchmark assertions regress. By wiring the exact same budget) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 228.1 Td (numbers locally and in CI, there are zero surprises at release time.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003707 00000 n 
+0000003853 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3902
+%%EOF
