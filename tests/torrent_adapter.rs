@@ -143,6 +143,41 @@ async fn only_files_does_not_create_unselected_files_on_disk() {
 }
 
 #[tokio::test]
+async fn pause_and_resume_keeps_torrent_managed_without_creating_unselected_files() {
+    let dir = temp_torrent_dir("pause-resume");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("show.torrent");
+    std::fs::write(&torrent_path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add selective torrent");
+    assert!(adapter.is_managed(id));
+
+    adapter.pause(id).await.expect("pause");
+    adapter.resume(id).await.expect("resume");
+
+    // Calling add_torrent_file again hits AlreadyManaged and unpauses cleanly.
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("re-add AlreadyManaged");
+
+    assert!(out_dir.join("episode1.mkv").exists());
+    assert!(!out_dir.join("episode2.mkv").exists());
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn reopening_session_resumes_existing_bytes_on_disk_without_redownloading() {
     let dir = temp_torrent_dir("restart-resume");
     std::fs::create_dir_all(&dir).expect("mkdir");

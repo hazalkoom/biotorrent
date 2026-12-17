@@ -1,0 +1,91 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2502 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 47: Resume Regression Tests & v1.0.2) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Fix 14 Commit 3) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 47 -- Restart-Resume Regression Tests & v1.0.2) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. New Regression Tests Added) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (1. app_restart_restores_persisted_torrent_selection_and_http_resume_meta \(src/ui/gui.rs\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 565.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (Simulates a full close-and-reopen cycle of RustorrentApp backed by SqliteStore.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 549.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (Verifies selected .torrent file indices \(ep1.mkv checked, ep2.mkv unchecked\), real metadata name) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.9 Td (\(Show-S01\), and HTTP HttpResumeMeta \(ETag, expected_total\) are all restored on restart. 2.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.9 Td (pause_and_resume_keeps_torrent_managed_without_creating_unselected_files) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.9 Td (\(tests/torrent_adapter.rs\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 491.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (Exercises pause -> resume -> AlreadyManaged and confirms episode2.mkv is never created on disk. 3.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.9 Td (removing_torrent_cascades_torrent_selection_deletion \(tests/sqlite_persistence.rs\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 461.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.9 Td (Verifies ON DELETE CASCADE cleans up torrent_selections when a download is removed.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 430.9 Td (2. Release v1.0.2) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 418.0 m 558.0 418.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 409.0 Td (Bumped Cargo.toml to 1.0.2, waited for the full multi-OS CI matrix \(ubuntu-latest, windows-latest,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 395.0 Td (macos-latest, coverage, benchmarks\) to pass, merged to main, and tagged v1.0.2.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002839 00000 n 
+0000002985 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3034
+%%EOF

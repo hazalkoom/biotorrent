@@ -1758,4 +1758,70 @@ mod tests {
         app.cancel_task(id);
         let _ = std::fs::remove_file(path);
     }
+
+    #[test]
+    fn app_restart_restores_persisted_torrent_selection_and_http_resume_meta() {
+        use crate::adapters::persistence::SqliteStore;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("biotorrent.db");
+        let torrent_path = dir.join("bundle.torrent");
+        std::fs::write(
+            &torrent_path,
+            make_synthetic_multifile_torrent("Show-S01", &[("ep1.mkv", 2048), ("ep2.mkv", 4096)]),
+        )
+        .expect("write torrent");
+
+        let (torrent_id, http_id) = {
+            let store = SqliteStore::open(&db_path).expect("open db");
+            let mut app = RustorrentApp::new(AppService::new(store));
+            app.new_kind = DownloadKind::Torrent;
+            app.new_name = torrent_path.to_string_lossy().into_owned();
+            app.submit_new_download();
+
+            let preview = app.pending_torrent_mut().expect("preview");
+            preview.files[0].selected = true;
+            preview.files[1].selected = false;
+            app.confirm_pending_torrent();
+
+            let tid = app.downloads()[0].id();
+            app.cancel_task(tid);
+
+            let hid = app
+                .service
+                .add_http_download("https://example.com/archive.zip", None)
+                .expect("add http");
+            app.service.save_resume_meta(
+                hid,
+                &HttpResumeMeta {
+                    etag: Some(String::from("\"etag-1\"")),
+                    last_modified: Some(String::from("Wed, 21 Oct 2015 07:28:00 GMT")),
+                    expected_total: Some(12345),
+                },
+            );
+            (tid, hid)
+        };
+
+        // Reopen database in a fresh RustorrentApp instance.
+        let store2 = SqliteStore::open(&db_path).expect("reopen db");
+        let app2 = RustorrentApp::new(AppService::new(store2));
+        let restored_torrent = app2
+            .downloads()
+            .iter()
+            .find(|d| d.id() == torrent_id)
+            .expect("restored torrent");
+        assert_eq!(restored_torrent.name(), "Show-S01");
+
+        let restored_files = app2.torrent_files(torrent_id).expect("restored files");
+        assert_eq!(restored_files.len(), 2);
+        assert!(restored_files[0].selected);
+        assert!(!restored_files[1].selected);
+
+        let restored_meta = app2.resume_meta.get(&http_id).expect("restored http meta");
+        assert_eq!(restored_meta.etag.as_deref(), Some("\"etag-1\""));
+        assert_eq!(restored_meta.expected_total, Some(12345));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

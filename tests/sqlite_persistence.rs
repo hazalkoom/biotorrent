@@ -238,3 +238,31 @@ fn persists_torrent_selected_files_across_restart_and_applies_migration_0004() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn removing_torrent_cascades_torrent_selection_deletion() {
+    let (dir, db_path) = temp_db_path("torrent-cascade");
+
+    let id = {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let id = store.next_id();
+        let dl = Download::with_torrent_file_named(
+            id,
+            std::path::Path::new("/tmp/show.torrent"),
+            Some("MyShow"),
+        )
+        .expect("torrent");
+        store.save(dl);
+        store.save_torrent_selection(id, &[0, 3]);
+        assert_eq!(store.load_torrent_selection(id), Some(vec![0, 3]));
+        store.remove(id);
+        id
+    };
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        assert_eq!(store.load_torrent_selection(id), None);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
