@@ -1,0 +1,95 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2604 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 40: Release v1.0.0 Packaging & Workflow) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (v1.0.0 Release) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 40 -- Rustorrent v1.0.0 Zip Packaging & GitHub Release) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Workflow) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. What This Commit Adds) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (1. Cargo.toml version 1.0.0:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 545.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.6 Td (Bumps the crate version from 0.0.1 to 1.0.0, which both scripts/package-linux.sh and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.6 Td (scripts/package-windows.ps1 read dynamically via cargo metadata. 2. Linux Fedora / x86-64 .zip) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 517.6 Td (packaging \(scripts/package-linux.sh\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 501.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.6 Td (Produces dist/rustorrent-1.0.0-linux-x86_64.zip containing the executable rustorrent binary,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (README.md, and rustorrent.desktop \(plus SHA256SUMS-linux.txt\). 3. Windows 10 / x86-64 .zip) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (packaging \(scripts/package-windows.ps1\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.6 Td (Produces dist/rustorrent-1.0.0-windows-x86_64.zip containing rustorrent.exe, README.md, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 443.6 Td (register-handlers.reg \(plus SHA256SUMS-windows.txt\). 4. Automated GitHub Releases) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 429.6 Td (\(.github/workflows/release.yml\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 413.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 413.6 Td (Triggered automatically whenever a v* tag \(such as v1.0.0\) is pushed.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 397.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 397.6 Td (Builds both ubuntu-latest and windows-latest release archives in parallel and attaches both .zip) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 383.6 Td (files + SHA-256 checksums to the GitHub Release page.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002941 00000 n 
+0000003087 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3136
+%%EOF
