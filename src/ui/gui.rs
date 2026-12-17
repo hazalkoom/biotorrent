@@ -1367,7 +1367,7 @@ pub fn launch_window<S: DownloadStore + 'static>(
     };
 
     eframe::run_native(
-        "Rustorrent",
+        "BioTorrent",
         options,
         Box::new(|_cc| Ok(Box::new(RustorrentApp::new(service)))),
     )

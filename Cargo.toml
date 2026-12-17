@@ -1,6 +1,6 @@
 [package]
 name = "rustorrent"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Cross-platform desktop download manager for HTTP/HTTPS and BitTorrent."
 publish = false
@@ -36,3 +36,18 @@ serde_json = "1.0.157"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 subtle = "2.6.1"
 anyhow = "1.0.105"
+
+[[bin]]
+name = "biotorrent"
+path = "src/main.rs"
+
+[[bench]]
+name = "core_benchmarks"
+harness = false
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

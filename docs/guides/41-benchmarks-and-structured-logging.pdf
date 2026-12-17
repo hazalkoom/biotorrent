@@ -1,0 +1,103 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2890 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 41: Benchmarks & Structured Logging) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (CI & Tooling Upgrade Commit 1) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 41 -- Performance Benchmarks & Structured Logging) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. Performance Benchmark Suite \(benches/core_benchmarks.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (Rather than pulling heavy external benchmark dependencies into Cargo.lock,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 569.9 Td (benches/core_benchmarks.rs uses std::time::Instant and std::hint::black_box to measure 5 hot paths) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 555.9 Td (and output a clean Markdown table:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 537.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 537.9 Td (sanitize_filename -- path traversal & reserved filename sanitization) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 521.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.9 Td (inspect_torrent_bytes -- multi-file .torrent bencode parsing) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 505.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.9 Td (evaluate_schedules -- overnight & same-day time-window evaluation) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 489.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 489.9 Td (quota_tracker_record_and_eval -- traffic accounting & quota threshold checks) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 473.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.9 Td (native_messaging_frame_roundtrip -- 4-byte length-prefixed JSON framing + AppService dispatch) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 442.9 Td (2. Structured Logging in scripts/dev.sh) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 430.0 m 558.0 430.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 421.0 Td (Every step in scripts/dev.sh now runs through run_step "<label>" ...:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 403.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 403.0 Td (Emits UTC ISO-8601 timestamps \([2026-12-17T15:45:00Z] [INFO] / [PASS] / [FAIL]\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 387.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 387.0 Td (Measures per-step wall-clock duration in seconds) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 371.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 371.0 Td (Wraps each step in ::group:: / ::endgroup:: automatically when GITHUB_ACTIONS=true so CI logs) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 357.0 Td (collapse cleanly per stage.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003227 00000 n 
+0000003373 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3422
+%%EOF
