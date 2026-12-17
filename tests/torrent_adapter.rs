@@ -78,3 +78,66 @@ async fn local_session_adds_pauses_resumes_and_removes_synthetic_torrent() {
     assert!(adapter.stats_snapshot(id).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn bencode_str(s: &[u8]) -> Vec<u8> {
+    let mut out = format!("{}:", s.len()).into_bytes();
+    out.extend_from_slice(s);
+    out
+}
+
+fn synthetic_two_file_torrent_bytes() -> Vec<u8> {
+    let mut info = Vec::new();
+    info.push(b'd');
+    info.extend_from_slice(&bencode_str(b"files"));
+    info.push(b'l');
+    for (name, len) in [("episode1.mkv", 8u64), ("episode2.mkv", 8u64)] {
+        info.push(b'd');
+        info.extend_from_slice(&bencode_str(b"length"));
+        info.extend_from_slice(format!("i{len}e").as_bytes());
+        info.extend_from_slice(&bencode_str(b"path"));
+        info.push(b'l');
+        info.extend_from_slice(&bencode_str(name.as_bytes()));
+        info.push(b'e');
+        info.push(b'e');
+    }
+    info.push(b'e');
+    info.extend_from_slice(&bencode_str(b"name"));
+    info.extend_from_slice(&bencode_str(b"ShowSeason1"));
+    info.extend_from_slice(&bencode_str(b"piece length"));
+    info.extend_from_slice(b"i16384e");
+    info.extend_from_slice(&bencode_str(b"pieces"));
+    info.extend_from_slice(&bencode_str(&[0x22u8; 20]));
+    info.push(b'e');
+
+    let mut root = Vec::new();
+    root.push(b'd');
+    root.extend_from_slice(&bencode_str(b"info"));
+    root.extend_from_slice(&info);
+    root.push(b'e');
+    root
+}
+
+#[tokio::test]
+async fn only_files_does_not_create_unselected_files_on_disk() {
+    let dir = temp_torrent_dir("selective");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("show.torrent");
+    std::fs::write(&torrent_path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create local session");
+
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add selective torrent");
+
+    assert!(out_dir.join("episode1.mkv").exists());
+    assert!(!out_dir.join("episode2.mkv").exists());
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}

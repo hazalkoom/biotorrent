@@ -503,6 +503,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -4337,14 +4339,17 @@ dependencies = [
 
 [[package]]
 name = "rustorrent"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
+ "anyhow",
+ "axum",
  "eframe",
  "librqbit",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "url",
 ]

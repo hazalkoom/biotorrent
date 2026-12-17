@@ -1,6 +1,6 @@
 [package]
 name = "rustorrent"
-version = "0.0.1"
+version = "1.0.0"
 edition = "2024"
 description = "Cross-platform desktop download manager for HTTP/HTTPS and BitTorrent."
 publish = false
@@ -33,3 +33,6 @@ rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+subtle = "2.6.1"
+anyhow = "1.0.105"

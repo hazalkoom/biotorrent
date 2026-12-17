@@ -1,0 +1,121 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3833 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 37: LAN Remote API & Auth) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.1.0 Commit 2) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 37 -- Authenticated LAN Remote API, Token Scopes & Rate) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Limiting) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. What Problem This Commit Solves) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (Milestone 0.1.0 adds an opt-in HTTP remote management API and minimal web dashboard so you can) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.6 Td (inspect and control Rustorrent from another device on your LAN \(phone, tablet, headless box\) without) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 535.6 Td (exposing an unauthenticated control surface.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 502.6 Td (2. Security Design) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 489.8 m 558.0 489.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 480.8 Td (1. Disabled by default \(RemoteConfig::default\(\).enabled == false\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 462.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 462.8 Td (start_remote_server\(\) refuses to bind a socket unless enabled is explicitly true.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 446.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 446.8 Td (Default bind address is 127.0.0.1:8787 \(loopback only\). 2. Scoped Bearer Tokens) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 432.8 Td (\(TokenScope::ReadOnly vs TokenScope::Control\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 416.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 416.8 Td (ReadOnly can call GET /api/v1/downloads, but POST and DELETE endpoints return 403 Forbidden.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 400.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 400.8 Td (Control can add, start, pause, stop, and delete downloads. 3. Constant-Time Verification) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 386.8 Td (\(subtle::ConstantTimeEq\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 370.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 370.8 Td (Prevents timing side-channel leaks when comparing secrets, and supports instant revocation via) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 356.8 Td (TokenRegistry::revoke\(id\). 4. Fixed-Window Rate Limiter:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 340.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 340.8 Td (Limits requests per token per 60-second window and returns 429 Too Many Requests when exceeded.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 309.8 Td (3. Express.js / Node.js Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 296.9 m 558.0 296.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 287.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 287.9 Td (axum::Router is the Rust equivalent of express.Router\(\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 271.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 271.9 Td (State\(state\): State<Arc<RemoteState<S>>> is like req.app.locals.state in Express, except Rust) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 257.9 Td (enforces thread safety at compile time \(Mutex guards are always dropped before any .await\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 241.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 241.9 Td (authorize_and_limit\(\) acts like an Express auth + rate-limit middleware \(res.status\(401 / 403 /) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 227.9 Td (429\).json\(...\)\).) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004170 00000 n 
+0000004316 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4365
+%%EOF

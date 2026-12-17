@@ -7,12 +7,16 @@
 //! - Never hold a `Mutex` guard across `.await`.
 //! - Never log magnet URIs or tracker URLs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions, torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentShared, Session,
+    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, torrent_from_bytes,
 };
 
 use crate::domain::{DownloadId, TorrentFileEntry, sanitize_filename};
@@ -116,6 +120,7 @@ pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
 #[derive(Clone)]
 pub struct TorrentAdapter {
     session: Arc<Session>,
+    output_dir: PathBuf,
     handles: Arc<Mutex<HashMap<DownloadId, usize>>>,
 }
 
@@ -141,12 +146,13 @@ impl TorrentAdapter {
         opts.fastresume = false;
         opts.persistence = None;
 
-        let session = Session::new_with_opts(output_dir, opts)
+        let session = Session::new_with_opts(output_dir.clone(), opts)
             .await
             .map_err(|err| format!("failed to initialize librqbit session: {err}"))?;
 
         Ok(Self {
             session,
+            output_dir,
             handles: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -197,9 +203,17 @@ impl TorrentAdapter {
         add: AddTorrent<'_>,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
+        let storage_factory = only_files.as_ref().map(|indices| {
+            SelectiveFilesystemStorageFactory::new(
+                self.output_dir.clone(),
+                Some(indices.iter().copied().collect()),
+            )
+            .boxed()
+        });
         let opts = AddTorrentOptions {
             overwrite: true,
             only_files,
+            storage_factory,
             ..Default::default()
         };
 
@@ -349,5 +363,207 @@ impl TorrentAdapter {
             .lock()
             .ok()
             .and_then(|map| map.get(&id).copied())
+    }
+}
+
+#[derive(Clone)]
+struct SelectiveFilesystemStorageFactory {
+    output_folder: PathBuf,
+    only_files: Option<HashSet<usize>>,
+}
+
+impl SelectiveFilesystemStorageFactory {
+    fn new(output_folder: PathBuf, only_files: Option<HashSet<usize>>) -> Self {
+        Self {
+            output_folder,
+            only_files,
+        }
+    }
+}
+
+impl StorageFactory for SelectiveFilesystemStorageFactory {
+    type Storage = SelectiveFilesystemStorage;
+
+    fn create(
+        &self,
+        _shared: &ManagedTorrentShared,
+        _metadata: &RqbitTorrentMetadata,
+    ) -> anyhow::Result<Self::Storage> {
+        Ok(SelectiveFilesystemStorage {
+            output_folder: self.output_folder.clone(),
+            only_files: self.only_files.clone(),
+            slots: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn clone_box(&self) -> BoxStorageFactory {
+        self.clone().boxed()
+    }
+}
+
+enum FileSlot {
+    Disk { file: std::fs::File },
+    Skipped { boundary: HashMap<u64, Vec<u8>> },
+}
+
+struct SelectiveFilesystemStorage {
+    output_folder: PathBuf,
+    only_files: Option<HashSet<usize>>,
+    slots: Mutex<Vec<FileSlot>>,
+}
+
+impl TorrentStorage for SelectiveFilesystemStorage {
+    fn init(
+        &mut self,
+        _shared: &ManagedTorrentShared,
+        metadata: &RqbitTorrentMetadata,
+    ) -> anyhow::Result<()> {
+        let mut next_slots = Vec::with_capacity(metadata.file_infos.len());
+        for (file_id, file_details) in metadata.file_infos.iter().enumerate() {
+            let is_selected = self
+                .only_files
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&file_id));
+            if file_details.attrs.padding || !is_selected {
+                next_slots.push(FileSlot::Skipped {
+                    boundary: HashMap::new(),
+                });
+                continue;
+            }
+
+            let full_path = self.output_folder.join(&file_details.relative_filename);
+            if let Some(parent) = full_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&full_path)?;
+            next_slots.push(FileSlot::Disk { file });
+        }
+
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        *guard = next_slots;
+        Ok(())
+    }
+
+    fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        let slot = guard
+            .get_mut(file_id)
+            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        match slot {
+            FileSlot::Disk { file } => {
+                file.seek(SeekFrom::Start(offset))?;
+                let mut read = 0usize;
+                while read < buf.len() {
+                    let n = file.read(&mut buf[read..])?;
+                    if n == 0 {
+                        buf[read..].fill(0);
+                        break;
+                    }
+                    read += n;
+                }
+            }
+            FileSlot::Skipped { boundary } => {
+                buf.fill(0);
+                let req_end = offset.saturating_add(buf.len() as u64);
+                for (&chunk_off, chunk_data) in boundary.iter() {
+                    let chunk_end = chunk_off.saturating_add(chunk_data.len() as u64);
+                    let overlap_start = offset.max(chunk_off);
+                    let overlap_end = req_end.min(chunk_end);
+                    if overlap_start < overlap_end {
+                        let dst_start = (overlap_start - offset) as usize;
+                        let src_start = (overlap_start - chunk_off) as usize;
+                        let len = (overlap_end - overlap_start) as usize;
+                        buf[dst_start..dst_start + len]
+                            .copy_from_slice(&chunk_data[src_start..src_start + len]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        let slot = guard
+            .get_mut(file_id)
+            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        match slot {
+            FileSlot::Disk { file } => {
+                file.seek(SeekFrom::Start(offset))?;
+                file.write_all(buf)?;
+            }
+            FileSlot::Skipped { boundary } => {
+                boundary.insert(offset, buf.to_vec());
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        if let Some(slot) = guard.get_mut(file_id) {
+            match slot {
+                FileSlot::Disk { .. } => {
+                    let full_path = self.output_folder.join(filename);
+                    if let Err(err) = std::fs::remove_file(&full_path)
+                        && err.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(err.into());
+                    }
+                }
+                FileSlot::Skipped { boundary } => boundary.clear(),
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
+        let full_path = self.output_folder.join(path);
+        let _ = std::fs::remove_dir(full_path);
+        Ok(())
+    }
+
+    fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        let slot = guard
+            .get_mut(file_id)
+            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        if let FileSlot::Disk { file } = slot {
+            file.set_len(length)?;
+        }
+        Ok(())
+    }
+
+    fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        let taken = std::mem::take(&mut *guard);
+        Ok(Box::new(Self {
+            output_folder: self.output_folder.clone(),
+            only_files: self.only_files.clone(),
+            slots: Mutex::new(taken),
+        }))
     }
 }

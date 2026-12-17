@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-linux:
+    name: Package Linux x86-64 (Fedora / Generic)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and package Linux zip archive
+        run: bash scripts/package-linux.sh
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustorrent-linux-x86_64
+          path: |
+            dist/rustorrent-*-linux-x86_64.zip
+            dist/SHA256SUMS-linux.txt
+
+  package-windows:
+    name: Package Windows 10 x86-64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and package Windows zip archive
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustorrent-windows-x86_64
+          path: |
+            dist/rustorrent-*-windows-x86_64.zip
+            dist/SHA256SUMS-windows.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [package-linux, package-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Create GitHub Release with zip archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            release-assets/*/*.zip \
+            release-assets/*/SHA256SUMS-*.txt \
+            --title "Rustorrent $GITHUB_REF_NAME" \
+            --generate-notes
