@@ -1,0 +1,103 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3105 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 46: Browse Button, Click-to-Open & Restart Resume) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Fix 14 Commit 2) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 46 -- Native .torrent Browse Button, Click-to-Open &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Restart Resume) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why Drag-and-Drop Alone Wasn't Reliable on Wayland) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (Some Linux Wayland compositors and sandboxed file managers do not forward file-drop paths directly) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.6 Td (to winit/egui. Adding a non-blocking Browse .torrent... button \(spawning zenity/kdialog on Linux,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 535.6 Td (OpenFileDialog on Windows, osascript on macOS in a background thread\) guarantees you can always pick) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 521.6 Td (a .torrent file with one click.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 488.6 Td (2. Click-to-Open .torrent Files) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 475.8 m 558.0 475.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 466.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 466.8 Td (In src/main.rs, passing a .torrent path on the command line \(when double-clicking a .torrent file) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 452.8 Td (from Fedora Files or Windows Explorer\) now calls launch_window_with_torrent\(service, Some\(path\)\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 438.8 Td (so BioTorrent opens straight into the Add Torrent -- Select Files modal.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 422.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 422.8 Td (register_linux_mime_defaults\(\) calls xdg-mime default and update-desktop-database when installing) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 408.8 Td (the .desktop entry.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 377.8 Td (3. Resuming Paused Tasks After App Restart) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 364.9 m 558.0 364.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 355.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 355.9 Td (RustorrentApp::new\(\) reloads torrent_files from service.load_torrent_selection\(id\) and resume_meta) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 341.9 Td (from service.load_resume_meta\(id\) on startup.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 325.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 325.9 Td (Clicking Start on a paused task resumes in-place if already managed in librqbit, or re-attaches) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 311.9 Td (with the saved only_files so librqbit hashes existing bytes on disk and continues from where it) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 297.9 Td (stopped.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003442 00000 n 
+0000003588 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3637
+%%EOF

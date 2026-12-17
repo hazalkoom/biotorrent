@@ -15,7 +15,9 @@ use eframe::egui;
 use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
-use crate::adapters::os::{AppPaths, install_linux_desktop_entry, set_linux_autostart};
+use crate::adapters::os::{
+    AppPaths, install_linux_desktop_entry, register_linux_mime_defaults, set_linux_autostart,
+};
 use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::quota::{QuotaStatus, RateLimit};
@@ -136,6 +138,8 @@ pub struct RustorrentApp<S: DownloadStore> {
     pending_remove: Option<DownloadId>,
     pending_torrent: Option<PendingTorrentPreview>,
     torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
+    browse_tx: mpsc::Sender<PathBuf>,
+    browse_rx: mpsc::Receiver<PathBuf>,
     new_name: String,
     new_kind: DownloadKind,
     last_error: Option<String>,
@@ -159,6 +163,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
     pub fn new(service: AppService<S>) -> Self {
         let (event_tx, event_rx) = mpsc::channel(128);
         let (telemetry_tx, telemetry_rx) = mpsc::channel(64);
+        let (browse_tx, browse_rx) = mpsc::channel(8);
         let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
         let downloader = HttpDownloader::new().ok();
@@ -167,6 +172,34 @@ impl<S: DownloadStore> RustorrentApp<S> {
             .default_downloads_dir
             .to_string_lossy()
             .into_owned();
+
+        let mut torrent_files = HashMap::new();
+        let mut resume_meta = HashMap::new();
+        for dl in service.list_downloads() {
+            let id = dl.id();
+            match dl.kind() {
+                DownloadKind::Http => {
+                    if let Some(meta) = service.load_resume_meta(id) {
+                        resume_meta.insert(id, meta);
+                    }
+                }
+                DownloadKind::Torrent => {
+                    if let (Some(src), Some(selected)) =
+                        (dl.source_url(), service.load_torrent_selection(id))
+                        && !src.starts_with("magnet:?")
+                        && let Ok(bytes) = std::fs::read(src)
+                        && let Ok(meta) = inspect_torrent_bytes(&bytes)
+                    {
+                        let mut entries = meta.files;
+                        for entry in &mut entries {
+                            entry.selected = selected.contains(&entry.index);
+                        }
+                        torrent_files.insert(id, entries);
+                    }
+                }
+            }
+        }
+
         Self {
             service,
             active_section: NavSection::default(),
@@ -178,7 +211,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
             selected_id: None,
             pending_remove: None,
             pending_torrent: None,
-            torrent_files: HashMap::new(),
+            torrent_files,
+            browse_tx,
+            browse_rx,
             new_name: String::new(),
             new_kind: DownloadKind::Http,
             last_error: None,
@@ -194,7 +229,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
             rate_limit_kbps_input: String::new(),
             quota_limit_mb_input: String::new(),
             active_cancels: HashMap::new(),
-            resume_meta: HashMap::new(),
+            resume_meta,
         }
     }
 
@@ -287,6 +322,13 @@ impl<S: DownloadStore> RustorrentApp<S> {
             .add_torrent_file_download_with_name(&preview.path, Some(&preview.name))
         {
             Ok(id) => {
+                let selected_indices: Vec<usize> = preview
+                    .files
+                    .iter()
+                    .filter(|entry| entry.selected)
+                    .map(|entry| entry.index)
+                    .collect();
+                self.service.save_torrent_selection(id, &selected_indices);
                 self.torrent_files.insert(id, preview.files);
                 self.new_name.clear();
                 self.last_error = None;
@@ -510,7 +552,16 @@ impl<S: DownloadStore> RustorrentApp<S> {
                         }
                     };
 
-                    let add_res = if source.starts_with("magnet:?") {
+                    let add_res = if adapter.is_managed(id) {
+                        adapter.resume(id).await.map(|()| {
+                            crate::adapters::torrent::TorrentMetadata {
+                                name: name.clone(),
+                                info_hash: String::new(),
+                                total_bytes: 0,
+                                files: Vec::new(),
+                            }
+                        })
+                    } else if source.starts_with("magnet:?") {
                         adapter.add_magnet(id, &source, only_files).await
                     } else {
                         adapter
@@ -582,6 +633,10 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 
     fn drain_transfer_events(&mut self) {
+        while let Ok(path) = self.browse_rx.try_recv() {
+            self.new_kind = DownloadKind::Torrent;
+            self.open_torrent_preview(&path);
+        }
         while let Ok((id, peers, up_bps)) = self.telemetry_rx.try_recv() {
             self.torrent_telemetry.insert(id, (peers, up_bps));
         }
@@ -908,6 +963,14 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("Add").clicked() || enter_pressed {
                     self.submit_new_download();
+                }
+                if ui.button("Browse .torrent...").clicked() {
+                    let tx = self.browse_tx.clone();
+                    std::thread::spawn(move || {
+                        if let Some(path) = pick_torrent_file_dialog() {
+                            let _ = tx.blocking_send(path);
+                        }
+                    });
                 }
             });
 
@@ -1320,7 +1383,11 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 let apps_dir = AppPaths::linux_applications_dir();
                 match install_linux_desktop_entry(&apps_dir, &exe) {
                     Ok(path) => {
-                        self.os_status_msg = Some(format!("Installed {}", path.display()));
+                        register_linux_mime_defaults("rustorrent.desktop");
+                        self.os_status_msg = Some(format!(
+                            "Installed {} and registered .torrent/magnet handlers.",
+                            path.display()
+                        ));
                     }
                     Err(err) => {
                         self.os_status_msg = Some(err);
@@ -1359,6 +1426,19 @@ impl<S: DownloadStore> RustorrentApp<S> {
 pub fn launch_window<S: DownloadStore + 'static>(
     service: AppService<S>,
 ) -> Result<(), eframe::Error> {
+    launch_window_with_torrent(service, None)
+}
+
+/// Opens the desktop window and, when `initial_torrent` is `Some`, opens the `.torrent`
+/// file-selection preview modal immediately on startup.
+///
+/// # Errors
+///
+/// Returns [`eframe::Error`] if window creation or OpenGL/Wayland/X11 initialization fails.
+pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
+    service: AppService<S>,
+    initial_torrent: Option<PathBuf>,
+) -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 640.0])
@@ -1369,8 +1449,78 @@ pub fn launch_window<S: DownloadStore + 'static>(
     eframe::run_native(
         "BioTorrent",
         options,
-        Box::new(|_cc| Ok(Box::new(RustorrentApp::new(service)))),
+        Box::new(move |_cc| {
+            let mut app = RustorrentApp::new(service);
+            if let Some(path) = initial_torrent {
+                app.new_kind = DownloadKind::Torrent;
+                app.open_torrent_preview(&path);
+            }
+            Ok(Box::new(app))
+        }),
     )
+}
+
+fn pick_torrent_file_dialog() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select a .torrent file",
+                "--file-filter=Torrent files (*.torrent) | *.torrent",
+            ])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--getopenfilename", ".", "*.torrent"])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Torrent files (*.torrent)|*.torrent'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file of type {\"torrent\"} with prompt \"Select a .torrent file\")",
+            ])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

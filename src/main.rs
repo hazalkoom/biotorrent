@@ -139,6 +139,7 @@ fn run() -> Result<(), String> {
     let store = SqliteStore::open(&paths.db_path)?;
     let mut service = AppService::new(store);
 
+    let mut initial_torrent: Option<PathBuf> = None;
     for arg in args.iter().skip(1) {
         if let Some(intent) = parse_launch_intent(arg) {
             match intent {
@@ -153,15 +154,13 @@ fn run() -> Result<(), String> {
                         .map_err(|err| err.to_string())?;
                 }
                 LaunchIntent::OpenTorrentFile(path) => {
-                    service
-                        .add_torrent_file_download(&path)
-                        .map_err(|err| err.to_string())?;
+                    initial_torrent = Some(path);
                 }
             }
         }
     }
 
-    ui::gui::launch_window(service).map_err(|err| err.to_string())
+    ui::gui::launch_window_with_torrent(service, initial_torrent).map_err(|err| err.to_string())
 }
 
 fn run_cli_download(url: &str, save_dir: PathBuf) -> Result<(), String> {

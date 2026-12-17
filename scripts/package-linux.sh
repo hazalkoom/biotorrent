@@ -24,6 +24,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 install -m 755 "$DIR/biotorrent" "$HOME/.local/bin/biotorrent"
 sed "s|^Exec=.*|Exec=$HOME/.local/bin/biotorrent %U|" "$DIR/biotorrent.desktop" > "$HOME/.local/share/applications/biotorrent.desktop"
+command -v xdg-mime >/dev/null 2>&1 && xdg-mime default biotorrent.desktop application/x-bittorrent x-scheme-handler/magnet || true
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" || true
 echo "Installed BioTorrent to $HOME/.local/bin/biotorrent"
 EOF
 chmod +x "$STAGE/install-linux.sh"

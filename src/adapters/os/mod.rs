@@ -215,6 +215,23 @@ pub fn set_linux_autostart(
     Ok(())
 }
 
+/// Best-effort registration of `desktop_file` as the default handler for `.torrent` files
+/// and `magnet:` URIs on Linux XDG desktops (`xdg-mime` + `update-desktop-database`).
+pub fn register_linux_mime_defaults(desktop_file: &str) {
+    let _ = std::process::Command::new("xdg-mime")
+        .args([
+            "default",
+            desktop_file,
+            "application/x-bittorrent",
+            "x-scheme-handler/magnet",
+        ])
+        .status();
+    let apps_dir = AppPaths::linux_applications_dir();
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg(&apps_dir)
+        .status();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
