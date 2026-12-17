@@ -224,7 +224,9 @@ impl TorrentAdapter {
             .map_err(|err| format!("failed to add torrent: {err}"))?;
 
         let (rqbit_id, handle) = match resp {
-            AddTorrentResponse::Added(rid, h) | AddTorrentResponse::AlreadyManaged(rid, h) => {
+            AddTorrentResponse::Added(rid, h) => (rid, h),
+            AddTorrentResponse::AlreadyManaged(rid, h) => {
+                let _ = self.session.unpause(&h).await;
                 (rid, h)
             }
             AddTorrentResponse::ListOnly(_) => {
@@ -248,6 +250,11 @@ impl TorrentAdapter {
             total_bytes: stats.total_bytes,
             files: Vec::new(),
         })
+    }
+
+    /// Returns `true` if `id` is already registered in this active `librqbit` session.
+    pub fn is_managed(&self, id: DownloadId) -> bool {
+        self.lookup_id(id).is_some()
     }
 
     /// Pauses an active torrent transfer.

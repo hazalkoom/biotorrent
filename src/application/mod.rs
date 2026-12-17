@@ -93,6 +93,14 @@ pub trait DownloadStore {
         None
     }
 
+    /// Persists the selected file indices for a `.torrent` download.
+    fn save_torrent_selection(&mut self, _id: DownloadId, _indices: &[usize]) {}
+
+    /// Loads persisted file indices for a `.torrent` download, if any.
+    fn load_torrent_selection(&self, _id: DownloadId) -> Option<Vec<usize>> {
+        None
+    }
+
     /// Persists aggregate bandwidth quota counters (no-op for memory stores).
     fn save_quota(&mut self, _tracker: &QuotaTracker) {}
 
@@ -338,6 +346,16 @@ impl<S: DownloadStore> AppService<S> {
     /// Evaluates active schedule rules at `(weekday, time)`.
     pub fn evaluate_schedule(&self, weekday: Weekday, time: LocalTime) -> ScheduleAction {
         evaluate_schedules(&self.schedules, weekday, time)
+    }
+
+    /// Persists selected file indices for a `.torrent` download.
+    pub fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) {
+        self.store.save_torrent_selection(id, indices);
+    }
+
+    /// Loads persisted file indices for a `.torrent` download, if any.
+    pub fn load_torrent_selection(&self, id: DownloadId) -> Option<Vec<usize>> {
+        self.store.load_torrent_selection(id)
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].

@@ -20,6 +20,7 @@ use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
 const MIGRATION_0003: &str = include_str!("../../../migrations/0003_schedules.sql");
+const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_selection.sql");
 
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
@@ -346,6 +347,29 @@ impl DownloadStore for SqliteStore {
             .flatten()
     }
 
+    fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) {
+        let encoded = serde_json::to_string(indices).unwrap_or_else(|_| String::from("[]"));
+        let _ = self.conn.execute(
+            "INSERT INTO torrent_selections (download_id, selected_indices) VALUES (?1, ?2)
+             ON CONFLICT(download_id) DO UPDATE SET selected_indices = excluded.selected_indices",
+            params![id.as_u64() as i64, encoded],
+        );
+    }
+
+    fn load_torrent_selection(&self, id: DownloadId) -> Option<Vec<usize>> {
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT selected_indices FROM torrent_selections WHERE download_id = ?1",
+                params![id.as_u64() as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str::<Vec<usize>>(&raw).ok()
+    }
+
     fn save_quota(&mut self, tracker: &QuotaTracker) {
         let now = now_epoch_ms();
         let _ = self.conn.execute(
@@ -469,6 +493,29 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(|err| format!("failed to record migration 0003: {err}"))?;
         tx.commit()
             .map_err(|err| format!("failed to commit migration 0003: {err}"))?;
+    }
+
+    let applied_v4: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to check migration 0004: {err}"))?;
+
+    if !applied_v4 {
+        let tx = conn
+            .transaction()
+            .map_err(|err| format!("failed to start migration 0004 tx: {err}"))?;
+        tx.execute_batch(MIGRATION_0004)
+            .map_err(|err| format!("failed to apply migration 0004: {err}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            params![now_epoch_ms()],
+        )
+        .map_err(|err| format!("failed to record migration 0004: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit migration 0004: {err}"))?;
     }
     Ok(())
 }
