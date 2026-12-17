@@ -1,0 +1,234 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4645 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 30: Browser Native Messaging Protocol) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.0.9 Commit 1) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 30 -- Browser Native Messaging Protocol & Manifests) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What Problem This Commit Solves) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (Browsers \(Firefox and Chromium\) run inside strict sandboxes. A WebExtension cannot spawn arbitrary) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 569.9 Td (OS commands, open raw TCP sockets, or write into Rustorrent's SQLite database directly.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 547.9 Td (Instead, browsers provide Native Messaging:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 529.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 529.9 Td (The browser spawns rustorrent --native-host as a child process.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 513.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 513.9 Td (Communication happens strictly over stdin \(browser -> Rustorrent\) and stdout \(Rustorrent ->) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 499.9 Td (browser\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 483.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 483.9 Td (Every message is 4-byte little-endian length-prefixed JSON.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 463.9 Td (If you have built Express.js or Node.js APIs before:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 445.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 445.9 Td (In Express.js, HTTP gives you framing \(Content-Length / chunked encoding\) and express.json\(\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 431.9 Td (parses the body into req.body.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 415.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 415.9 Td (Over raw stdin/stdout pipes, there is no HTTP framing. A pipe is just a continuous stream of) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 401.9 Td (bytes. The 4-byte little-endian u32 header is our Content-Length!) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 381.9 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 348.9 Td (2. Files Changed in This Commit) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 336.0 m 558.0 336.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 327.0 Td (1. Cargo.toml -- enables serde = { version = "1.0.230", features = ["derive"] } and serde_json =) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 313.0 Td ("1.0.157" \(both were already locked in Cargo.lock by librqbit\). 2. src/adapters/mod.rs -- exposes) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 299.0 Td (pub mod browser;. 3. src/adapters/browser/mod.rs -- implements:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 281.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 281.0 Td (MAX_FRAME_BYTES \(64 KiB\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 265.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 265.0 Td (PROTOCOL_VERSION = 1 and NATIVE_HOST_NAME = "com.rustorrent.host") Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 249.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 249.0 Td (NativeRequest and NativeResponse \(Serialize / Deserialize\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 233.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 233.0 Td (read_frame and write_frame) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 217.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 217.0 Td (handle_request) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 201.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 201.0 Td (render_firefox_host_manifest and render_chromium_host_manifest) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 185.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 185.0 Td (4 unit tests covering framing, bounds, scheme validation, and manifest allowlisting.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 165.0 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 132.0 Td (3. Rust Syntax & Concepts Explained \(with Node.js Comparisons\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 119.1 m 558.0 119.1 l S
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 99.1 Td (#[derive\(Serialize, Deserialize\)] and #[serde\(default\)]) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 84.5 Td (In Node.js, JSON.parse\(str\) returns an untyped any object, and you manually validate fields \(if) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 4330 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 30: Browser Native Messaging Protocol) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 738.0 Td (\(typeof req.version !== 'number'\) ...\) or use Zod. In Rust, serde generates compile-time parsing and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 724.0 Td (serialization code for struct NativeRequest:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 706.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 706.0 Td (#[derive\(Serialize, Deserialize\)] auto-generates JSON <-> struct conversion.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 690.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 690.0 Td (#[serde\(default\)] on pub filename: Option<String> means if "filename" is omitted in JSON, it) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 676.0 Td (defaults to None instead of failing to parse.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 660.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 660.0 Td (Wrong field types \(e.g., "version": "1" instead of 1\) fail immediately during) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 646.0 Td (serde_json::from_slice.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 619.0 Td (Bounded Reading Before Allocation \(read_frame\)) Tj ET
+0.95 0.96 0.98 rg
+54.0 551.6 504.0 56.8 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 551.6 504.0 56.8 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 595.4 Td (let len = u32::from_le_bytes\(len_buf\) as usize;) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 584.2 Td (if len == 0 { ... }) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 573.0 Td (if len > MAX_FRAME_BYTES { return Err\(...\); }) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 561.8 Td (let mut payload = vec![0u8; len];) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.6 Td (Why check len > MAX_FRAME_BYTES before vec![0u8; len]? Because a malicious or buggy sender could) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.6 Td (send 0xFFFFFFFF \(4 GiB\) as the first 4 bytes. Checking first guarantees Rustorrent never allocates) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 515.6 Td (more than 64 KiB per frame.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 486.6 Td (ErrorKind::Interrupted in read_frame) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 472.0 Td (On Unix pipes, a blocking read\(\) can return EINTR \(ErrorKind::Interrupted\) if the OS delivers a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 458.0 Td (signal. Looping on Interrupted safely retries instead of crashing the pipe.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 429.0 Td (stdout.flush\(\) in write_frame) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 414.5 Td (Pipes are buffered by default. If write_frame does not call writer.flush\(\), the browser extension) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 400.5 Td (sits waiting forever for the response bytes stuck in Rust's BufWriter / OS buffer.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 378.5 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 345.5 Td (4. Security Boundaries in handle_request and Manifests) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 332.6 m 558.0 332.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 323.6 Td (1. Protocol version check: Rejects anything other than version == 1. 2. Action allowlist: Only "add") Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 309.6 Td (is accepted. 3. URL scheme allowlist: Only http://, https://, and magnet:? \(case-insensitive\) are) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 295.6 Td (forwarded to AppService::add_http_download or AppService::add_magnet_download. Schemes like file://,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 281.6 Td (javascript:, or chrome:// are rejected. 4. No secret logging: Errors never echo raw magnet:? URIs or) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 267.6 Td (tracker passkeys. 5. No wildcard origins/extensions:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 249.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 249.6 Td (render_firefox_host_manifest rejects * in allowed_extensions.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 233.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 233.6 Td (render_chromium_host_manifest requires an exact chrome-extension://<id>/ with no *.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000004988 00000 n 
+0000005134 00000 n 
+0000009516 00000 n 
+0000009662 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+9711
+%%EOF
