@@ -5,11 +5,7 @@ const MENU_ID = "rustorrent-download-link";
 function isSupportedLink(url) {
   if (typeof url !== "string") return false;
   const lower = url.trim().toLowerCase();
-  return (
-    lower.startsWith("http://") ||
-    lower.startsWith("https://") ||
-    lower.startsWith("magnet:?")
-  );
+  return lower.startsWith("https://") || lower.startsWith("magnet:?");
 }
 
 function registerContextMenu() {
@@ -17,9 +13,9 @@ function registerContextMenu() {
   api.contextMenus.removeAll(() => {
     api.contextMenus.create({
       id: MENU_ID,
-      title: "Download with Rustorrent",
+      title: "Download with BioTorrent",
       contexts: ["link"],
-      targetUrlPatterns: ["http://*/*", "https://*/*", "magnet:*"]
+      targetUrlPatterns: ["https://*/*", "magnet:*"]
     });
   });
 }

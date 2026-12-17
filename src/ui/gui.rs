@@ -726,6 +726,23 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
         };
         ui.ctx().set_visuals(visuals);
 
+        self.handle_file_drops(ui);
+
+        let mut pending_action: Option<UiAction> = None;
+        self.render_sidebar(ui);
+        self.render_details_panel(ui, &mut pending_action);
+        self.render_central_panel(ui, &mut pending_action);
+
+        if let Some(action) = pending_action {
+            self.apply_action(action);
+        }
+
+        self.render_pending_torrent_modal(ui.ctx());
+    }
+}
+
+impl<S: DownloadStore> RustorrentApp<S> {
+    fn handle_file_drops(&mut self, ui: &egui::Ui) {
         let dropped_torrent = ui.ctx().input(|i| {
             i.raw
                 .dropped_files
@@ -752,15 +769,14 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                     });
                 });
         }
+    }
 
-        let mut pending_action: Option<UiAction> = None;
-
-        // Left navigation sidebar: section filters + theme toggle.
+    fn render_sidebar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("sidebar")
             .resizable(false)
             .default_size(175.0)
             .show(ui, |ui| {
-                ui.heading("Rustorrent");
+                ui.heading("BioTorrent");
                 ui.separator();
 
                 for section in NavSection::ALL_SECTIONS {
@@ -808,268 +824,187 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                     self.toggle_theme();
                 }
             });
+    }
 
-        // Right details panel: shown whenever a valid task is selected.
-        if let Some(selected_id) = self.selected_id
-            && let Some(selected) = self
-                .service
-                .list_downloads()
-                .iter()
-                .find(|d| d.id() == selected_id)
-        {
-            egui::Panel::right("details")
-                .default_size(270.0)
+    fn render_details_panel(&self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
+        let Some(selected_id) = self.selected_id else {
+            return;
+        };
+        let Some(selected) = self
+            .service
+            .list_downloads()
+            .iter()
+            .find(|d| d.id() == selected_id)
+        else {
+            return;
+        };
+
+        egui::Panel::right("details")
+            .default_size(270.0)
+            .show(ui, |ui| {
+                ui.heading("Details");
+                ui.separator();
+                ui.label(format!("ID: {}", selected.id()));
+                ui.label(format!("Name: {}", selected.name()));
+                if let Some(url) = selected.source_url() {
+                    ui.label(format!("URL: {url}"));
+                }
+                ui.label(format!("Type: {}", selected.kind()));
+                ui.label(format!("Status: {}", selected.status()));
+
+                let total_label = selected
+                    .bytes_total()
+                    .map_or_else(|| String::from("unknown"), format_bytes);
+                ui.label(format!(
+                    "Progress: {} / {total_label}",
+                    format_bytes(selected.bytes_done())
+                ));
+                ui.label(format!(
+                    "Speed: {}/s",
+                    format_bytes(selected.speed_bytes_per_sec())
+                ));
+                if selected.kind() == DownloadKind::Torrent {
+                    self.render_torrent_details(ui, selected.id());
+                }
+                if let Some(frac) = selected.progress_fraction() {
+                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                }
+                if let Some(err) = selected.last_error() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+
+                self.render_details_controls(ui, selected, pending_action);
+            });
+    }
+
+    fn render_torrent_details(&self, ui: &mut egui::Ui, id: DownloadId) {
+        let (peers, up_bps) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
+        ui.label(format!("Peers (live): {peers}"));
+        ui.label(format!("Upload speed: {}/s", format_bytes(up_bps)));
+        if let Some(files) = self.torrent_files.get(&id) {
+            let selected_count = files.iter().filter(|f| f.selected).count();
+            ui.separator();
+            ui.label(format!(
+                "Files ({selected_count} / {} selected):",
+                files.len()
+            ));
+            egui::ScrollArea::vertical()
+                .id_salt("details_torrent_files")
+                .max_height(180.0)
                 .show(ui, |ui| {
-                    ui.heading("Details");
-                    ui.separator();
-                    ui.label(format!("ID: {}", selected.id()));
-                    ui.label(format!("Name: {}", selected.name()));
-                    if let Some(url) = selected.source_url() {
-                        ui.label(format!("URL: {url}"));
+                    for entry in files {
+                        let mark = if entry.selected { "[x]" } else { "[ ]" };
+                        ui.label(format!(
+                            "{mark} {} ({})",
+                            entry.relative_path,
+                            format_bytes(entry.length_bytes)
+                        ));
                     }
-                    ui.label(format!("Type: {}", selected.kind()));
-                    ui.label(format!("Status: {}", selected.status()));
-
-                    let total_label = match selected.bytes_total() {
-                        Some(bytes) => format_bytes(bytes),
-                        None => String::from("unknown"),
-                    };
-                    ui.label(format!(
-                        "Progress: {} / {total_label}",
-                        format_bytes(selected.bytes_done())
-                    ));
-                    ui.label(format!(
-                        "Speed: {}/s",
-                        format_bytes(selected.speed_bytes_per_sec())
-                    ));
-                    if selected.kind() == DownloadKind::Torrent {
-                        let (peers, up_bps) = self
-                            .torrent_telemetry
-                            .get(&selected.id())
-                            .copied()
-                            .unwrap_or((0, 0));
-                        ui.label(format!("Peers (live): {peers}"));
-                        ui.label(format!("Upload speed: {}/s", format_bytes(up_bps)));
-                        if let Some(files) = self.torrent_files.get(&selected.id()) {
-                            let selected_count = files.iter().filter(|f| f.selected).count();
-                            ui.separator();
-                            ui.label(format!(
-                                "Files ({selected_count} / {} selected):",
-                                files.len()
-                            ));
-                            egui::ScrollArea::vertical()
-                                .id_salt("details_torrent_files")
-                                .max_height(180.0)
-                                .show(ui, |ui| {
-                                    for entry in files {
-                                        let mark = if entry.selected { "[x]" } else { "[ ]" };
-                                        ui.label(format!(
-                                            "{mark} {} ({})",
-                                            entry.relative_path,
-                                            format_bytes(entry.length_bytes)
-                                        ));
-                                    }
-                                });
-                        }
-                    }
-                    if let Some(frac) = selected.progress_fraction() {
-                        ui.add(egui::ProgressBar::new(frac).show_percentage());
-                    }
-                    if let Some(err) = selected.last_error() {
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
-                    }
-
-                    ui.separator();
-                    ui.label("Priority:");
-                    ui.horizontal(|ui| {
-                        for prio in [Priority::Low, Priority::Normal, Priority::High] {
-                            let label = prio.to_string();
-                            if ui
-                                .selectable_label(selected.priority() == prio, label)
-                                .clicked()
-                            {
-                                pending_action = Some(UiAction::SetPriority(selected.id(), prio));
-                            }
-                        }
-                    });
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        match selected.status() {
-                            DownloadStatus::Queued
-                            | DownloadStatus::Paused
-                            | DownloadStatus::Stopped
-                            | DownloadStatus::Failed => {
-                                if ui.button("Start").clicked() {
-                                    pending_action = Some(UiAction::Start(selected.id()));
-                                }
-                            }
-                            DownloadStatus::Downloading => {
-                                if ui.button("Pause").clicked() {
-                                    pending_action = Some(UiAction::Pause(selected.id()));
-                                }
-                            }
-                            DownloadStatus::Completed => {}
-                        }
-                        if matches!(
-                            selected.status(),
-                            DownloadStatus::Queued
-                                | DownloadStatus::Downloading
-                                | DownloadStatus::Paused
-                        ) && ui.button("Stop").clicked()
-                        {
-                            pending_action = Some(UiAction::Stop(selected.id()));
-                        }
-                        if ui.button("Remove").clicked() {
-                            pending_action = Some(UiAction::RequestRemove(selected.id()));
-                        }
-                    });
                 });
         }
+    }
 
-        // Main panel: Bandwidth & Quota, Schedules, or download list.
-        egui::CentralPanel::default().show(ui, |ui| {
-            if self.active_section == NavSection::Quota {
-                self.render_quota_panel(ui);
-                return;
-            }
-            if self.active_section == NavSection::Schedules {
-                self.render_schedules_panel(ui);
-                return;
-            }
-            if self.active_section == NavSection::Settings {
-                self.render_settings_panel(ui);
-                return;
-            }
-
-            ui.horizontal(|ui| {
-                ui.label("Search:");
-                ui.text_edit_singleline(&mut self.search_query);
-                if !self.search_query.is_empty() && ui.button("Clear").clicked() {
-                    self.search_query.clear();
+    fn render_details_controls(
+        &self,
+        ui: &mut egui::Ui,
+        selected: &Download,
+        pending_action: &mut Option<UiAction>,
+    ) {
+        ui.separator();
+        ui.label("Priority:");
+        ui.horizontal(|ui| {
+            for prio in [Priority::Low, Priority::Normal, Priority::High] {
+                if ui
+                    .selectable_label(selected.priority() == prio, prio.to_string())
+                    .clicked()
+                {
+                    *pending_action = Some(UiAction::SetPriority(selected.id(), prio));
                 }
-                ui.separator();
-                ui.label("Save to:");
-                ui.text_edit_singleline(&mut self.save_dir_input);
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Add URL / .torrent:");
-                let response = ui.text_edit_singleline(&mut self.new_name);
-                ui.selectable_value(&mut self.new_kind, DownloadKind::Http, "HTTP");
-                ui.selectable_value(&mut self.new_kind, DownloadKind::Torrent, "Torrent");
-
-                let enter_pressed =
-                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Add").clicked() || enter_pressed {
-                    self.submit_new_download();
-                }
-                if ui.button("Browse .torrent...").clicked() {
-                    let tx = self.browse_tx.clone();
-                    std::thread::spawn(move || {
-                        if let Some(path) = pick_torrent_file_dialog() {
-                            let _ = tx.blocking_send(path);
-                        }
-                    });
-                }
-            });
-
-            if let Some(err) = &self.last_error {
-                ui.colored_label(egui::Color32::LIGHT_RED, err);
             }
-
-            if let Some(target_id) = self.pending_remove {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        format!("Remove {target_id}? Choose what to do with downloaded files:"),
-                    );
-                    if ui.button("Keep files").clicked() {
-                        pending_action = Some(UiAction::ConfirmRemove(RemoveMode::KeepFiles));
-                    }
-                    if ui.button("Delete files").clicked() {
-                        pending_action = Some(UiAction::ConfirmRemove(RemoveMode::DeleteFiles));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        pending_action = Some(UiAction::CancelRemove);
-                    }
-                });
-            }
-
-            ui.separator();
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let downloads = self.filtered_downloads();
-                if downloads.is_empty() {
-                    ui.label(
-                        "No matching downloads. Paste an http:// or https:// URL above to start.",
-                    );
-                    return;
-                }
-
-                for dl in downloads {
-                    let is_selected = self.selected_id == Some(dl.id());
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let total = match dl.bytes_total() {
-                                Some(bytes) => format_bytes(bytes),
-                                None => String::from("unknown"),
-                            };
-                            let speed_txt = if dl.speed_bytes_per_sec() > 0 {
-                                format!(" @ {}/s", format_bytes(dl.speed_bytes_per_sec()))
-                            } else {
-                                String::new()
-                            };
-                            let row_text = format!(
-                                "{} [{}] {} ({}) — {} ({} / {total}{speed_txt})",
-                                dl.id(),
-                                dl.kind(),
-                                dl.status(),
-                                dl.priority(),
-                                dl.name(),
-                                format_bytes(dl.bytes_done()),
-                            );
-                            if ui.selectable_label(is_selected, row_text).clicked() {
-                                pending_action = Some(UiAction::Select(dl.id()));
-                            }
-
-                            match dl.status() {
-                                DownloadStatus::Queued
-                                | DownloadStatus::Paused
-                                | DownloadStatus::Stopped
-                                | DownloadStatus::Failed => {
-                                    if ui.button("Start").clicked() {
-                                        pending_action = Some(UiAction::Start(dl.id()));
-                                    }
-                                }
-                                DownloadStatus::Downloading => {
-                                    if ui.button("Pause").clicked() {
-                                        pending_action = Some(UiAction::Pause(dl.id()));
-                                    }
-                                }
-                                DownloadStatus::Completed => {}
-                            }
-                        });
-
-                        if let Some(frac) = dl.progress_fraction() {
-                            ui.add(
-                                egui::ProgressBar::new(frac)
-                                    .desired_width(420.0)
-                                    .show_percentage(),
-                            );
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            });
         });
 
-        if let Some(action) = pending_action {
-            self.apply_action(action);
+        ui.separator();
+        ui.horizontal(|ui| {
+            render_start_pause_button(ui, selected, pending_action);
+            if matches!(
+                selected.status(),
+                DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+            ) && ui.button("Stop").clicked()
+            {
+                *pending_action = Some(UiAction::Stop(selected.id()));
+            }
+            if ui.button("Remove").clicked() {
+                *pending_action = Some(UiAction::RequestRemove(selected.id()));
+            }
+        });
+    }
+
+    fn render_central_panel(&mut self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
+        egui::CentralPanel::default().show(ui, |ui| match self.active_section {
+            NavSection::Quota => self.render_quota_panel(ui),
+            NavSection::Schedules => self.render_schedules_panel(ui),
+            NavSection::Settings => self.render_settings_panel(ui),
+            _ => self.render_downloads_view(ui, pending_action),
+        });
+    }
+
+    fn render_downloads_view(&mut self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            ui.text_edit_singleline(&mut self.search_query);
+            if !self.search_query.is_empty() && ui.button("Clear").clicked() {
+                self.search_query.clear();
+            }
+            ui.separator();
+            ui.label("Save to:");
+            ui.text_edit_singleline(&mut self.save_dir_input);
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Add URL / .torrent:");
+            let response = ui.text_edit_singleline(&mut self.new_name);
+            ui.selectable_value(&mut self.new_kind, DownloadKind::Http, "HTTP");
+            ui.selectable_value(&mut self.new_kind, DownloadKind::Torrent, "Torrent");
+
+            let enter_pressed =
+                response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Add").clicked() || enter_pressed {
+                self.submit_new_download();
+            }
+            if ui.button("Browse .torrent...").clicked() {
+                let tx = self.browse_tx.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = pick_torrent_file_dialog() {
+                        let _ = tx.blocking_send(path);
+                    }
+                });
+            }
+        });
+
+        if let Some(err) = &self.last_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, err);
         }
 
-        // Modal dialog for inspecting a `.torrent` name and selecting files before queuing.
+        if let Some(target_id) = self.pending_remove {
+            render_remove_confirmation(ui, target_id, pending_action);
+        }
+
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let downloads = self.filtered_downloads();
+            if downloads.is_empty() {
+                ui.label("No matching downloads. Paste an http:// or https:// URL above to start.");
+                return;
+            }
+            for dl in downloads {
+                let is_selected = self.selected_id == Some(dl.id());
+                render_download_row(ui, dl, is_selected, pending_action);
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    fn render_pending_torrent_modal(&mut self, ctx: &egui::Context) {
         let mut confirm_torrent = false;
         let mut cancel_torrent = false;
         if let Some(preview) = self.pending_torrent.as_mut() {
@@ -1077,7 +1012,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 .collapsible(false)
                 .resizable(true)
                 .default_width(480.0)
-                .show(ui.ctx(), |ui| {
+                .show(ctx, |ui| {
                     ui.label(format!("Name: {}", preview.name));
                     ui.label(format!("Info Hash: {}", preview.info_hash));
 
@@ -1141,6 +1076,93 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
             self.last_error = None;
         }
     }
+}
+
+fn render_start_pause_button(
+    ui: &mut egui::Ui,
+    dl: &Download,
+    pending_action: &mut Option<UiAction>,
+) {
+    match dl.status() {
+        DownloadStatus::Queued
+        | DownloadStatus::Paused
+        | DownloadStatus::Stopped
+        | DownloadStatus::Failed => {
+            if ui.button("Start").clicked() {
+                *pending_action = Some(UiAction::Start(dl.id()));
+            }
+        }
+        DownloadStatus::Downloading => {
+            if ui.button("Pause").clicked() {
+                *pending_action = Some(UiAction::Pause(dl.id()));
+            }
+        }
+        DownloadStatus::Completed => {}
+    }
+}
+
+fn render_remove_confirmation(
+    ui: &mut egui::Ui,
+    target_id: DownloadId,
+    pending_action: &mut Option<UiAction>,
+) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            format!("Remove {target_id}? Choose what to do with downloaded files:"),
+        );
+        if ui.button("Keep files").clicked() {
+            *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::KeepFiles));
+        }
+        if ui.button("Delete files").clicked() {
+            *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::DeleteFiles));
+        }
+        if ui.button("Cancel").clicked() {
+            *pending_action = Some(UiAction::CancelRemove);
+        }
+    });
+}
+
+fn render_download_row(
+    ui: &mut egui::Ui,
+    dl: &Download,
+    is_selected: bool,
+    pending_action: &mut Option<UiAction>,
+) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let total = dl
+                .bytes_total()
+                .map_or_else(|| String::from("unknown"), format_bytes);
+            let speed_txt = if dl.speed_bytes_per_sec() > 0 {
+                format!(" @ {}/s", format_bytes(dl.speed_bytes_per_sec()))
+            } else {
+                String::new()
+            };
+            let row_text = format!(
+                "{} [{}] {} ({}) — {} ({} / {total}{speed_txt})",
+                dl.id(),
+                dl.kind(),
+                dl.status(),
+                dl.priority(),
+                dl.name(),
+                format_bytes(dl.bytes_done()),
+            );
+            if ui.selectable_label(is_selected, row_text).clicked() {
+                *pending_action = Some(UiAction::Select(dl.id()));
+            }
+            render_start_pause_button(ui, dl, pending_action);
+        });
+
+        if let Some(frac) = dl.progress_fraction() {
+            ui.add(
+                egui::ProgressBar::new(frac)
+                    .desired_width(420.0)
+                    .show_percentage(),
+            );
+        }
+    });
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
