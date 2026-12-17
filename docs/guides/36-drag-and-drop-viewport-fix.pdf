@@ -1,0 +1,73 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 1585 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 36: Drag-and-Drop Viewport Fix) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.1.0 Commit 1) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 36 -- Viewport Drag-and-Drop Fix) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. Why Drag-and-Drop Didn't Fire Before) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (In eframe / egui, ViewportBuilder::default\(\) does not guarantee OS file drag-and-drop events are) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 569.9 Td (enabled on all Linux Wayland/X11 backends unless .with_drag_and_drop\(true\) is explicitly set in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 555.9 Td (NativeOptions::viewport.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 522.9 Td (2. What Changed) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 510.0 m 558.0 510.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 501.0 Td (1. Enabled .with_drag_and_drop\(true\) in launch_window\(\) \(src/ui/gui.rs\). 2. Added a lightweight) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 487.0 Td (hovered_files banner \(Drop a .torrent file to inspect and select files\) while dragging a file over) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 473.0 Td (the window so you get immediate visual feedback before releasing the mouse button.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000001922 00000 n 
+0000002068 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2117
+%%EOF

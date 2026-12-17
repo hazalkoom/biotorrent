@@ -685,6 +685,17 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
         if let Some(path) = dropped_torrent {
             self.new_kind = DownloadKind::Torrent;
             self.open_torrent_preview(&path);
+        } else if !ui.ctx().input(|i| i.raw.hovered_files.is_empty()) {
+            egui::Area::new(egui::Id::unique("drop_torrent_hint"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::LIGHT_BLUE,
+                            "Drop a .torrent file to inspect and select files",
+                        );
+                    });
+                });
         }
 
         let mut pending_action: Option<UiAction> = None;
@@ -1349,7 +1360,9 @@ pub fn launch_window<S: DownloadStore + 'static>(
     service: AppService<S>,
 ) -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 640.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([980.0, 640.0])
+            .with_drag_and_drop(true),
         ..Default::default()
     };
 
