@@ -1,0 +1,131 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4691 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 53 -- Zero-Overhead UI/UX Upgrade) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 53 -- Zero-Overhead UI/UX Upgrade \(egui\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains how BioTorrent upgraded the desktop UI in src/ui/gui.rs with zero new runtime) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (dependencies, zero extra allocations per frame, and zero idle CPU timers.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Custom Rounded Theme Visuals \(apply_theme_visuals\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (Instead of bundling heavy CSS/HTML runtimes or extra themes, apply_theme_visuals tunes built-in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (egui::Visuals directly:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 507.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.9 Td (Sets CornerRadius::same\(6\) across widget states \(noninteractive, inactive, hovered, active\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 491.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (Uses deep slate surface colors \(panel_fill, window_fill, faint_bg_color\) in Dark mode and crisp) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.9 Td (Light surfaces in Light mode.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 461.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.9 Td (Adjusts spacing \(item_spacing, button_padding\) via ctx.style_mut_of\(egui_theme, ...\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 430.9 Td (2. Download Cards, Status Pills, Live ETA & Context Menus) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 418.0 m 558.0 418.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 405.0 Td (Each item in render_download_row renders inside a rounded card) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 391.0 Td (\(egui::Frame::group\(ui.style\(\)\).corner_radius\(CornerRadius::same\(8\)\)\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 369.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 369.0 Td (Colored status pill \(render_status_pill\): Driven by a single pure lookup function) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 355.0 Td (status_badge_style\(DownloadStatus\) returning \(label, fg, bg\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 339.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 339.0 Td (Live ETA: Calls pure domain math format_eta\(dl.bytes_done\(\), dl.bytes_total\(\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 325.0 Td (dl.speed_bytes_per_sec\(\)\) inline beside size and speed.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 309.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 309.0 Td (Right-click context menu \(render_row_context_menu\): Exposes Start/Pause, Open Folder) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 295.0 Td (\(open_folder_in_file_manager\), Copy Source URL \(ui.ctx\(\).copy_text\(...\)\), and Remove....) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 264.0 Td (3. Bottom Status Bar, Shortcuts, and Modularity) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 251.1 m 558.0 251.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 238.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 238.1 Td (render_bottom_status_bar: Uses egui::Panel::bottom\("status_bar"\) rendered before CentralPanel) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 224.1 Td (\(required by egui's outer-to-inner layout order\) to show active count, aggregate speed, quota) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 210.1 Td (usage, an Open Folder shortcut button, and keyboard shortcut hints.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 194.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 194.1 Td (handle_shortcuts: Binds Space \(Start/Pause selected download\) and Delete \(open remove) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 180.1 Td (confirmation\) while respecting !ui.ctx\(\).egui_wants_keyboard_input\(\) so typing into search/URL) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 166.1 Td (fields never misfires.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 150.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 150.1 Td (Low Cognitive Complexity: Splitting render_pending_torrent_modal into render_modal_header and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 136.1 Td (render_modal_file_list keeps every function compact and well under SonarCloud's limit \(<= 30\).) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000005028 00000 n 
+0000005174 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5223
+%%EOF
