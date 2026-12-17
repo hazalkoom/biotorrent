@@ -1,0 +1,97 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2757 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 34: Named .torrent Metadata) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.0.9+ Commit 1) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 34 -- Named .torrent Metadata in Domain & Application) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What Problem This Commit Solves) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (Previously, Download::with_torrent_file always named the download after the .torrent file stem on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 569.9 Td (disk \(for example, 12345.torrent became 12345 instead of Ubuntu 24.04 Desktop\).) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 547.9 Td (Now:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 529.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 529.9 Td (Download::with_torrent_file_named\(id, path, name_override\) accepts an optional display name) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.9 Td (extracted from .torrent bencode metadata \(info.name\), sanitizes it with sanitize_filename, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.9 Td (falls back to the file stem only if name_override is None or blank.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 485.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 485.9 Td (AppService::add_torrent_file_download_with_name\(path, name_override\) exposes this cleanly to the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 471.9 Td (UI while keeping add_torrent_file_download\(path\) backwards-compatible.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 451.9 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 418.9 Td (2. Express.js / Node.js Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 406.0 m 558.0 406.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 397.0 Td (Think of with_torrent_file delegating to with_torrent_file_named\(id, path, None\) as a backwards-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 383.0 Td (compatible wrapper over an options parameter in Node.js:) Tj ET
+0.95 0.96 0.98 rg
+54.0 345.8 504.0 23.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 345.8 504.0 23.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 356.0 Td (function createTorrentTask\(path, nameOverride = null\) { ... }) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 337.8 Td (Existing callers \(like CLI --launch-intent or old tests\) continue working unchanged, while the GUI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 323.8 Td (passes the real meta.name parsed from the .torrent file.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003094 00000 n 
+0000003240 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3289
+%%EOF

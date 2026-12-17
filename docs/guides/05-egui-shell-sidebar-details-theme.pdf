@@ -1,0 +1,182 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4225 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 05: Milestone 0.0.2 UI Shell) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/3-ui-shell-and-domain | Immediate-Mode UI, Panel, UiAction, Let-Chains) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 05: Milestone 0.0.2 UI Shell -- Sidebar, Details, Theme &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Remove) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 559.6 Td (src/ui/gui.rs now implements the Milestone 0.0.2 UI shell:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 541.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 541.6 Td (Left sidebar \(NavSection: All, Active, Queued, Paused, Completed\) with live task counts and a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 527.6 Td (Dark/Light ThemeMode toggle.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 511.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 511.6 Td (Central panel with case-insensitive search bar, inline Add Download bar, explicit Remove) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 497.6 Td (confirmation banner \(Keep files / Delete files / Cancel\), and scrollable task list.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 481.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 481.6 Td (Right details panel showing ID, name, type, status, byte progress \(unknown when None\), Priority) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 467.6 Td (selector \(Low / Normal / High\), and Start/Pause/Stop/Remove buttons.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 436.6 Td (2. Immediate-Mode UI \(egui\) vs React / DOM) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 423.8 m 558.0 423.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 410.8 Td (In React, you build a DOM tree once and attach onClick callbacks that mutate state asynchronously.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 396.8 Td (In egui \(immediate-mode\), the ui\(\) function runs every frame and draws widgets top-to-bottom:) Tj ET
+0.95 0.96 0.98 rg
+54.0 333.1 504.0 45.6 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 333.1 504.0 45.6 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 365.8 Td (if ui.button\("Pause"\).clicked\(\) {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 354.6 Td (    pending_action = Some\(UiAction::Pause\(dl.id\(\)\)\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 343.4 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 321.1 Td (ui.button\("Pause"\) both draws the button AND returns whether it was clicked on this frame.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 288.1 Td (3. Why UiAction + apply_action \(Borrow Checker in Practice\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 275.3 m 558.0 275.3 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 262.3 Td (While rendering the list, let downloads = self.filtered_downloads\(\); holds an immutable borrow \(&\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 248.3 Td (of self.service. If you tried to call self.service.pause_download\(id\) \(&mut self.service\) inside) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 234.3 Td (that for dl in downloads loop, Rust's compiler would reject it because you cannot mutate a list) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 220.3 Td (while iterating over it.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 198.3 Td (By storing pending_action: Option<UiAction> during rendering and calling self.apply_action\(action\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 184.3 Td (after the panels close, the immutable borrow ends cleanly before any mutation happens.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 151.3 Td (4. if let Some\(x\) = ... && let Some\(y\) = ... \(Rust 2024 Let-Chains\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 138.4 m 558.0 138.4 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 125.4 Td (Notice how the details panel only renders if selected_id is Some AND that ID still exists in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 111.4 Td (list_downloads\(\):) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 2183 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 05: Milestone 0.0.2 UI Shell) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.95 0.96 0.98 rg
+54.0 662.8 504.0 79.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 662.8 504.0 79.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 729.0 Td (if let Some\(selected_id\) = self.selected_id) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 717.8 Td (    && let Some\(selected\) = self.service.list_downloads\(\).iter\(\).find\(|d| d.id\(\) == ) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 706.6 Td (selected_id\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 695.4 Td ({) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 684.2 Td (    // render SidePanel::right\("details"\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 673.0 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 650.8 Td (In Rust 2024 edition, if let ... && let ... chains let you combine multiple pattern checks without) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 636.8 Td (deep nested if blocks.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 603.8 Td (5. Headless UI Testing) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 590.9 m 558.0 590.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 577.9 Td (Notice submit_new_download, filtered_downloads, toggle_theme, and confirm_remove are plain methods) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.9 Td (on RustorrentApp<S>. That lets cargo test verify filtering, search, theme switching, and remove) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.9 Td (confirmation in milliseconds without needing an X11 or Wayland display server.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 516.9 Td (6. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 504.0 m 558.0 504.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 491.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.0 Td (cargo fmt --all && bash scripts/dev.sh all && cargo run -- --summary) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 475.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 475.0 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/05-egui-shell-sidebar-details-theme.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000004568 00000 n 
+0000004714 00000 n 
+0000006949 00000 n 
+0000007095 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+7144
+%%EOF

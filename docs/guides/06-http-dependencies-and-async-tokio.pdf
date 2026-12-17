@@ -1,0 +1,168 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4945 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 06: HTTP Dependencies & Async Tokio) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/4-http-downloader | reqwest, tokio, url, Minimal Features) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 06: HTTP Dependencies & Async Tokio Runtime) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (This commit adds three foundational crates to Cargo.toml and pins them in Cargo.lock:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 561.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 561.9 Td (reqwest = "0.13.5" \(default-features = false, features: rustls, http2, charset\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 545.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.9 Td (tokio = "1.54.2" \(rt-multi-thread, fs, io-util, macros, net, sync, time\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 529.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 529.9 Td (url = "2.5.9") Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.9 Td (Why default-features = false? In Rust, crates often bundle optional features \(like blocking HTTP) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 495.9 Td (clients, cookies, or native OpenSSL\) that increase binary size and system library dependencies.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 481.9 Td (Selecting only rustls, http2, and charset gives us pure-Rust TLS without requiring OpenSSL dev) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 467.9 Td (headers on Linux or Windows.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 434.9 Td (2. Node.js / Express.js to Rust Async Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 422.0 m 558.0 422.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 409.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 409.0 Td (Node.js Event Loop ~= tokio Runtime: Node.js has a built-in single-threaded event loop \(libuv\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 395.0 Td (that runs async/await promises automatically. Rust has no built-in async runtime in std; instead,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 381.0 Td (tokio provides the async scheduler, non-blocking TCP sockets \(tokio::net\), async file I/O) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 367.0 Td (\(tokio::fs\), timers \(tokio::time\), and channels \(tokio::sync\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 351.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 351.0 Td (fetch\(\) / axios ~= reqwest::Client: reqwest is an async HTTP/HTTPS client built on tokio and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 337.0 Td (hyper. Just like reusing one axios.create\(\) instance with keep-alive, we create one) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 323.0 Td (reqwest::Client and reuse it across downloads for connection pooling.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 307.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 307.0 Td (Node new URL\(str\) ~= url::Url::parse\(str\): Parses and validates URLs according to the WHATWG URL) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 293.0 Td (standard, letting us reject unsafe schemes \(file://, ftp://, javascript:\) before any network) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 279.0 Td (request is made.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 248.0 Td (3. Why tokio Needs Explicit Features) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 235.1 m 558.0 235.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 222.1 Td (Unlike npm install, where a package is all-or-nothing, tokio lets you enable only the subsystems you) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 208.1 Td (use:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 190.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 190.1 Td (rt-multi-thread: runs background download tasks on worker threads so the GUI thread never freezes.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 174.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 174.1 Td (fs + io-util: async .part file writes and flushes.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 158.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 158.1 Td (sync \(mpsc, watch\): bounded message channels and cancellation signals between background workers) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 144.1 Td (and the UI.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 128.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 128.1 Td (net: local TcpListener for deterministic integration tests without internet access.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 112.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 112.1 Td (time: connection timeouts and 150ms progress-update throttling.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 760 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 06: HTTP Dependencies & Async Tokio) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 727.0 Td (4. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 714.1 m 558.0 714.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 701.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 701.1 Td (cargo check --workspace -- compiles all dependencies on Linux.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 685.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 685.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/06-http-dependencies-and-async-tokio.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000005288 00000 n 
+0000005434 00000 n 
+0000006245 00000 n 
+0000006391 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+6440
+%%EOF

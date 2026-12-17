@@ -1,0 +1,264 @@
+//! Operating-system integration adapter (paths, `.torrent`/magnet handlers, autostart).
+//!
+//! Safety invariant (`AGENTS.md` Section 3):
+//! - Merely resolving [`AppPaths`] or opening a UI screen must NEVER write `.desktop` files,
+//!   autostart entries, or Windows registry keys.
+//! - All OS registration helpers are strictly opt-in and accept explicit target directories so
+//!   automated tests never touch the user's real `$HOME` or registry.
+
+use std::path::{Path, PathBuf};
+
+/// Standard per-user directories resolved for Linux (XDG) and Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    /// Directory for application data (SQLite database, state).
+    pub data_dir: PathBuf,
+    /// Directory for configuration files.
+    pub config_dir: PathBuf,
+    /// Path to the primary SQLite database (`rustorrent.db`).
+    pub db_path: PathBuf,
+    /// Default directory where downloaded files are saved.
+    pub default_downloads_dir: PathBuf,
+}
+
+impl AppPaths {
+    /// Resolves per-user directories from OS environment variables without creating or modifying
+    /// any files on disk.
+    pub fn resolve() -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            let local_app_data = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let app_data = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| local_app_data.clone());
+            let home = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+
+            let data_dir = local_app_data.join("rustorrent");
+            let config_dir = app_data.join("rustorrent");
+            let db_path = data_dir.join("rustorrent.db");
+            let default_downloads_dir = home.join("Downloads").join("Rustorrent");
+            Self {
+                data_dir,
+                config_dir,
+                db_path,
+                default_downloads_dir,
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let xdg_data = std::env::var_os("XDG_DATA_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local").join("share"));
+            let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"));
+
+            let data_dir = xdg_data.join("rustorrent");
+            let config_dir = xdg_config.join("rustorrent");
+            let db_path = data_dir.join("rustorrent.db");
+            let default_downloads_dir = home.join("Downloads").join("Rustorrent");
+            Self {
+                data_dir,
+                config_dir,
+                db_path,
+                default_downloads_dir,
+            }
+        }
+    }
+
+    /// Returns the Linux XDG applications directory (`$XDG_DATA_HOME/applications`).
+    pub fn linux_applications_dir() -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let xdg_data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local").join("share"));
+        xdg_data.join("applications")
+    }
+
+    /// Returns the Linux XDG autostart directory (`$XDG_CONFIG_HOME/autostart`).
+    pub fn linux_autostart_dir() -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        xdg_config.join("autostart")
+    }
+}
+
+/// Download target passed via OS file association or URI handler launch arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchIntent {
+    /// Direct `http://` or `https://` URL.
+    OpenHttpUrl(String),
+    /// BitTorrent `magnet:?` URI.
+    OpenMagnet(String),
+    /// Local `.torrent` file path.
+    OpenTorrentFile(PathBuf),
+}
+
+/// Classifies a single CLI/OS handoff argument into a [`LaunchIntent`], ignoring unknown flags.
+pub fn parse_launch_intent(arg: &str) -> Option<LaunchIntent> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(LaunchIntent::OpenHttpUrl(trimmed.to_string()));
+    }
+    if lower.starts_with("magnet:?") {
+        return Some(LaunchIntent::OpenMagnet(trimmed.to_string()));
+    }
+    if lower.ends_with(".torrent") {
+        return Some(LaunchIntent::OpenTorrentFile(PathBuf::from(trimmed)));
+    }
+    None
+}
+
+/// Renders a FreeDesktop `.desktop` entry registering `.torrent` and `magnet:` handlers.
+pub fn render_linux_desktop_entry(exec_path: &Path) -> String {
+    let exec = exec_path.display();
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Rustorrent\n\
+         Comment=HTTP/HTTPS and BitTorrent download manager\n\
+         Exec=\"{exec}\" %U\n\
+         Terminal=false\n\
+         Categories=Network;FileTransfer;P2P;\n\
+         MimeType=application/x-bittorrent;x-scheme-handler/magnet;\n"
+    )
+}
+
+/// Renders an XDG autostart `.desktop` entry for opt-in Start-with-OS behavior.
+pub fn render_linux_autostart_entry(exec_path: &Path) -> String {
+    let exec = exec_path.display();
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Rustorrent\n\
+         Exec=\"{exec}\"\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// Renders a user-scoped Windows `.reg` file (`HKCU\Software\Classes`) for `.torrent` and
+/// `magnet:` URI handling without requiring Administrator privileges.
+pub fn render_windows_reg_file(exec_path: &Path) -> String {
+    let escaped = exec_path.to_string_lossy().replace('\\', "\\\\");
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\.torrent]\r\n\
+         @=\"Rustorrent.Torrent\"\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\Rustorrent.Torrent\\shell\\open\\command]\r\n\
+         @=\"\\\"{escaped}\\\" \\\"%1\\\"\"\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\magnet]\r\n\
+         @=\"URL:Magnet Protocol\"\r\n\
+         \"URL Protocol\"=\"\"\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\magnet\\shell\\open\\command]\r\n\
+         @=\"\\\"{escaped}\\\" \\\"%1\\\"\"\r\n"
+    )
+}
+
+/// Installs or updates `rustorrent.desktop` inside `apps_dir`.
+///
+/// # Errors
+///
+/// Returns an error string if the directory cannot be created or the `.desktop` file cannot be
+/// written.
+pub fn install_linux_desktop_entry(apps_dir: &Path, exec_path: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(apps_dir)
+        .map_err(|err| format!("failed to create desktop apps dir: {err}"))?;
+    let target = apps_dir.join("rustorrent.desktop");
+    std::fs::write(&target, render_linux_desktop_entry(exec_path))
+        .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
+    Ok(target)
+}
+
+/// Enables or disables the XDG autostart `.desktop` entry inside `autostart_dir`.
+///
+/// # Errors
+///
+/// Returns an error string if writing or removing the autostart file fails.
+pub fn set_linux_autostart(
+    autostart_dir: &Path,
+    exec_path: &Path,
+    enabled: bool,
+) -> Result<(), String> {
+    let target = autostart_dir.join("rustorrent.desktop");
+    if enabled {
+        std::fs::create_dir_all(autostart_dir)
+            .map_err(|err| format!("failed to create autostart dir: {err}"))?;
+        std::fs::write(&target, render_linux_autostart_entry(exec_path))
+            .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
+    } else if target.exists() {
+        std::fs::remove_file(&target)
+            .map_err(|err| format!("failed to remove {}: {err}", target.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_launch_intent_recognizes_http_magnet_and_torrent() {
+        assert_eq!(
+            parse_launch_intent("https://example.com/file.iso"),
+            Some(LaunchIntent::OpenHttpUrl(String::from(
+                "https://example.com/file.iso"
+            )))
+        );
+        assert_eq!(
+            parse_launch_intent("magnet:?xt=urn:btih:0123"),
+            Some(LaunchIntent::OpenMagnet(String::from(
+                "magnet:?xt=urn:btih:0123"
+            )))
+        );
+        assert_eq!(
+            parse_launch_intent("/tmp/ubuntu.torrent"),
+            Some(LaunchIntent::OpenTorrentFile(PathBuf::from(
+                "/tmp/ubuntu.torrent"
+            )))
+        );
+        assert_eq!(parse_launch_intent("--summary"), None);
+        assert_eq!(parse_launch_intent(""), None);
+    }
+
+    #[test]
+    fn desktop_entry_and_windows_reg_contain_expected_handlers() {
+        let desktop = render_linux_desktop_entry(Path::new("/usr/local/bin/rustorrent"));
+        assert!(desktop.contains("MimeType=application/x-bittorrent;x-scheme-handler/magnet;"));
+        assert!(desktop.contains("Exec=\"/usr/local/bin/rustorrent\" %U"));
+
+        let reg = render_windows_reg_file(Path::new(r"C:\Program Files\Rustorrent\rustorrent.exe"));
+        assert!(reg.contains(r"HKEY_CURRENT_USER\Software\Classes\.torrent"));
+        assert!(reg.contains(r"HKEY_CURRENT_USER\Software\Classes\magnet"));
+        assert!(reg.contains(r"C:\\Program Files\\Rustorrent\\rustorrent.exe"));
+    }
+
+    #[test]
+    fn app_paths_resolve_populates_db_and_downloads_paths() {
+        let paths = AppPaths::resolve();
+        assert!(paths.db_path.ends_with("rustorrent.db"));
+        assert!(paths.default_downloads_dir.ends_with("Rustorrent"));
+    }
+}

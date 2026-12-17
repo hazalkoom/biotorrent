@@ -1,0 +1,916 @@
+//! Pure domain model for download tasks.
+//!
+//! Everything in this module is synchronous, deterministic, and independent of any GUI, database,
+//! or network crate. Putting state-transition rules here lets us test them directly in memory.
+
+pub mod quota;
+pub mod schedule;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use url::Url;
+
+/// Opaque local identifier for a download task.
+///
+/// Using a tuple struct ("newtype") around `u64` prevents accidentally passing a raw integer
+/// (like a byte count or queue index) where a download ID is expected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DownloadId(u64);
+
+impl DownloadId {
+    /// Creates a [`DownloadId`] from a raw `u64` value.
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the underlying `u64` identifier.
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for DownloadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+/// Transfer protocol kind for a download task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadKind {
+    /// Direct HTTP or HTTPS file download.
+    Http,
+    /// BitTorrent transfer (from `.torrent` file or magnet URI).
+    Torrent,
+}
+
+impl fmt::Display for DownloadKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http => write!(f, "HTTP"),
+            Self::Torrent => write!(f, "Torrent"),
+        }
+    }
+}
+
+/// Lifecycle state of a download task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStatus {
+    /// Waiting in the queue for an active transfer slot.
+    Queued,
+    /// Actively transferring payload bytes.
+    Downloading,
+    /// Temporarily halted by user or quota/schedule policy; can be resumed.
+    Paused,
+    /// All expected payload bytes finished and passed verification.
+    Completed,
+    /// Stopped by the user while keeping the task entry in the list.
+    Stopped,
+    /// Terminated due to an unrecovered error.
+    Failed,
+}
+
+impl fmt::Display for DownloadStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Queued => write!(f, "Queued"),
+            Self::Downloading => write!(f, "Downloading"),
+            Self::Paused => write!(f, "Paused"),
+            Self::Completed => write!(f, "Completed"),
+            Self::Stopped => write!(f, "Stopped"),
+            Self::Failed => write!(f, "Failed"),
+        }
+    }
+}
+
+/// Queue scheduling priority for a download task.
+///
+/// `#[derive(Default)]` paired with `#[default]` on [`Priority::Normal`] lets structs and tests
+/// construct a default priority without hardcoding a magic number or string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Priority {
+    /// Background priority; yields queue slots to normal and high-priority tasks.
+    Low,
+    /// Standard priority assigned to newly added downloads.
+    #[default]
+    Normal,
+    /// Elevated priority; scheduled ahead of normal and low-priority tasks.
+    High,
+}
+
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Low => write!(f, "Low"),
+            Self::Normal => write!(f, "Normal"),
+            Self::High => write!(f, "High"),
+        }
+    }
+}
+
+/// Errors produced when constructing or mutating domain entities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainError {
+    /// A download name was empty or contained only whitespace.
+    EmptyName,
+    /// A URL string could not be parsed according to the WHATWG URL standard.
+    InvalidUrl(String),
+    /// A URL used a scheme other than `http` or `https`.
+    UnsupportedScheme(String),
+    /// A magnet URI was missing the `magnet:?` prefix or `xt=urn:btih:`/`btmh:` topic.
+    InvalidMagnet(String),
+    /// A `.torrent` file path was empty or did not end with `.torrent`.
+    InvalidTorrentPath(String),
+    /// A requested state transition is not permitted from the current status.
+    InvalidTransition {
+        /// Status before the attempted transition.
+        from: DownloadStatus,
+        /// Target status that was rejected.
+        to: DownloadStatus,
+    },
+}
+
+impl fmt::Display for DomainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyName => write!(f, "download name must not be empty"),
+            Self::InvalidUrl(msg) => write!(f, "invalid URL: {msg}"),
+            Self::UnsupportedScheme(scheme) => {
+                write!(
+                    f,
+                    "unsupported URL scheme '{scheme}'; only http and https are allowed"
+                )
+            }
+            Self::InvalidMagnet(msg) => write!(f, "invalid magnet URI: {msg}"),
+            Self::InvalidTorrentPath(msg) => write!(f, "invalid .torrent path: {msg}"),
+            Self::InvalidTransition { from, to } => {
+                write!(f, "cannot transition download from {from} to {to}")
+            }
+        }
+    }
+}
+
+/// Metadata for a single file inside a BitTorrent payload, owned by our domain layer.
+///
+/// Keeping this struct in `domain` lets the UI and application inspect/select torrent files
+/// without importing `librqbit` types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentFileEntry {
+    /// Zero-based file index inside the torrent metadata.
+    pub index: usize,
+    /// Sanitized relative path inside the torrent's save root.
+    pub relative_path: String,
+    /// File size in bytes.
+    pub length_bytes: u64,
+    /// Whether this file is selected for download.
+    pub selected: bool,
+}
+
+impl std::error::Error for DomainError {}
+
+/// Unified representation of a user-visible download task.
+///
+/// Fields are private so callers cannot bypass invariants (such as non-empty names,
+/// byte-counter consistency, or valid state transitions) by mutating fields directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    id: DownloadId,
+    name: String,
+    kind: DownloadKind,
+    status: DownloadStatus,
+    priority: Priority,
+    source_url: Option<String>,
+    // Always store byte counts as unsigned integers (`u64`), never floats, to avoid rounding drift.
+    bytes_done: u64,
+    // `Option<u64>` distinguishes "unknown total size" (`None`) from "0 bytes" (`Some(0)`).
+    bytes_total: Option<u64>,
+    speed_bytes_per_sec: u64,
+    last_error: Option<String>,
+}
+
+impl Download {
+    /// Creates a new download in [`DownloadStatus::Queued`] with zero bytes transferred.
+    ///
+    /// Accepts `impl Into<String>` so callers can pass either `&str` or an owned `String`
+    /// ergonomically without extra boilerplate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::EmptyName`] if `name` is empty or whitespace-only.
+    pub fn new(
+        id: DownloadId,
+        name: impl Into<String>,
+        kind: DownloadKind,
+    ) -> Result<Self, DomainError> {
+        let trimmed = name.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyName);
+        }
+
+        Ok(Self {
+            id,
+            name: trimmed,
+            kind,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: None,
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates an HTTP/HTTPS download task from an untrusted URL string.
+    ///
+    /// Rejects non-HTTP(S) schemes (such as `file://`, `ftp://`, or `javascript:`) so remote or
+    /// browser-submitted URLs cannot access local files or unexpected protocols.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidUrl`] if parsing fails or [`DomainError::UnsupportedScheme`]
+    /// if the scheme is not `http` or `https`.
+    pub fn with_url(
+        id: DownloadId,
+        url_raw: &str,
+        name_override: Option<&str>,
+    ) -> Result<Self, DomainError> {
+        let parsed =
+            Url::parse(url_raw.trim()).map_err(|err| DomainError::InvalidUrl(err.to_string()))?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(DomainError::UnsupportedScheme(scheme.to_string()));
+        }
+
+        let derived = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                parsed
+                    .path_segments()
+                    .and_then(|mut segs| segs.next_back())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("download.bin");
+
+        let safe_name = sanitize_filename(derived);
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Http,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(parsed.to_string()),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates a BitTorrent download task from a magnet URI (`magnet:?xt=urn:btih:...`).
+    ///
+    /// Security: magnet URIs can embed tracker passkeys, so callers must never log the raw URI.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidMagnet`] if the URI lacks `magnet:?` or a valid `xt=`
+    /// BitTorrent info-hash prefix.
+    pub fn with_magnet(id: DownloadId, magnet_uri: &str) -> Result<Self, DomainError> {
+        let trimmed = magnet_uri.trim();
+        if !trimmed.starts_with("magnet:?") {
+            return Err(DomainError::InvalidMagnet(String::from(
+                "must start with 'magnet:?'",
+            )));
+        }
+
+        let parsed =
+            Url::parse(trimmed).map_err(|err| DomainError::InvalidMagnet(err.to_string()))?;
+
+        let mut has_bt_xt = false;
+        let mut display_name: Option<String> = None;
+        for (key, value) in parsed.query_pairs() {
+            if key == "xt" {
+                let lower = value.to_ascii_lowercase();
+                if lower.starts_with("urn:btih:") || lower.starts_with("urn:btmh:") {
+                    has_bt_xt = true;
+                }
+            } else if key == "dn" && !value.trim().is_empty() {
+                display_name = Some(value.into_owned());
+            }
+        }
+
+        if !has_bt_xt {
+            return Err(DomainError::InvalidMagnet(String::from(
+                "missing 'xt=urn:btih:' or 'xt=urn:btmh:' info hash",
+            )));
+        }
+
+        let safe_name = display_name
+            .as_deref()
+            .map(sanitize_filename)
+            .unwrap_or_else(|| String::from("magnet-download"));
+
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Torrent,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(trimmed.to_string()),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Creates a BitTorrent download task from a local `.torrent` file path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is empty or does not have a
+    /// `.torrent` extension.
+    pub fn with_torrent_file(id: DownloadId, path: &Path) -> Result<Self, DomainError> {
+        Self::with_torrent_file_named(id, path, None)
+    }
+
+    /// Creates a BitTorrent download task from a local `.torrent` file path using an optional
+    /// metadata display name override.
+    ///
+    /// When `name_override` is non-empty, it is sanitized and used instead of the `.torrent`
+    /// filename stem (for example, when `.torrent` is saved as `12345.torrent` on disk).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is empty or does not have a
+    /// `.torrent` extension.
+    pub fn with_torrent_file_named(
+        id: DownloadId,
+        path: &Path,
+        name_override: Option<&str>,
+    ) -> Result<Self, DomainError> {
+        let raw = path.to_string_lossy().trim().to_string();
+        if raw.is_empty() {
+            return Err(DomainError::InvalidTorrentPath(String::from(
+                "path must not be empty",
+            )));
+        }
+        let is_torrent_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
+        if !is_torrent_ext {
+            return Err(DomainError::InvalidTorrentPath(String::from(
+                "file must have a .torrent extension",
+            )));
+        }
+
+        let fallback_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("torrent-download");
+        let raw_name = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_stem);
+        let safe_name = sanitize_filename(raw_name);
+
+        Ok(Self {
+            id,
+            name: safe_name,
+            kind: DownloadKind::Torrent,
+            status: DownloadStatus::Queued,
+            priority: Priority::default(),
+            source_url: Some(raw),
+            bytes_done: 0,
+            bytes_total: None,
+            speed_bytes_per_sec: 0,
+            last_error: None,
+        })
+    }
+
+    /// Reconstructs a [`Download`] from persisted storage (e.g., SQLite).
+    ///
+    /// Keeps `Download`'s fields private while letting persistence adapters restore saved tasks
+    /// with `speed_bytes_per_sec` reset to `0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_persisted(
+        id: DownloadId,
+        name: String,
+        kind: DownloadKind,
+        status: DownloadStatus,
+        priority: Priority,
+        source_url: Option<String>,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+        last_error: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            status,
+            priority,
+            source_url,
+            bytes_done,
+            bytes_total,
+            speed_bytes_per_sec: 0,
+            last_error,
+        }
+    }
+
+    /// Returns the task's unique local identifier.
+    pub const fn id(&self) -> DownloadId {
+        self.id
+    }
+
+    /// Returns the sanitized display name of the task.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns whether this is an HTTP or Torrent task.
+    pub const fn kind(&self) -> DownloadKind {
+        self.kind
+    }
+
+    /// Returns the current lifecycle status.
+    pub const fn status(&self) -> DownloadStatus {
+        self.status
+    }
+
+    /// Returns the task's queue priority.
+    pub const fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// Updates the task's queue priority.
+    pub fn set_priority(&mut self, priority: Priority) {
+        self.priority = priority;
+    }
+
+    /// Returns the number of payload bytes downloaded so far.
+    pub const fn bytes_done(&self) -> u64 {
+        self.bytes_done
+    }
+
+    /// Returns the expected total payload size in bytes, or `None` if unknown.
+    pub const fn bytes_total(&self) -> Option<u64> {
+        self.bytes_total
+    }
+
+    /// Returns the source URL if this task was created from an HTTP/HTTPS URL.
+    pub fn source_url(&self) -> Option<&str> {
+        self.source_url.as_deref()
+    }
+
+    /// Returns the latest measured transfer speed in bytes per second.
+    pub const fn speed_bytes_per_sec(&self) -> u64 {
+        self.speed_bytes_per_sec
+    }
+
+    /// Returns the most recent sanitized failure message, if any.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Returns completion progress in `[0.0, 1.0]` when `bytes_total` is known and positive.
+    pub fn progress_fraction(&self) -> Option<f32> {
+        let total = self.bytes_total?;
+        if total == 0 {
+            return Some(1.0);
+        }
+        Some((self.bytes_done as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Records live transfer progress and speed from an adapter event.
+    pub fn update_progress(
+        &mut self,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+        speed_bytes_per_sec: u64,
+    ) {
+        self.bytes_done = bytes_done;
+        if bytes_total.is_some() {
+            self.bytes_total = bytes_total;
+        }
+        self.speed_bytes_per_sec = speed_bytes_per_sec;
+    }
+
+    /// Marks the task as [`DownloadStatus::Completed`] and clears transient speed/error state.
+    pub fn mark_completed(&mut self, final_bytes: u64) {
+        self.bytes_done = final_bytes;
+        self.bytes_total = Some(final_bytes);
+        self.speed_bytes_per_sec = 0;
+        self.last_error = None;
+        self.status = DownloadStatus::Completed;
+    }
+
+    /// Marks the task as [`DownloadStatus::Failed`] with a user-visible error summary.
+    pub fn mark_failed(&mut self, message: impl Into<String>) {
+        self.speed_bytes_per_sec = 0;
+        self.last_error = Some(message.into());
+        self.status = DownloadStatus::Failed;
+    }
+
+    /// Transitions the task into [`DownloadStatus::Downloading`].
+    ///
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Paused`], or
+    /// [`DownloadStatus::Stopped`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTransition`] if the task is already downloading, completed,
+    /// or failed.
+    pub fn start(&mut self) -> Result<(), DomainError> {
+        match self.status {
+            DownloadStatus::Queued
+            | DownloadStatus::Paused
+            | DownloadStatus::Stopped
+            | DownloadStatus::Failed => {
+                self.last_error = None;
+                self.status = DownloadStatus::Downloading;
+                Ok(())
+            }
+            from => Err(DomainError::InvalidTransition {
+                from,
+                to: DownloadStatus::Downloading,
+            }),
+        }
+    }
+
+    /// Transitions the task into [`DownloadStatus::Paused`].
+    ///
+    /// Allowed from [`DownloadStatus::Downloading`] or [`DownloadStatus::Queued`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTransition`] from any other status.
+    pub fn pause(&mut self) -> Result<(), DomainError> {
+        match self.status {
+            DownloadStatus::Downloading | DownloadStatus::Queued => {
+                self.speed_bytes_per_sec = 0;
+                self.status = DownloadStatus::Paused;
+                Ok(())
+            }
+            from => Err(DomainError::InvalidTransition {
+                from,
+                to: DownloadStatus::Paused,
+            }),
+        }
+    }
+
+    /// Transitions the task into [`DownloadStatus::Stopped`] while keeping it in the list.
+    ///
+    /// Unlike `remove`, stopping halts transfer activity without deleting task metadata or files.
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Downloading`], or
+    /// [`DownloadStatus::Paused`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTransition`] if the task is already stopped, completed,
+    /// or failed.
+    pub fn stop(&mut self) -> Result<(), DomainError> {
+        match self.status {
+            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {
+                self.speed_bytes_per_sec = 0;
+                self.status = DownloadStatus::Stopped;
+                Ok(())
+            }
+            from => Err(DomainError::InvalidTransition {
+                from,
+                to: DownloadStatus::Stopped,
+            }),
+        }
+    }
+}
+
+/// Sanitizes an untrusted filename from a URL or `Content-Disposition` header.
+///
+/// Security invariant:
+/// - Never allows `/`, `\`, `..`, or control characters to escape the target save directory.
+/// - Rejects Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+///   `LPT1`..`LPT9`) so the same code is safe on both Linux and Windows.
+pub fn sanitize_filename(raw: &str) -> String {
+    // Take only the final path segment if any directory separators were included.
+    let tail = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = tail
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+
+    if trimmed.is_empty() || trimmed == ".." || trimmed == "." {
+        return String::from("download.bin");
+    }
+
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    if is_windows_reserved_name(stem) {
+        return format!("_{trimmed}");
+    }
+
+    trimmed.to_string()
+}
+
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Resolves a non-colliding destination path inside `dir` for `filename`.
+///
+/// Safety invariant: never silently overwrites an existing file. If `dir/filename` already
+/// exists, appends ` (1)`, ` (2)`, ... before the extension.
+pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
+    let safe = sanitize_filename(filename);
+    let candidate = dir.join(&safe);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path = Path::new(&safe);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = path.extension().and_then(|e| e.to_str());
+
+    for n in 1..=9999u32 {
+        let next_name = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(next_name);
+        if !next.exists() {
+            return next;
+        }
+    }
+
+    dir.join(format!("{stem}-copy"))
+}
+
+/// Formats an unsigned byte count for human-readable UI display.
+///
+/// Byte counters are always stored as exact `u64` internally and converted to `KB`/`MB`/`GB`
+/// only at the UI formatting boundary.
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+// `#[cfg(test)]` ensures unit tests are compiled and run only during `cargo test`,
+// never included in release binaries.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_download_starts_queued_with_trimmed_name() {
+        let dl = Download::new(DownloadId::new(1), "  ubuntu.iso  ", DownloadKind::Http)
+            .expect("valid name should succeed");
+
+        assert_eq!(dl.id(), DownloadId::new(1));
+        assert_eq!(dl.name(), "ubuntu.iso");
+        assert_eq!(dl.kind(), DownloadKind::Http);
+        assert_eq!(dl.status(), DownloadStatus::Queued);
+        assert_eq!(dl.priority(), Priority::Normal);
+        assert_eq!(dl.bytes_done(), 0);
+        assert_eq!(dl.bytes_total(), None);
+    }
+
+    #[test]
+    fn set_priority_updates_task_priority() {
+        let mut dl = Download::new(DownloadId::new(1), "debian.iso", DownloadKind::Http)
+            .expect("valid name");
+
+        dl.set_priority(Priority::High);
+        assert_eq!(dl.priority(), Priority::High);
+
+        dl.set_priority(Priority::Low);
+        assert_eq!(dl.priority(), Priority::Low);
+    }
+
+    #[test]
+    fn stop_transitions_from_active_and_paused_states_and_rejects_stopped() {
+        let mut dl =
+            Download::new(DownloadId::new(1), "arch.iso", DownloadKind::Http).expect("valid name");
+        dl.start().expect("queued -> downloading");
+        dl.stop().expect("downloading -> stopped");
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
+
+        assert_eq!(
+            dl.stop(),
+            Err(DomainError::InvalidTransition {
+                from: DownloadStatus::Stopped,
+                to: DownloadStatus::Stopped,
+            })
+        );
+
+        let mut paused = Download::new(DownloadId::new(2), "nix.torrent", DownloadKind::Torrent)
+            .expect("valid name");
+        paused.pause().expect("queued -> paused");
+        paused.stop().expect("paused -> stopped");
+        assert_eq!(paused.status(), DownloadStatus::Stopped);
+    }
+
+    #[test]
+    fn empty_or_whitespace_name_is_rejected() {
+        assert_eq!(
+            Download::new(DownloadId::new(1), "   ", DownloadKind::Torrent),
+            Err(DomainError::EmptyName)
+        );
+    }
+
+    #[test]
+    fn valid_start_and_pause_transitions_succeed() {
+        let mut dl = Download::new(DownloadId::new(1), "archive.tar.gz", DownloadKind::Http)
+            .expect("valid name");
+
+        assert!(dl.start().is_ok());
+        assert_eq!(dl.status(), DownloadStatus::Downloading);
+
+        assert!(dl.pause().is_ok());
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+    }
+
+    #[test]
+    fn pausing_an_already_paused_download_returns_invalid_transition() {
+        let mut dl = Download::new(DownloadId::new(1), "distro.torrent", DownloadKind::Torrent)
+            .expect("valid name");
+        dl.pause().expect("queued -> paused is valid");
+
+        assert_eq!(
+            dl.pause(),
+            Err(DomainError::InvalidTransition {
+                from: DownloadStatus::Paused,
+                to: DownloadStatus::Paused,
+            })
+        );
+    }
+
+    #[test]
+    fn with_url_accepts_http_https_and_rejects_unsafe_schemes() {
+        let ok = Download::with_url(
+            DownloadId::new(1),
+            "https://example.com/files/ubuntu-24.04.iso",
+            None,
+        )
+        .expect("https should be accepted");
+        assert_eq!(ok.name(), "ubuntu-24.04.iso");
+        assert_eq!(
+            ok.source_url(),
+            Some("https://example.com/files/ubuntu-24.04.iso")
+        );
+
+        assert_eq!(
+            Download::with_url(DownloadId::new(2), "file:///etc/passwd", None),
+            Err(DomainError::UnsupportedScheme(String::from("file")))
+        );
+        assert!(matches!(
+            Download::with_url(DownloadId::new(3), "not a url", None),
+            Err(DomainError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn sanitize_filename_blocks_traversal_and_windows_reserved_names() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("..\\..\\secret.txt"), "secret.txt");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("..."), "download.bin");
+    }
+
+    #[test]
+    fn resolve_non_colliding_path_appends_counter_when_file_exists() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("rustorrent_path_test_{nanos}"));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let first = resolve_non_colliding_path(&temp_dir, "sample.bin");
+        assert_eq!(first, temp_dir.join("sample.bin"));
+        std::fs::write(&first, b"existing").expect("write existing");
+
+        let second = resolve_non_colliding_path(&temp_dir, "sample.bin");
+        assert_eq!(second, temp_dir.join("sample (1).bin"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn progress_and_format_bytes_behave_accurately() {
+        let mut dl = Download::with_url(
+            DownloadId::new(1),
+            "http://localhost/file.bin",
+            Some("file.bin"),
+        )
+        .expect("valid");
+        dl.update_progress(512, Some(1024), 2048);
+        assert_eq!(dl.progress_fraction(), Some(0.5));
+        assert_eq!(dl.speed_bytes_per_sec(), 2048);
+
+        dl.mark_completed(1024);
+        assert_eq!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.progress_fraction(), Some(1.0));
+        assert_eq!(dl.speed_bytes_per_sec(), 0);
+
+        assert_eq!(format_bytes(500), "500 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
+    }
+
+    #[test]
+    fn with_magnet_parses_dn_and_rejects_invalid_uris() {
+        let dl = Download::with_magnet(
+            DownloadId::new(1),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20ISO",
+        )
+        .expect("valid magnet");
+        assert_eq!(dl.kind(), DownloadKind::Torrent);
+        assert_eq!(dl.name(), "Ubuntu ISO");
+
+        assert!(matches!(
+            Download::with_magnet(DownloadId::new(2), "https://example.com/file.iso"),
+            Err(DomainError::InvalidMagnet(_))
+        ));
+        assert!(matches!(
+            Download::with_magnet(DownloadId::new(3), "magnet:?dn=NoHash"),
+            Err(DomainError::InvalidMagnet(_))
+        ));
+    }
+
+    #[test]
+    fn with_torrent_file_validates_extension_and_sanitizes_name() {
+        let dl =
+            Download::with_torrent_file(DownloadId::new(1), Path::new("/tmp/debian-12.torrent"))
+                .expect("valid torrent path");
+        assert_eq!(dl.kind(), DownloadKind::Torrent);
+        assert_eq!(dl.name(), "debian-12");
+
+        assert!(matches!(
+            Download::with_torrent_file(DownloadId::new(2), Path::new("/tmp/notes.txt")),
+            Err(DomainError::InvalidTorrentPath(_))
+        ));
+    }
+
+    #[test]
+    fn with_torrent_file_named_uses_sanitized_metadata_name() {
+        let dl = Download::with_torrent_file_named(
+            DownloadId::new(1),
+            Path::new("/tmp/998811.torrent"),
+            Some("  Ubuntu 24.04 Desktop  "),
+        )
+        .expect("valid named torrent");
+        assert_eq!(dl.name(), "Ubuntu 24.04 Desktop");
+
+        let fallback = Download::with_torrent_file_named(
+            DownloadId::new(2),
+            Path::new("/tmp/debian-12.torrent"),
+            Some("   "),
+        )
+        .expect("whitespace override falls back to stem");
+        assert_eq!(fallback.name(), "debian-12");
+    }
+}

@@ -1,0 +1,107 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3182 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 20: Migration 0002 & Quota Persistence) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/7-queue-speed-quota | Incremental Deltas, UPSERT, SQLite Restart Test) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 20: Migration 0002 & Quota Usage Persistence) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (migrations/0002_quota_usage.sql: Adds a single-row \(CHECK \(id = 1\)\) quota_usage table storing) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (exact INTEGER byte counters \(http_down_bytes, http_up_bytes, torrent_down_bytes,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 551.9 Td (torrent_up_bytes\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 535.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.9 Td (src/application/mod.rs: AppService now tracks incremental byte deltas) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.9 Td (\(new_done.saturating_sub\(prev_done\)\) in apply_transfer_event and persists QuotaTracker on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.9 Td (Completed, Paused, and reset_quota\(\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 491.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (src/adapters/persistence/mod.rs: apply_migrations applies version 2 transactionally and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.9 Td (SqliteStore implements save_quota / load_quota.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 461.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.9 Td (tests/sqlite_persistence.rs: Added) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 447.9 Td (persists_quota_usage_across_restarts_and_applies_migration_0002.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 416.9 Td (2. Why Incremental Deltas \(saturating_sub\)?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 404.0 m 558.0 404.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 391.0 Td (TransferEvent::Progress\(bytes_done\) reports cumulative bytes for a single task \(e.g., 500, then) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 377.0 Td (1000\). Subtracting prev_done gives the exact delta \(+500, then +500\) to add to QuotaTracker, so) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 363.0 Td (resetting the monthly quota doesn't get overwritten by old completed tasks!) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 330.0 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 317.1 m 558.0 317.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 304.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 304.1 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 288.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 288.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/20-quota-persistence-migration-0002.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003519 00000 n 
+0000003665 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3714
+%%EOF

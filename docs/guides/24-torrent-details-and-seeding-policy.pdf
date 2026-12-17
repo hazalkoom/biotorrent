@@ -1,0 +1,87 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2094 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 24: SeedingPolicy & Torrent File Entries) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/8-schedules-and-torrent-details | with_metadata, AppService Schedules) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 24: Application Schedules, SeedingPolicy & Torrent File) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Entries) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 559.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 559.6 Td (src/adapters/torrent/mod.rs: Added TorrentAdapter::file_entries\(id\) using) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.6 Td (handle.with_metadata\(...\) to return sanitized TorrentFileEntry items \(without leaking librqbit) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.6 Td (types\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 515.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.6 Td (src/application/mod.rs: Added SeedingPolicy \(SeedUntilStopped default, StopOnCompletion opt-in\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.6 Td (and schedule management \(add_schedule, toggle_schedule, remove_schedule, evaluate_schedule\) to) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (AppService + unit test.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 456.6 Td (2. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 443.8 m 558.0 443.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 430.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 430.8 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 414.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 414.8 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/24-torrent-details-and-seeding-policy.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002431 00000 n 
+0000002577 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2626
+%%EOF

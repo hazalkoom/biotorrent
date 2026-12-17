@@ -1,0 +1,105 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3116 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 26: OS Integration Adapter) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/9-os-integration-and-packaging | AppPaths, LaunchIntent, .desktop & .reg) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 26: OS Integration Adapter -- Paths & Handlers) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (Created src/adapters/os/mod.rs \(exposed as adapters::os\) with cross-platform OS integration:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 561.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 561.9 Td (AppPaths::resolve\(\): resolves Linux XDG \(XDG_DATA_HOME, XDG_CONFIG_HOME, HOME\) and Windows) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.9 Td (\(LOCALAPPDATA, APPDATA, USERPROFILE\) directories without touching disk.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.9 Td (parse_launch_intent\(arg\): classifies OS handoff arguments \(http:///https://, magnet:?, *.torrent\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 517.9 Td (while ignoring --flags.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 501.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.9 Td (render_linux_desktop_entry / install_linux_desktop_entry / set_linux_autostart: FreeDesktop) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.9 Td (.desktop and XDG autostart helpers.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 471.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 471.9 Td (render_windows_reg_file: user-scoped HKCU\\Software\\Classes registry script for .torrent and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.9 Td (magnet: \(no Admin rights required\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 426.9 Td (2. Conditional Compilation \(#[cfg\(target_os = "windows"\)]\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 414.0 m 558.0 414.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 401.0 Td (Instead of runtime if \(process.platform === 'win32'\), Rust lets us compile OS-specific path logic) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 387.0 Td (with #[cfg\(target_os = "windows"\)] and #[cfg\(not\(target_os = "windows"\)\)]. Both branches are cleanly) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 373.0 Td (isolated behind AppPaths::resolve\(\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 340.0 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 327.1 m 558.0 327.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 314.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 314.1 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 298.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 298.1 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/26-os-adapter-paths-and-handlers.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003453 00000 n 
+0000003599 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3648
+%%EOF

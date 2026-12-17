@@ -1,0 +1,198 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4590 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 04: Application CRUD Use Cases) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/3-ui-shell-and-domain | RemoveMode, ok_or, Iterator::position) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 04: Application CRUD -- Stop, Remove & Priority) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (This commit completes the core CRUD surface on AppService \(src/application/mod.rs\) and InMemoryStore) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 565.9 Td (\(src/adapters/mod.rs\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 547.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.9 Td (RemoveMode enum \(KeepFiles, DeleteFiles\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.9 Td (DownloadStore::remove\(&mut self, id: DownloadId\) -> Option<Download>.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 515.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.9 Td (AppService::stop_download\(id\) -> PATCH /downloads/:id/stop.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 499.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 499.9 Td (AppService::set_priority\(id, priority\) -> PATCH /downloads/:id/priority.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 483.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 483.9 Td (AppService::remove_download\(id, mode\) -> DELETE /downloads/:id.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 463.9 Td (Why RemoveMode instead of delete_files: bool? In Express/TypeScript, removeDownload\(id, true\) is) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 449.9 Td (easy to misread at the call site: does true mean keep or delete? In Rust, RemoveMode::KeepFiles vs) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 435.9 Td (RemoveMode::DeleteFiles is self-documenting and impossible to invert by accident.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 402.9 Td (2. Rust Concepts Explained \(vs Express.js / Node.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 390.0 m 558.0 390.0 l S
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 370.0 Td (Full CRUD Mapping) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 351.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 351.4 Td (Create \(POST /downloads\): add_download\(name, kind\) -> Result<DownloadId, DomainError>) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 335.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 335.4 Td (Read \(GET /downloads\): list_downloads\(\) -> &[Download]) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 319.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 319.4 Td (Update \(PATCH /downloads/:id\): start_download, pause_download, stop_download, set_priority) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 303.4 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 303.4 Td (Delete \(DELETE /downloads/:id\): remove_download\(id, mode\) -> Result<Download, AppError>) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 276.4 Td (ok_or\(...\) -- Turning Option<T> into Result<T, E>) Tj ET
+0.95 0.96 0.98 rg
+54.0 227.4 504.0 34.4 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 227.4 504.0 34.4 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 248.8 Td (let download = self.store.get_mut\(id\).ok_or\(AppError::NotFound\(id\)\)?;) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 237.6 Td (download.stop\(\)?;) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 215.4 Td (In Express.js you write:) Tj ET
+0.95 0.96 0.98 rg
+54.0 155.8 504.0 45.6 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 155.8 504.0 45.6 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 188.4 Td (const dl = await repo.findById\(id\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 177.2 Td (if \(!dl\) throw new NotFoundError\(id\);) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 166.0 Td (dl.stop\(\);) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 147.8 Td (In Rust, get_mut\(id\) returns Option<&mut Download> \(Some or None\). .ok_or\(AppError::NotFound\(id\)\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 133.8 Td (converts None into Err\(AppError::NotFound\(id\)\), and ? returns early with that 404-style error if not) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 119.8 Td (found.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 10.8 Tf 54.0 90.8 Td (Iterator::position + Option::map in InMemoryStore::remove) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 2064 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 04: Application CRUD Use Cases) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.95 0.96 0.98 rg
+54.0 662.8 504.0 79.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 662.8 504.0 79.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 729.0 Td (fn remove\(&mut self, id: DownloadId\) -> Option<Download> {) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 717.8 Td (    self.downloads) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 706.6 Td (        .iter\(\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 695.4 Td (        .position\(|d| d.id\(\) == id\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 684.2 Td (        .map\(|idx| self.downloads.remove\(idx\)\)) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 673.0 Td (}) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 650.8 Td (Compare to JavaScript Array.findIndex + splice:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 632.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 632.8 Td (.iter\(\).position\(|d| d.id\(\) == id\) finds the index \(Option<usize>\), just like findIndex \(except it) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 618.8 Td (returns None instead of -1\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 602.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 602.8 Td (.map\(|idx| self.downloads.remove\(idx\)\) runs Vec::remove\(idx\) only if an index was found, returning) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 588.8 Td (Some\(removed_download\) or None.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 557.8 Td (3. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 544.9 m 558.0 544.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.9 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 515.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.9 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/04-application-crud-stop-remove-priority.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000004933 00000 n 
+0000005079 00000 n 
+0000007195 00000 n 
+0000007341 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+7390
+%%EOF

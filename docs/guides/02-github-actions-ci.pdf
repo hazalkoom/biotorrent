@@ -1,0 +1,208 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4884 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 02: GitHub Actions CI & Security) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch ci/2-github-actions | SHA Pinning, Linux/Windows Matrix, and --locked) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 02: GitHub Actions CI & Security Hardening) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 579.9 Td (This commit adds .github/workflows/ci.yml, .github/dependabot.yml, .github/PULL_REQUEST_TEMPLATE.md,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 565.9 Td (and .github/ISSUE_TEMPLATE/ \(bug-report.yml, feature-request.yml\). Every push to any branch and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 551.9 Td (every pull request now runs automated formatting, linting, unit tests, doctests, rustdoc builds,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 537.9 Td (full compilation, and a headless --summary smoke test on both Linux \(ubuntu-latest\) and Windows) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 523.9 Td (\(windows-latest\).) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 501.9 Td (Why test on both Linux and Windows from day one? A Rust desktop app that compiles on Linux can still) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 487.9 Td (fail on Windows due to OS-specific windowing, path separators, or PowerShell shell differences.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 473.9 Td (Catching cross-platform breakages on every commit prevents painful surprises later.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 440.9 Td (2. Node.js / Express.js to Rust CI Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 428.0 m 558.0 428.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 415.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 415.0 Td (cargo fmt --all -- --check ~= prettier --check .: Fails CI if code is not formatted according to) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 401.0 Td (rustfmt.toml.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 385.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 385.0 Td (cargo clippy --workspace --all-targets --locked -- -D warnings ~= eslint . --max-warnings=0: Runs) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 371.0 Td (Rust's static analyzer across library code, binaries, and tests, turning every warning into a hard) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 357.0 Td (error.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 341.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 341.0 Td (cargo test --workspace --locked ~= npm test: Runs all unit and integration tests using the exact) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 327.0 Td (versions in Cargo.lock \(--locked is the Rust equivalent of npm ci\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 311.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 311.0 Td (cargo test --doc --workspace --locked: Compiles and runs code examples inside /// doc comments so) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 297.0 Td (documentation never goes stale.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 281.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 281.0 Td (RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked: Builds HTML API docs and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 267.0 Td (fails if any doc link is broken. Setting RUSTDOCFLAGS via env: works identically on Linux Bash and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 253.0 Td (Windows PowerShell.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 237.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 237.0 Td (cargo run --locked -- --summary: Smoke-tests the compiled binary end-to-end without needing a GUI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 223.0 Td (display server.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 192.0 Td (3. Why Every GitHub Action Is Pinned to a Commit SHA) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 179.1 m 558.0 179.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 166.1 Td (Look at the uses: lines in .github/workflows/ci.yml:) Tj ET
+0.95 0.96 0.98 rg
+54.0 91.3 504.0 56.8 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 91.3 504.0 56.8 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 135.1 Td (- name: Check out source) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 123.9 Td (  uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 112.7 Td (  with:) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 101.5 Td (    persist-credentials: false) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 79.3 Td (In Node/GitHub tutorials, people often write actions/checkout@v4. A tag like v4 is mutable--if an) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 2919 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 02: GitHub Actions CI & Security) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 738.0 Td (upstream account is compromised, v4 can be moved to malicious code. Pinning to the full 40-character) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 724.0 Td (Git commit SHA guarantees immutable, reproducible builds. The # v4 comment keeps it readable for) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 710.0 Td (humans, and .github/dependabot.yml automatically opens PRs when new versions are released.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 677.0 Td (4. Least-Privilege Workflow Security) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 664.1 m 558.0 664.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 651.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 651.1 Td (permissions: contents: read: The CI job only needs to read code, never write to the repo or) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 637.1 Td (releases.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 621.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 621.1 Td (persist-credentials: false: Prevents leaving a GitHub token inside .git/config during the build.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 605.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 605.1 Td (concurrency with cancel-in-progress: true: If you push two commits quickly, GitHub cancels the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 591.1 Td (outdated run so you don't waste CI minutes.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 575.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 575.1 Td (fail-fast: false: If Linux fails, Windows still finishes so you see both platform results at once.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 559.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 559.1 Td (if: runner.os == 'Linux' on validate-docs.py: Runs the Python link checker on Linux where python3) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 545.1 Td (is guaranteed.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 514.1 Td (5. Verification Commands) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 501.2 m 558.0 501.2 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 488.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 488.2 Td (python3 scripts/validate-docs.py -- checks all 19 required planning docs and internal links.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 472.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 472.2 Td (git push -u origin ci/2-github-actions -- triggers the Linux and Windows CI matrix on GitHub) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 458.2 Td (Actions.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 442.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 442.2 Td (gh run list --limit 5 -- shows live CI run status from the terminal.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000005227 00000 n 
+0000005373 00000 n 
+0000008344 00000 n 
+0000008490 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+8539
+%%EOF

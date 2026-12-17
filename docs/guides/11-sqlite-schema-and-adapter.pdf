@@ -1,0 +1,135 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4651 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 11: SQLite Schema & SqliteStore) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Branch feat/5-sqlite-persistence | Migrations, Transactions, Crash Recovery) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 11: SQLite Schema, Migrations & SqliteStore Adapter) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What This Commit Changed and Why) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 579.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 579.9 Td (migrations/0001_initial.sql: Defines schema_migrations, downloads, download_events, and settings) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 565.9 Td (tables.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 549.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.9 Td (src/domain/mod.rs: Added Download::from_persisted\(...\) so SQLite can reconstruct Download without) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.9 Td (making internal fields public.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 519.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.9 Td (src/application/mod.rs: Added persist\(\), save_resume_meta\(\), and load_resume_meta\(\) hooks on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.9 Td (DownloadStore and AppService. Notice we persist on state transitions \(start, pause, stop,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (set_priority, Completed, Paused, Failed\), NOT on every 150ms progress tick--avoiding unnecessary) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.9 Td (disk writes.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 461.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.9 Td (src/adapters/persistence/mod.rs: Implemented SqliteStore with WAL mode, transactional migrations,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 447.9 Td (crash recovery, and settings/events helpers.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 416.9 Td (2. Crash Recovery Invariant) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 404.0 m 558.0 404.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 391.0 Td (If the app crashes or is force-killed while a task is Downloading, that row is still Downloading in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 377.0 Td (SQLite when the user reopens Rustorrent. On startup, recover_interrupted_downloads runs inside a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 363.0 Td (transaction: 1. Finds all rows where status = 'Downloading'. 2. Updates them to status = 'Paused'.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 349.0 Td (3. Inserts a 'recovered' event into download_events.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 327.0 Td (Result: partial .part files are never falsely marked Completed, and clicking Start resumes safely) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 313.0 Td (with Range + If-Range.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 280.0 Td (3. Rust Concepts Explained \(vs Express.js / Node.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 267.1 m 558.0 267.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 254.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 254.1 Td (include_str!\("../../../migrations/0001_initial.sql"\): Embeds the .sql file directly into the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 240.1 Td (compiled Rust binary at compile time--no missing migration file paths in production!) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 224.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 224.1 Td (params![...]: Parameterized SQLite queries \(just like $1/? in pg or better-sqlite3\), preventing) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 210.1 Td (SQL injection.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 194.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 194.1 Td (conn.transaction\(\): Wraps multiple SQL statements atomically; if any step returns Err, SQLite) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 180.1 Td (rolls back automatically when tx is dropped.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 149.1 Td (4. Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 136.2 m 558.0 136.2 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 123.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 123.2 Td (cargo fmt --all && bash scripts/dev.sh all) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 107.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 107.2 Td (gs -q -o /dev/null -sDEVICE=nullpage docs/guides/11-sqlite-schema-and-adapter.pdf) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004988 00000 n 
+0000005134 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5183
+%%EOF
