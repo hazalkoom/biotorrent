@@ -4,6 +4,7 @@
 //! and the traits defined in [`crate::application`].
 
 pub mod http;
+pub mod os;
 pub mod persistence;
 pub mod torrent;
 
