@@ -10,6 +10,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
+use rustorrent::adapters::browser::{
+    handle_request, read_frame, render_chromium_host_manifest, render_firefox_host_manifest,
+    write_frame,
+};
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
 use rustorrent::adapters::os::{
     AppPaths, LaunchIntent, parse_launch_intent, render_linux_desktop_entry,
@@ -55,6 +59,36 @@ fn run() -> Result<(), String> {
     if args.iter().any(|arg| arg == "--print-windows-reg") {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent.exe"));
         print!("{}", render_windows_reg_file(&exe));
+        return Ok(());
+    }
+
+    if args.iter().any(|arg| arg == "--native-host") {
+        return run_native_host();
+    }
+
+    if let Some(pos) = args
+        .iter()
+        .position(|arg| arg == "--print-firefox-manifest")
+    {
+        let ext_id = args
+            .get(pos + 1)
+            .ok_or_else(|| String::from("usage: rustorrent --print-firefox-manifest <EXT_ID>"))?;
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+        let json = render_firefox_host_manifest(&exe.to_string_lossy(), ext_id)?;
+        println!("{json}");
+        return Ok(());
+    }
+
+    if let Some(pos) = args
+        .iter()
+        .position(|arg| arg == "--print-chromium-manifest")
+    {
+        let origin = args
+            .get(pos + 1)
+            .ok_or_else(|| String::from("usage: rustorrent --print-chromium-manifest <ORIGIN>"))?;
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+        let json = render_chromium_host_manifest(&exe.to_string_lossy(), origin)?;
+        println!("{json}");
         return Ok(());
     }
 
@@ -187,4 +221,26 @@ fn run_cli_download(url: &str, save_dir: PathBuf) -> Result<(), String> {
         let _ = handle.await;
         Ok(())
     })
+}
+
+/// Runs the Native Messaging host loop over `stdin`/`stdout`.
+///
+/// `stdout` is strictly reserved for 4-byte length-prefixed JSON frames;
+/// any operational error is returned to `main()` and printed to `stderr`.
+fn run_native_host() -> Result<(), String> {
+    let paths = AppPaths::resolve();
+    let store = SqliteStore::open(&paths.db_path)?;
+    let mut service = AppService::new(store);
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+
+    while let Some(request) = read_frame(&mut reader)? {
+        let response = handle_request(&mut service, request);
+        write_frame(&mut writer, &response)?;
+    }
+
+    Ok(())
 }
