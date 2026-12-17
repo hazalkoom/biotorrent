@@ -333,6 +333,24 @@ impl Download {
     /// Returns [`DomainError::InvalidTorrentPath`] if the path is empty or does not have a
     /// `.torrent` extension.
     pub fn with_torrent_file(id: DownloadId, path: &Path) -> Result<Self, DomainError> {
+        Self::with_torrent_file_named(id, path, None)
+    }
+
+    /// Creates a BitTorrent download task from a local `.torrent` file path using an optional
+    /// metadata display name override.
+    ///
+    /// When `name_override` is non-empty, it is sanitized and used instead of the `.torrent`
+    /// filename stem (for example, when `.torrent` is saved as `12345.torrent` on disk).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is empty or does not have a
+    /// `.torrent` extension.
+    pub fn with_torrent_file_named(
+        id: DownloadId,
+        path: &Path,
+        name_override: Option<&str>,
+    ) -> Result<Self, DomainError> {
         let raw = path.to_string_lossy().trim().to_string();
         if raw.is_empty() {
             return Err(DomainError::InvalidTorrentPath(String::from(
@@ -349,11 +367,15 @@ impl Download {
             )));
         }
 
-        let stem = path
+        let fallback_stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("torrent-download");
-        let safe_name = sanitize_filename(stem);
+        let raw_name = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_stem);
+        let safe_name = sanitize_filename(raw_name);
 
         Ok(Self {
             id,
@@ -871,5 +893,24 @@ mod tests {
             Download::with_torrent_file(DownloadId::new(2), Path::new("/tmp/notes.txt")),
             Err(DomainError::InvalidTorrentPath(_))
         ));
+    }
+
+    #[test]
+    fn with_torrent_file_named_uses_sanitized_metadata_name() {
+        let dl = Download::with_torrent_file_named(
+            DownloadId::new(1),
+            Path::new("/tmp/998811.torrent"),
+            Some("  Ubuntu 24.04 Desktop  "),
+        )
+        .expect("valid named torrent");
+        assert_eq!(dl.name(), "Ubuntu 24.04 Desktop");
+
+        let fallback = Download::with_torrent_file_named(
+            DownloadId::new(2),
+            Path::new("/tmp/debian-12.torrent"),
+            Some("   "),
+        )
+        .expect("whitespace override falls back to stem");
+        assert_eq!(fallback.name(), "debian-12");
     }
 }

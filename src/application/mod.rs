@@ -186,8 +186,22 @@ impl<S: DownloadStore> AppService<S> {
     ///
     /// Returns [`DomainError::InvalidTorrentPath`] if the path is invalid.
     pub fn add_torrent_file_download(&mut self, path: &Path) -> Result<DownloadId, DomainError> {
+        self.add_torrent_file_download_with_name(path, None)
+    }
+
+    /// Validates a local `.torrent` path and registers a BitTorrent download task using
+    /// `name_override` (typically extracted from parsed `.torrent` metadata) when provided.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidTorrentPath`] if the path is invalid.
+    pub fn add_torrent_file_download_with_name(
+        &mut self,
+        path: &Path,
+        name_override: Option<&str>,
+    ) -> Result<DownloadId, DomainError> {
         let id = self.store.next_id();
-        let download = Download::with_torrent_file(id, path)?;
+        let download = Download::with_torrent_file_named(id, path, name_override)?;
         self.store.save(download);
         Ok(id)
     }
