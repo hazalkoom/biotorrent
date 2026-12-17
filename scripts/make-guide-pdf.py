@@ -73,67 +73,59 @@ class Block:
     text: str
 
 
+def _consume_code_block(lines: list[str], start: int) -> tuple[Block, int]:
+    i = start + 1
+    code_lines: list[str] = []
+    while i < len(lines) and not lines[i].strip().startswith("```"):
+        code_lines.append(lines[i])
+        i += 1
+    return Block("code", "\n".join(code_lines)), i + 1
+
+
+def _consume_heading(stripped: str) -> Block | None:
+    for prefix, kind in (("### ", "h3"), ("## ", "h2"), ("# ", "h1")):
+        if stripped.startswith(prefix):
+            return Block(kind, strip_inline_md(stripped[len(prefix) :].strip()))
+    return None
+
+
+def _consume_text_block(
+    lines: list[str], start: int, kind: str, first_text: str
+) -> tuple[Block, int]:
+    parts = [strip_inline_md(first_text)]
+    i = start + 1
+    while (
+        i < len(lines)
+        and lines[i].strip()
+        and not lines[i].lstrip().startswith(("- ", "* ", "#", "```"))
+    ):
+        parts.append(strip_inline_md(lines[i].strip()))
+        i += 1
+    return Block(kind, " ".join(parts)), i
+
+
 def parse_markdown(md_text: str) -> list[Block]:
     blocks: list[Block] = []
     lines = md_text.splitlines()
     i = 0
     while i < len(lines):
-        raw = lines[i]
-        stripped = raw.strip()
-
+        stripped = lines[i].strip()
         if stripped.startswith("```"):
-            i += 1
-            code_lines: list[str] = []
-            while i < len(lines) and not lines[i].strip().startswith("```"):
-                code_lines.append(lines[i])
-                i += 1
-            i += 1  # skip closing ```
-            blocks.append(Block("code", "\n".join(code_lines)))
-            continue
-
-        if not stripped:
+            block, i = _consume_code_block(lines, i)
+            blocks.append(block)
+        elif not stripped:
             if blocks and blocks[-1].kind != "spacer":
                 blocks.append(Block("spacer", ""))
             i += 1
-            continue
-
-        if stripped.startswith("### "):
-            blocks.append(Block("h3", strip_inline_md(stripped[4:].strip())))
+        elif (heading := _consume_heading(stripped)) is not None:
+            blocks.append(heading)
             i += 1
-            continue
-        if stripped.startswith("## "):
-            blocks.append(Block("h2", strip_inline_md(stripped[3:].strip())))
-            i += 1
-            continue
-        if stripped.startswith("# "):
-            blocks.append(Block("h1", strip_inline_md(stripped[2:].strip())))
-            i += 1
-            continue
-
-        if stripped.startswith(("- ", "* ")):
-            item_parts = [strip_inline_md(stripped[2:].strip())]
-            i += 1
-            while (
-                i < len(lines)
-                and lines[i].strip()
-                and not lines[i].lstrip().startswith(("- ", "* ", "#", "```"))
-            ):
-                item_parts.append(strip_inline_md(lines[i].strip()))
-                i += 1
-            blocks.append(Block("bullet", " ".join(item_parts)))
-            continue
-
-        para_parts = [strip_inline_md(stripped)]
-        i += 1
-        while (
-            i < len(lines)
-            and lines[i].strip()
-            and not lines[i].lstrip().startswith(("#", "- ", "* ", "```"))
-        ):
-            para_parts.append(strip_inline_md(lines[i].strip()))
-            i += 1
-        blocks.append(Block("p", " ".join(para_parts)))
-
+        elif stripped.startswith(("- ", "* ")):
+            block, i = _consume_text_block(lines, i, "bullet", stripped[2:].strip())
+            blocks.append(block)
+        else:
+            block, i = _consume_text_block(lines, i, "p", stripped)
+            blocks.append(block)
     return blocks
 
 
@@ -350,7 +342,7 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
-    allowed_roots = (repo_root, Path("/tmp"))
+    allowed_roots = (repo_root,)
 
     if args.input == "-":
         md_text = sys.stdin.read()
