@@ -5,17 +5,28 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "$(dirname "$0")/.." &&
 cd "$ROOT"
 
 VERSION="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["packages"][0]["version"])')"
-STAGE="dist/rustorrent-${VERSION}-linux-x86_64"
-ARCHIVE="dist/rustorrent-${VERSION}-linux-x86_64.zip"
+STAGE="dist/biotorrent-${VERSION}-linux-x86_64"
+ARCHIVE="dist/biotorrent-${VERSION}-linux-x86_64.zip"
 
-cargo build --release --locked
+cargo build --release --locked --bin biotorrent
 
 rm -rf "$STAGE" "$ARCHIVE"
 mkdir -p "$STAGE"
-cp target/release/rustorrent "$STAGE/rustorrent"
-chmod +x "$STAGE/rustorrent"
+cp target/release/biotorrent "$STAGE/biotorrent"
+chmod +x "$STAGE/biotorrent"
 cp README.md "$STAGE/README.md"
-"$STAGE/rustorrent" --print-desktop-entry > "$STAGE/rustorrent.desktop"
+"$STAGE/biotorrent" --print-desktop-entry > "$STAGE/biotorrent.desktop"
+
+cat > "$STAGE/install-linux.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+install -m 755 "$DIR/biotorrent" "$HOME/.local/bin/biotorrent"
+sed "s|^Exec=.*|Exec=$HOME/.local/bin/biotorrent %U|" "$DIR/biotorrent.desktop" > "$HOME/.local/share/applications/biotorrent.desktop"
+echo "Installed BioTorrent to $HOME/.local/bin/biotorrent"
+EOF
+chmod +x "$STAGE/install-linux.sh"
 
 (cd dist && python3 -c '
 import os, sys, zipfile

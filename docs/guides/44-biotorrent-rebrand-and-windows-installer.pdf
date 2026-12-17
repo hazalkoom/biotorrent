@@ -1,0 +1,109 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3084 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 44: BioTorrent Rebrand & Windows Installer) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (v1.0.1 Release) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 44 -- BioTorrent Rebrand, Minimal Release Profile &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Windows Installer) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Shrinking the Release Binary \(Cargo.toml [profile.release]\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (Default cargo build --release keeps debug symbols, unwind tables, and multi-codegen-unit overhead.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.6 Td (Adding:) Tj ET
+0.95 0.96 0.98 rg
+54.0 456.4 504.0 79.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 456.4 504.0 79.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 522.6 Td ([profile.release]) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 511.4 Td (opt-level = "z") Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 500.2 Td (lto = "thin") Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 489.0 Td (codegen-units = 1) Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 477.8 Td (strip = "symbols") Tj ET
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 466.6 Td (panic = "abort") Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 448.4 Td (dramatically reduces binary size and keeps development artifacts \(target/, docs/, tests/, benches/\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 434.4 Td (completely out of the final dist/ packages.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 401.4 Td (2. Windows 10 Installer \(scripts/installer-windows.iss\) & Minimal .zip Archives) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 388.6 m 558.0 388.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 379.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 379.6 Td (Windows 10: scripts/package-windows.ps1 builds biotorrent.exe and compiles scripts/installer-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 365.6 Td (windows.iss with Inno Setup \(ISCC.exe, preinstalled on GitHub windows-latest runners\) to produce:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 349.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 349.6 Td (biotorrent-1.0.1-windows-x86_64-setup.exe \(installs into Program Files\\BioTorrent, Start Menu,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 335.6 Td (.torrent + magnet: registry handlers\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 319.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 319.6 Td (biotorrent-1.0.1-windows-x86_64.zip \(portable .zip\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 303.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 303.6 Td (Linux Fedora: scripts/package-linux.sh produces biotorrent-1.0.1-linux-x86_64.zip containing only) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 289.6 Td (biotorrent, README.md, biotorrent.desktop, and install-linux.sh.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003421 00000 n 
+0000003567 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3616
+%%EOF

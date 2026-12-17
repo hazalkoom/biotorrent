@@ -1,9 +1,9 @@
-# Rustorrent
+# BioTorrent
 
 [![CI](https://github.com/hazalkoom/rustorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/hazalkoom/rustorrent/actions/workflows/ci.yml)
 [![Release](https://github.com/hazalkoom/rustorrent/actions/workflows/release.yml/badge.svg)](https://github.com/hazalkoom/rustorrent/actions/workflows/release.yml)
 
-**Rustorrent** is a fast, lightweight, cross-platform desktop download manager written in Rust. It combines ordinary **HTTP/HTTPS** file downloading with **BitTorrent** (`.torrent` files and `magnet:?` links) in a single clean interface—without background bloat, telemetry, or cloud relays.
+**BioTorrent** is a fast, lightweight, cross-platform desktop download manager written in Rust. It combines ordinary **HTTP/HTTPS** file downloading with **BitTorrent** (`.torrent` files and `magnet:?` links) in a single clean interface—without background bloat, telemetry, or cloud relays.
 
 ## Features
 
@@ -14,15 +14,19 @@
 - **Queue, Speed Caps, Quotas & Schedules** — Concurrent task queue, live global download speed limit, monthly traffic quota warnings/auto-pause, and day/time-window schedules.
 - **Browser Integration** — Firefox & Chromium WebExtension (`browser-extension/`) with an explicit **Download with Rustorrent** context menu communicating over bounded Native Messaging (`--native-host`).
 - **Opt-In LAN Remote Management** — Disabled by default; `--remote-api` starts a local/LAN web UI and REST API secured by constant-time Bearer tokens (`ReadOnly` and `Control` scopes), instant revocation, and rate limiting.
-- **Cross-Platform** — Builds and runs on **Linux (Fedora / X11 & Wayland)**, **Windows 10/11**, and **macOS**.
+- **Cross-Platform** — Builds and runs on **Windows 10/11**, **Linux (Fedora / X11 & Wayland)**, and **macOS**.
 
 ## Installation
 
-### Prebuilt Archives (Windows 10 & Linux Fedora / x86-64)
-1. Open the [GitHub Releases](https://github.com/hazalkoom/rustorrent/releases) page.
-2. Download the `.zip` archive for your platform:
-   - **Windows 10/11:** `rustorrent-<version>-windows-x86_64.zip` — extract and double-click `rustorrent.exe` (optional: run `register-handlers.reg` to register `.torrent` and `magnet:` handlers).
-   - **Linux (Fedora / x86-64):** `rustorrent-<version>-linux-x86_64.zip` — extract and run `./rustorrent` (optional: install `rustorrent.desktop` into `~/.local/share/applications/`).
+### Prebuilt Releases (Windows 10 & Linux Fedora / x86-64)
+Open the [GitHub Releases](https://github.com/hazalkoom/rustorrent/releases) page and download the package for your OS:
+
+- **Windows 10/11 (Installer — recommended):**
+  Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. It installs `biotorrent.exe` into `Program Files\BioTorrent`, adds a Start Menu shortcut, and registers `.torrent` and `magnet:` handlers cleanly.
+- **Windows 10/11 (Portable `.zip`):**
+  Download `biotorrent-<version>-windows-x86_64.zip`, extract, and double-click `biotorrent.exe`.
+- **Linux (Fedora / x86-64 `.zip`):**
+  Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent` (or run `./install-linux.sh` inside the folder to install `~/.local/bin/biotorrent` and the desktop menu shortcut).
 
 ### Build from Source
 Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C build tools.
@@ -30,14 +34,14 @@ Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C b
 ```bash
 git clone https://github.com/hazalkoom/rustorrent.git
 cd rustorrent
-cargo build --release --locked
-./target/release/rustorrent
+cargo build --release --locked --bin biotorrent
+./target/release/biotorrent
 ```
 
 ## Usage
 
 ### Desktop GUI
-Launch `rustorrent` (or `cargo run --release`):
+Launch `biotorrent` (or `cargo run --release`):
 - **HTTP/HTTPS:** Select **HTTP**, paste a URL, and click **Add**.
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
@@ -45,20 +49,20 @@ Launch `rustorrent` (or `cargo run --release`):
 ### CLI Modes
 ```bash
 # Download one HTTP/HTTPS file directly from the terminal
-rustorrent --download https://example.com/file.iso ./downloads
+biotorrent --download https://example.com/file.iso ./downloads
 
 # Inspect .torrent metadata locally without starting a network session
-rustorrent --inspect-torrent ./ubuntu.torrent
+biotorrent --inspect-torrent ./ubuntu.torrent
 
 # Start the opt-in LAN Remote API & web UI (disabled by default)
-rustorrent --remote-api 127.0.0.1:8787
+biotorrent --remote-api 127.0.0.1:8787
 
 # Generate browser Native Messaging manifests
-rustorrent --print-firefox-manifest "rustorrent@example.org"
-rustorrent --print-chromium-manifest "chrome-extension://<EXTENSION_ID>/"
+biotorrent --print-firefox-manifest "rustorrent@example.org"
+biotorrent --print-chromium-manifest "chrome-extension://<EXTENSION_ID>/"
 
 # Print headless domain summary
-rustorrent --summary
+biotorrent --summary
 ```
 
 ### Browser Extension
@@ -75,7 +79,7 @@ bash scripts/dev.sh bench
 ```
 
 ### Architecture & Documentation
-Rustorrent follows a ports-and-adapters (hexagonal) layout:
+BioTorrent follows a ports-and-adapters (hexagonal) layout:
 - `src/domain/` — Pure domain entities, state transitions, filename sanitization, quotas, and schedules.
 - `src/application/` — `AppService` use cases and `DownloadStore` port trait.
 - `src/adapters/` — `http` (`reqwest`), `torrent` (`librqbit` + `SelectiveFilesystemStorage`), `persistence` (`rusqlite` + migrations), `os`, `browser`, and `remote` (`axum`).
