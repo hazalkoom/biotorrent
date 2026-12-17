@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Rustorrent",
+  "version": "0.1.0",
+  "description": "Explicitly send HTTP, HTTPS, and magnet links to Rustorrent.",
+  "permissions": ["contextMenus", "nativeMessaging"],
+  "background": {
+    "service_worker": "src/background.js"
+  }
+}
