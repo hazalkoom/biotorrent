@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use rustorrent::adapters::http::{HttpResumeMeta, TransferEvent, TransferProgress};
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::{AppService, RemoveMode};
-use rustorrent::domain::{DownloadKind, DownloadStatus, Priority};
+use rustorrent::application::{AppService, DownloadStore, RemoveMode};
+use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
 
 fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
     let nanos = std::time::SystemTime::now()
@@ -208,6 +208,60 @@ fn persists_schedules_across_restarts_and_applies_migration_0003() {
 
         store.delete_schedule(assigned_id).expect("delete");
         assert!(store.load_schedules().expect("empty").is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persists_torrent_selected_files_across_restart_and_applies_migration_0004() {
+    let (dir, db_path) = temp_db_path("torrent-selection");
+
+    let id = {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let id = store.next_id();
+        let dl = Download::with_torrent_file_named(
+            id,
+            std::path::Path::new("/tmp/show.torrent"),
+            Some("MyShow"),
+        )
+        .expect("torrent");
+        store.save(dl);
+        store.save_torrent_selection(id, &[0, 2, 5]);
+        id
+    };
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        assert_eq!(store.load_torrent_selection(id), Some(vec![0, 2, 5]));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removing_torrent_cascades_torrent_selection_deletion() {
+    let (dir, db_path) = temp_db_path("torrent-cascade");
+
+    let id = {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let id = store.next_id();
+        let dl = Download::with_torrent_file_named(
+            id,
+            std::path::Path::new("/tmp/show.torrent"),
+            Some("MyShow"),
+        )
+        .expect("torrent");
+        store.save(dl);
+        store.save_torrent_selection(id, &[0, 3]);
+        assert_eq!(store.load_torrent_selection(id), Some(vec![0, 3]));
+        store.remove(id);
+        id
+    };
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        assert_eq!(store.load_torrent_selection(id), None);
     }
 
     let _ = std::fs::remove_dir_all(&dir);
