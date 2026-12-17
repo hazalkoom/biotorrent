@@ -1,0 +1,131 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4320 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 33: Browser Native Host Tests) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (Milestone 0.0.9 Commit 4) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 33 -- Browser Native Messaging Integration Tests) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. What Problem This Commit Solves) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 583.9 Td (Unit tests inside src/adapters/browser/mod.rs used InMemoryStore to test framing and validation in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 569.9 Td (isolation. In Commit 4, tests/browser_native_host.rs verifies the real SQLite persistence boundary) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 555.9 Td (and security invariants together as an external integration test crate.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 533.9 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 500.9 Td (2. What tests/browser_native_host.rs Verifies) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 488.0 m 558.0 488.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 479.0 Td (1. native_host_frames_persist_http_and_magnet_into_sqlite) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 461.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.0 Td (Encodes two length-prefixed JSON frames \(https://... and magnet:?...\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 445.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 445.0 Td (Feeds them through read_frame -> handle_request -> write_frame backed by SqliteStore in a TempDir.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 429.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 429.0 Td (Decodes both NativeResponse frames \(ok: true, IDs 1 and 2\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 413.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 413.0 Td (Reopens the SQLite database from disk to prove both tasks survived process restart with) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 399.0 Td (DownloadKind::Http and DownloadKind::Torrent. 2.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 385.0 Td (native_host_rejects_oversized_frame_and_unsafe_schemes) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 369.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 369.0 Td (Verifies MAX_FRAME_BYTES + 1 is rejected immediately.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 353.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 353.0 Td (Verifies version != 1, unknown actions \(delete_all\), and unsafe URL schemes \(file:///etc/shadow\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 339.0 Td (return ok: false and write zero rows to SQLite. 3.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 325.0 Td (browser_manifests_allowlist_exact_extension_ids_only) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 309.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 309.0 Td (Verifies wildcard * and non-chrome-extension:// origins are rejected.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 293.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 293.0 Td (Parses generated Firefox and Chromium manifests with serde_json::Value to confirm valid JSON) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 279.0 Td (structure and "type": "stdio".) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 259.0 Td (---) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 226.0 Td (3. Express.js / Node.js Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 213.1 m 558.0 213.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 204.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 204.1 Td (Integration tests in tests/*.rs are like Supertest/Jest end-to-end tests hitting your Express) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 190.1 Td (router + real SQLite file \(TempDir\) rather than mocking the database.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 174.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 174.1 Td (Because TempDir automatically deletes the temporary database directory when dropped, tests remain) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 160.1 Td (isolated and never touch your personal ~/.local/share/rustorrent database.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004657 00000 n 
+0000004803 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4852
+%%EOF
