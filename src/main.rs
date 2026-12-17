@@ -6,11 +6,15 @@
 //! - `--download <URL> [SAVE_DIR]`: downloads one HTTP/HTTPS URL from the terminal with live
 //!   progress output.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
+use rustorrent::adapters::os::{
+    AppPaths, LaunchIntent, parse_launch_intent, render_linux_desktop_entry,
+    render_windows_reg_file,
+};
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
@@ -39,6 +43,18 @@ fn run() -> Result<(), String> {
             .add_download("rustorrent-sample.torrent", DownloadKind::Torrent)
             .map_err(|err| err.to_string())?;
         print!("{}", ui::render_summary(service.list_downloads()));
+        return Ok(());
+    }
+
+    if args.iter().any(|arg| arg == "--print-desktop-entry") {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+        print!("{}", render_linux_desktop_entry(&exe));
+        return Ok(());
+    }
+
+    if args.iter().any(|arg| arg == "--print-windows-reg") {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent.exe"));
+        print!("{}", render_windows_reg_file(&exe));
         return Ok(());
     }
 
@@ -77,8 +93,32 @@ fn run() -> Result<(), String> {
         return run_cli_download(url, save_dir);
     }
 
-    let store = SqliteStore::open(Path::new("rustorrent.db"))?;
-    let service = AppService::new(store);
+    let paths = AppPaths::resolve();
+    let store = SqliteStore::open(&paths.db_path)?;
+    let mut service = AppService::new(store);
+
+    for arg in args.iter().skip(1) {
+        if let Some(intent) = parse_launch_intent(arg) {
+            match intent {
+                LaunchIntent::OpenHttpUrl(url) => {
+                    service
+                        .add_http_download(&url, None)
+                        .map_err(|err| err.to_string())?;
+                }
+                LaunchIntent::OpenMagnet(magnet) => {
+                    service
+                        .add_magnet_download(&magnet)
+                        .map_err(|err| err.to_string())?;
+                }
+                LaunchIntent::OpenTorrentFile(path) => {
+                    service
+                        .add_torrent_file_download(&path)
+                        .map_err(|err| err.to_string())?;
+                }
+            }
+        }
+    }
+
     ui::gui::launch_window(service).map_err(|err| err.to_string())
 }
 

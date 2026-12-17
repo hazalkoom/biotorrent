@@ -15,6 +15,7 @@ use eframe::egui;
 use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
+use crate::adapters::os::{AppPaths, install_linux_desktop_entry, set_linux_autostart};
 use crate::adapters::torrent::TorrentAdapter;
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::quota::{QuotaStatus, RateLimit};
@@ -41,10 +42,12 @@ pub enum NavSection {
     Quota,
     /// Time-based schedule rules screen.
     Schedules,
+    /// Application paths, theme, and opt-in OS integration settings.
+    Settings,
 }
 
 impl NavSection {
-    const ALL_SECTIONS: [Self; 7] = [
+    const ALL_SECTIONS: [Self; 8] = [
         Self::All,
         Self::Active,
         Self::Queued,
@@ -52,6 +55,7 @@ impl NavSection {
         Self::Completed,
         Self::Quota,
         Self::Schedules,
+        Self::Settings,
     ];
 
     const fn label(self) -> &'static str {
@@ -63,12 +67,13 @@ impl NavSection {
             Self::Completed => "Completed",
             Self::Quota => "Bandwidth & Quota",
             Self::Schedules => "Schedules",
+            Self::Settings => "Settings",
         }
     }
 
     const fn matches(self, status: DownloadStatus) -> bool {
         match self {
-            Self::All | Self::Quota | Self::Schedules => true,
+            Self::All | Self::Quota | Self::Schedules | Self::Settings => true,
             Self::Active => matches!(status, DownloadStatus::Downloading),
             Self::Queued => matches!(status, DownloadStatus::Queued),
             Self::Paused => matches!(status, DownloadStatus::Paused),
@@ -112,6 +117,8 @@ pub struct RustorrentApp<S: DownloadStore> {
     theme: ThemeMode,
     search_query: String,
     save_dir_input: String,
+    os_paths: AppPaths,
+    os_status_msg: Option<String>,
     selected_id: Option<DownloadId>,
     pending_remove: Option<DownloadId>,
     new_name: String,
@@ -140,12 +147,19 @@ impl<S: DownloadStore> RustorrentApp<S> {
         let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
         let downloader = HttpDownloader::new().ok();
+        let os_paths = AppPaths::resolve();
+        let save_dir_input = os_paths
+            .default_downloads_dir
+            .to_string_lossy()
+            .into_owned();
         Self {
             service,
             active_section: NavSection::default(),
             theme: ThemeMode::default(),
             search_query: String::new(),
-            save_dir_input: String::from("downloads"),
+            save_dir_input,
+            os_paths,
+            os_status_msg: None,
             selected_id: None,
             pending_remove: None,
             new_name: String::new(),
@@ -560,7 +574,10 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 ui.separator();
 
                 for section in NavSection::ALL_SECTIONS {
-                    let label = if matches!(section, NavSection::Quota | NavSection::Schedules) {
+                    let label = if matches!(
+                        section,
+                        NavSection::Quota | NavSection::Schedules | NavSection::Settings
+                    ) {
                         String::from(section.label())
                     } else {
                         let count = self.count_for(section);
@@ -707,6 +724,10 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
             }
             if self.active_section == NavSection::Schedules {
                 self.render_schedules_panel(ui);
+                return;
+            }
+            if self.active_section == NavSection::Settings {
+                self.render_settings_panel(ui);
                 return;
             }
 
@@ -1027,6 +1048,77 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     self.service.remove_schedule(rule.id);
                 }
             });
+        }
+    }
+
+    fn render_settings_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Settings & OS Integration");
+        ui.separator();
+
+        ui.label(format!(
+            "Data directory: {}",
+            self.os_paths.data_dir.display()
+        ));
+        ui.label(format!(
+            "Config directory: {}",
+            self.os_paths.config_dir.display()
+        ));
+        ui.label(format!(
+            "SQLite database: {}",
+            self.os_paths.db_path.display()
+        ));
+        ui.label(format!(
+            "Default downloads: {}",
+            self.os_paths.default_downloads_dir.display()
+        ));
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Appearance:");
+            if ui.button("Toggle Dark / Light Theme").clicked() {
+                self.toggle_theme();
+            }
+        });
+
+        ui.separator();
+        ui.heading("Opt-in OS Handlers (Linux XDG)");
+        ui.label("Nothing is registered automatically when opening Rustorrent.");
+        ui.horizontal(|ui| {
+            if ui
+                .button("Install .torrent & magnet Desktop Entry")
+                .clicked()
+            {
+                let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+                let apps_dir = AppPaths::linux_applications_dir();
+                match install_linux_desktop_entry(&apps_dir, &exe) {
+                    Ok(path) => {
+                        self.os_status_msg = Some(format!("Installed {}", path.display()));
+                    }
+                    Err(err) => {
+                        self.os_status_msg = Some(err);
+                    }
+                }
+            }
+            if ui.button("Enable Start with OS").clicked() {
+                let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+                let dir = AppPaths::linux_autostart_dir();
+                match set_linux_autostart(&dir, &exe, true) {
+                    Ok(()) => self.os_status_msg = Some(String::from("Autostart enabled.")),
+                    Err(err) => self.os_status_msg = Some(err),
+                }
+            }
+            if ui.button("Disable Start with OS").clicked() {
+                let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
+                let dir = AppPaths::linux_autostart_dir();
+                match set_linux_autostart(&dir, &exe, false) {
+                    Ok(()) => self.os_status_msg = Some(String::from("Autostart disabled.")),
+                    Err(err) => self.os_status_msg = Some(err),
+                }
+            }
+        });
+
+        if let Some(msg) = &self.os_status_msg {
+            ui.label(msg);
         }
     }
 }
