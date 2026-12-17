@@ -1,0 +1,89 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2507 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 39: Selective Torrent Storage) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (v1.0.0 Fix) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Study Guide 39 -- Selective Torrent Storage \(No 0-Byte Unselected) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Files\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why librqbit Created 0-Byte Files Before) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (librqbit's default FilesystemStorage::init\(\) loops over every file in metadata.file_infos and calls) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 549.6 Td (OpenOptions::create\(true\) on disk--even for files you unchecked in only_files. That left 0-byte) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 535.6 Td (placeholder files \(like unselected TV episodes\) cluttering your download folder.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 502.6 Td (2. How SelectiveFilesystemStorage Fixes It) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 489.8 m 558.0 489.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 480.8 Td (We implemented librqbit's StorageFactory and TorrentStorage traits in src/adapters/torrent/mod.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 462.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 462.8 Td (Selected files \(only_files.contains\(&file_id\)\): opened normally on disk \(FileSlot::Disk\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 446.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 446.8 Td (Unselected or padding files: assigned FileSlot::Skipped { boundary: HashMap<u64, Vec<u8>> } in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 432.8 Td (memory--zero directories and zero files are created on disk for them!) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 416.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 416.8 Td (Why keep an in-memory boundary map for skipped files? Because BitTorrent pieces can span across a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 402.8 Td (file boundary \(the end of Episode 1 and the first few bytes of Episode 2\). Keeping those boundary) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 388.8 Td (bytes in memory lets librqbit verify piece hashes cleanly without touching your download folder.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002844 00000 n 
+0000002990 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3039
+%%EOF
