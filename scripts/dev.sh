@@ -54,6 +54,7 @@ Commands:
   lint      Run Clippy with warnings denied
   test      Run tests (nextest if installed, otherwise cargo test)
   bench     Run performance benchmarks (core_benchmarks)
+  budgets   Run static architecture checks and benchmark ns/op ceiling gates
   docs      Build rustdoc without dependencies
   check     Run cargo check for all workspace targets
   security  Run cargo-audit and cargo-deny (both required)
@@ -92,6 +93,15 @@ run_docs() {
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 }
 
+run_lint() {
+    cargo clippy --workspace --all-targets -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented -D clippy::exit
+}
+
+run_budgets() {
+    python3 scripts/check-budgets.py static
+    cargo bench --bench core_benchmarks -- --json | python3 scripts/check-budgets.py bench --input -
+}
+
 cmd="${1:-}"
 case "$cmd" in
     fmt)
@@ -100,7 +110,7 @@ case "$cmd" in
         ;;
     lint)
         need_cargo
-        run_step "Clippy lint" cargo clippy --workspace --all-targets -- -D warnings
+        run_step "Clippy lint" run_lint
         ;;
     test)
         need_cargo
@@ -109,6 +119,10 @@ case "$cmd" in
     bench)
         need_cargo
         run_step "Core benchmarks" cargo bench --bench core_benchmarks
+        ;;
+    budgets)
+        need_cargo
+        run_step "Performance and static architecture budgets" run_budgets
         ;;
     docs)
         need_cargo
@@ -133,10 +147,11 @@ case "$cmd" in
     all)
         need_cargo
         run_step "Formatting check" cargo fmt --all -- --check
-        run_step "Clippy lint" cargo clippy --workspace --all-targets -- -D warnings
+        run_step "Clippy lint" run_lint
         run_step "Cargo check" cargo check --workspace --all-targets
         run_step "Workspace & doc tests" run_tests
         run_step "Rustdoc build" run_docs
+        run_step "Static architecture budgets" python3 scripts/check-budgets.py static
         run_step "Documentation link validation" python3 scripts/validate-docs.py
         ;;
     -h|--help|help)

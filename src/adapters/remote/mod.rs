@@ -356,6 +356,7 @@ pub async fn start_remote_server<S: DownloadStore + Send + 'static>(
     let router = build_router(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
+    // budget-bounded: spawns one supervised server task cancelled by `shutdown_rx`.
     tokio::spawn(async move {
         let _ = axum::serve(listener, router)
             .with_graceful_shutdown(async move {
