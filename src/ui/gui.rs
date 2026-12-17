@@ -16,13 +16,15 @@ use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
 use crate::adapters::os::{AppPaths, install_linux_desktop_entry, set_linux_autostart};
-use crate::adapters::torrent::TorrentAdapter;
+use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
 };
-use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority, format_bytes};
+use crate::domain::{
+    Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry, format_bytes,
+};
 
 /// Left-sidebar navigation filter for the download list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,6 +112,17 @@ enum UiAction {
     Select(DownloadId),
 }
 
+/// Parsed `.torrent` metadata and file selection state shown in the confirmation modal
+/// before queuing a torrent download.
+#[derive(Debug, Clone)]
+pub struct PendingTorrentPreview {
+    pub path: PathBuf,
+    pub name: String,
+    pub info_hash: String,
+    pub total_bytes: u64,
+    pub files: Vec<TorrentFileEntry>,
+}
+
 /// Top-level `eframe` application state for Rustorrent's Milestone `0.0.3` shell.
 pub struct RustorrentApp<S: DownloadStore> {
     service: AppService<S>,
@@ -121,6 +134,8 @@ pub struct RustorrentApp<S: DownloadStore> {
     os_status_msg: Option<String>,
     selected_id: Option<DownloadId>,
     pending_remove: Option<DownloadId>,
+    pending_torrent: Option<PendingTorrentPreview>,
+    torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
     new_name: String,
     new_kind: DownloadKind,
     last_error: Option<String>,
@@ -162,6 +177,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
             os_status_msg: None,
             selected_id: None,
             pending_remove: None,
+            pending_torrent: None,
+            torrent_files: HashMap::new(),
             new_name: String::new(),
             new_kind: DownloadKind::Http,
             last_error: None,
@@ -184,18 +201,18 @@ impl<S: DownloadStore> RustorrentApp<S> {
     /// Validates and submits the current "Add download" form input to [`AppService`].
     ///
     /// For [`DownloadKind::Http`], validates the URL via `add_http_download` and starts the
-    /// background HTTP transfer immediately when a runtime is available.
+    /// background HTTP transfer immediately when a runtime is available. For local `.torrent`
+    /// files, opens the file-selection preview modal instead of starting immediately.
     pub fn submit_new_download(&mut self) {
         let trimmed = self.new_name.trim().to_string();
+        if self.new_kind == DownloadKind::Torrent && !trimmed.starts_with("magnet:?") {
+            self.open_torrent_preview(Path::new(&trimmed));
+            return;
+        }
+
         let result = match self.new_kind {
             DownloadKind::Http => self.service.add_http_download(&trimmed, None),
-            DownloadKind::Torrent => {
-                if trimmed.starts_with("magnet:?") {
-                    self.service.add_magnet_download(&trimmed)
-                } else {
-                    self.service.add_torrent_file_download(Path::new(&trimmed))
-                }
-            }
+            DownloadKind::Torrent => self.service.add_magnet_download(&trimmed),
         };
 
         match result {
@@ -209,6 +226,88 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 self.last_error = Some(err.to_string());
             }
         }
+    }
+
+    /// Reads and inspects a local `.torrent` file and opens the file-selection preview modal.
+    pub fn open_torrent_preview(&mut self, path: &Path) {
+        let trimmed = path.to_string_lossy().trim().to_string();
+        if trimmed.is_empty() {
+            self.last_error = Some(String::from("Enter a .torrent file path or magnet:? URI."));
+            return;
+        }
+        let is_torrent_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
+        if !is_torrent_ext {
+            self.last_error = Some(String::from(
+                "Torrent input must be a magnet:? URI or a .torrent file path.",
+            ));
+            return;
+        }
+
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(err) => {
+                self.last_error = Some(format!("Failed to read .torrent file: {err}"));
+                return;
+            }
+        };
+        match inspect_torrent_bytes(&bytes) {
+            Ok(meta) => {
+                self.pending_torrent = Some(PendingTorrentPreview {
+                    path: path.to_path_buf(),
+                    name: meta.name,
+                    info_hash: meta.info_hash,
+                    total_bytes: meta.total_bytes,
+                    files: meta.files,
+                });
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+            }
+        }
+    }
+
+    /// Confirms the active [`PendingTorrentPreview`], queuing the torrent with its metadata
+    /// display name and selected file indices.
+    pub fn confirm_pending_torrent(&mut self) {
+        let Some(preview) = self.pending_torrent.take() else {
+            return;
+        };
+        if !preview.files.iter().any(|entry| entry.selected) {
+            self.pending_torrent = Some(preview);
+            self.last_error = Some(String::from("Select at least one file to download."));
+            return;
+        }
+
+        match self
+            .service
+            .add_torrent_file_download_with_name(&preview.path, Some(&preview.name))
+        {
+            Ok(id) => {
+                self.torrent_files.insert(id, preview.files);
+                self.new_name.clear();
+                self.last_error = None;
+                self.selected_id = Some(id);
+                self.start_next_queued();
+            }
+            Err(err) => {
+                self.pending_torrent = Some(preview);
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Returns mutable access to the active `.torrent` preview modal, if open.
+    pub fn pending_torrent_mut(&mut self) -> Option<&mut PendingTorrentPreview> {
+        self.pending_torrent.as_mut()
+    }
+
+    /// Returns the stored file list for a `.torrent` task, if available.
+    pub fn torrent_files(&self, id: DownloadId) -> Option<&[TorrentFileEntry]> {
+        self.torrent_files.get(&id).map(Vec::as_slice)
     }
 
     /// Updates the live global download speed cap (`bytes/sec`, or `None` for unlimited).
@@ -389,6 +488,13 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 let cell = Arc::clone(&self.torrent_adapter);
                 let telemetry_tx = self.telemetry_tx.clone();
                 let seeding_policy = self.service.seeding_policy();
+                let only_files: Option<Vec<usize>> = self.torrent_files.get(&id).map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.selected)
+                        .map(|entry| entry.index)
+                        .collect()
+                });
                 runtime.spawn(async move {
                     // Lazy initialization: no torrent sockets are opened until the user starts a torrent.
                     let adapter = match cell
@@ -405,9 +511,11 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     };
 
                     let add_res = if source.starts_with("magnet:?") {
-                        adapter.add_magnet(id, &source, None).await
+                        adapter.add_magnet(id, &source, only_files).await
                     } else {
-                        adapter.add_torrent_file(id, Path::new(&source), None).await
+                        adapter
+                            .add_torrent_file(id, Path::new(&source), only_files)
+                            .await
                     };
                     if let Err(err) = add_res {
                         let _ = events_tx
@@ -563,6 +671,22 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
         };
         ui.ctx().set_visuals(visuals);
 
+        let dropped_torrent = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+                })
+        });
+        if let Some(path) = dropped_torrent {
+            self.new_kind = DownloadKind::Torrent;
+            self.open_torrent_preview(&path);
+        }
+
         let mut pending_action: Option<UiAction> = None;
 
         // Left navigation sidebar: section filters + theme toggle.
@@ -660,6 +784,27 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                             .unwrap_or((0, 0));
                         ui.label(format!("Peers (live): {peers}"));
                         ui.label(format!("Upload speed: {}/s", format_bytes(up_bps)));
+                        if let Some(files) = self.torrent_files.get(&selected.id()) {
+                            let selected_count = files.iter().filter(|f| f.selected).count();
+                            ui.separator();
+                            ui.label(format!(
+                                "Files ({selected_count} / {} selected):",
+                                files.len()
+                            ));
+                            egui::ScrollArea::vertical()
+                                .id_salt("details_torrent_files")
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for entry in files {
+                                        let mark = if entry.selected { "[x]" } else { "[ ]" };
+                                        ui.label(format!(
+                                            "{mark} {} ({})",
+                                            entry.relative_path,
+                                            format_bytes(entry.length_bytes)
+                                        ));
+                                    }
+                                });
+                        }
                     }
                     if let Some(frac) = selected.progress_fraction() {
                         ui.add(egui::ProgressBar::new(frac).show_percentage());
@@ -743,7 +888,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
             });
 
             ui.horizontal(|ui| {
-                ui.label("Add URL:");
+                ui.label("Add URL / .torrent:");
                 let response = ui.text_edit_singleline(&mut self.new_name);
                 ui.selectable_value(&mut self.new_kind, DownloadKind::Http, "HTTP");
                 ui.selectable_value(&mut self.new_kind, DownloadKind::Torrent, "Torrent");
@@ -848,6 +993,78 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
 
         if let Some(action) = pending_action {
             self.apply_action(action);
+        }
+
+        // Modal dialog for inspecting a `.torrent` name and selecting files before queuing.
+        let mut confirm_torrent = false;
+        let mut cancel_torrent = false;
+        if let Some(preview) = self.pending_torrent.as_mut() {
+            egui::Window::new("Add Torrent — Select Files")
+                .collapsible(false)
+                .resizable(true)
+                .default_width(480.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Name: {}", preview.name));
+                    ui.label(format!("Info Hash: {}", preview.info_hash));
+
+                    let selected_count = preview.files.iter().filter(|f| f.selected).count();
+                    let selected_bytes: u64 = preview
+                        .files
+                        .iter()
+                        .filter(|f| f.selected)
+                        .map(|f| f.length_bytes)
+                        .sum();
+                    ui.label(format!(
+                        "Selected: {selected_count} / {} files ({} / {})",
+                        preview.files.len(),
+                        format_bytes(selected_bytes),
+                        format_bytes(preview.total_bytes),
+                    ));
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Select All").clicked() {
+                            for entry in &mut preview.files {
+                                entry.selected = true;
+                            }
+                        }
+                        if ui.button("Select None").clicked() {
+                            for entry in &mut preview.files {
+                                entry.selected = false;
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("pending_torrent_files")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for entry in &mut preview.files {
+                                let label = format!(
+                                    "{} ({})",
+                                    entry.relative_path,
+                                    format_bytes(entry.length_bytes)
+                                );
+                                ui.checkbox(&mut entry.selected, label);
+                            }
+                        });
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Start Download").clicked() {
+                            confirm_torrent = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_torrent = true;
+                        }
+                    });
+                });
+        }
+        if confirm_torrent {
+            self.confirm_pending_torrent();
+        } else if cancel_torrent {
+            self.pending_torrent = None;
+            self.last_error = None;
         }
     }
 }
@@ -1293,5 +1510,89 @@ mod tests {
         assert!(!app.service.schedules()[0].enabled);
         assert!(app.service.remove_schedule(id));
         assert!(app.service.schedules().is_empty());
+    }
+
+    fn bencode_bytes(raw: &[u8]) -> Vec<u8> {
+        let mut out = format!("{}:", raw.len()).into_bytes();
+        out.extend_from_slice(raw);
+        out
+    }
+
+    fn make_synthetic_multifile_torrent(name: &str, files: &[(&str, u64)]) -> Vec<u8> {
+        let mut info = Vec::new();
+        info.push(b'd');
+        info.extend_from_slice(&bencode_bytes(b"files"));
+        info.push(b'l');
+        for (file_name, len) in files {
+            info.push(b'd');
+            info.extend_from_slice(&bencode_bytes(b"length"));
+            info.extend_from_slice(format!("i{len}e").as_bytes());
+            info.extend_from_slice(&bencode_bytes(b"path"));
+            info.push(b'l');
+            info.extend_from_slice(&bencode_bytes(file_name.as_bytes()));
+            info.push(b'e');
+            info.push(b'e');
+        }
+        info.push(b'e');
+        info.extend_from_slice(&bencode_bytes(b"name"));
+        info.extend_from_slice(&bencode_bytes(name.as_bytes()));
+        info.extend_from_slice(&bencode_bytes(b"piece length"));
+        info.extend_from_slice(b"i16384e");
+        info.extend_from_slice(&bencode_bytes(b"pieces"));
+        info.extend_from_slice(&bencode_bytes(&[0x11u8; 20]));
+        info.push(b'e');
+
+        let mut root = Vec::new();
+        root.push(b'd');
+        root.extend_from_slice(&bencode_bytes(b"info"));
+        root.extend_from_slice(&info);
+        root.push(b'e');
+        root
+    }
+
+    #[test]
+    fn torrent_preview_shows_real_name_and_filters_selected_files() {
+        let bytes = make_synthetic_multifile_torrent(
+            "Ubuntu-24.04-Bundle",
+            &[("ubuntu.iso", 4096), ("SHA256SUMS", 256)],
+        );
+        let path =
+            std::env::temp_dir().join(format!("rustorrent-gui-{}.torrent", std::process::id()));
+        std::fs::write(&path, bytes).expect("write synthetic torrent");
+
+        let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
+        app.new_kind = DownloadKind::Torrent;
+        app.new_name = path.to_string_lossy().into_owned();
+        app.submit_new_download();
+
+        // Preview modal opens first without queuing yet.
+        assert!(app.downloads().is_empty());
+        let preview = app.pending_torrent_mut().expect("preview should open");
+        assert_eq!(preview.name, "Ubuntu-24.04-Bundle");
+        assert_eq!(preview.files.len(), 2);
+
+        // Selecting zero files must be rejected without closing the modal.
+        for f in &mut preview.files {
+            f.selected = false;
+        }
+        app.confirm_pending_torrent();
+        assert!(app.downloads().is_empty());
+        assert!(app.last_error().is_some());
+
+        // Select only file 0 (`ubuntu.iso`) and confirm.
+        let preview = app.pending_torrent_mut().expect("preview still open");
+        preview.files[0].selected = true;
+        preview.files[1].selected = false;
+        app.confirm_pending_torrent();
+
+        assert_eq!(app.downloads().len(), 1);
+        let id = app.downloads()[0].id();
+        assert_eq!(app.downloads()[0].name(), "Ubuntu-24.04-Bundle");
+        let files = app.torrent_files(id).expect("stored file entries");
+        assert!(files[0].selected);
+        assert!(!files[1].selected);
+
+        app.cancel_task(id);
+        let _ = std::fs::remove_file(path);
     }
 }
