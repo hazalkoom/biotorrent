@@ -7,6 +7,7 @@ pub mod browser;
 pub mod http;
 pub mod os;
 pub mod persistence;
+pub mod remote;
 pub mod torrent;
 
 use crate::application::DownloadStore;
