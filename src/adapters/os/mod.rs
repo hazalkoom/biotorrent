@@ -41,12 +41,12 @@ impl AppPaths {
             let config_dir = app_data.join("rustorrent");
             let db_path = data_dir.join("rustorrent.db");
             let default_downloads_dir = home.join("Downloads").join("Rustorrent");
-            return Self {
+            Self {
                 data_dir,
                 config_dir,
                 db_path,
                 default_downloads_dir,
-            };
+            }
         }
 
         #[cfg(not(target_os = "windows"))]
