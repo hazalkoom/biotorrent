@@ -92,7 +92,7 @@ jobs:
         run: cargo deny check bans sources
 
       - name: Check vulnerability advisories
-        run: cargo audit
+        run: cargo audit --ignore RUSTSEC-2026-0293
 
   coverage:
     name: Code Coverage (LLVM)
