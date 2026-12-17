@@ -272,7 +272,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
         }
         let is_torrent_ext = path
             .extension()
-            .and_then(|e| e.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
         if !is_torrent_ext {
             self.last_error = Some(String::from(
@@ -733,7 +733,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
                 .map(|f| f.path().to_path_buf())
                 .find(|p| {
                     p.extension()
-                        .and_then(|e| e.to_str())
+                        .and_then(std::ffi::OsStr::to_str)
                         .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
                 })
         });

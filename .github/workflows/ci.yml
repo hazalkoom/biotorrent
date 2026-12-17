@@ -38,8 +38,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented -D clippy::exit
 
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
@@ -68,8 +68,31 @@ jobs:
           {
             echo "### Quality & Tests (${{ matrix.os }})"
             echo "- Status: **${{ job.status }}**"
-            echo "- Formatting, Clippy, Workspace/Doc Tests, Rustdoc, Summary, Docs Validation"
+            echo "- Formatting, Strict Clippy, Workspace/Doc Tests, Rustdoc, Summary, Docs Validation"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  security-audit:
+    name: Supply-Chain Security (cargo-deny & cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      - name: Check dependency bans and sources
+        run: cargo deny check bans sources
+
+      - name: Check vulnerability advisories
+        run: cargo audit
 
   coverage:
     name: Code Coverage (LLVM)
@@ -86,7 +109,9 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-llvm-cov
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -102,7 +127,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload LCOV artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-lcov
           path: lcov.info

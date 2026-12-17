@@ -110,7 +110,7 @@ def parse_markdown(md_text: str) -> list[Block]:
             i += 1
             continue
 
-        if stripped.startswith("- ") or stripped.startswith("* "):
+        if stripped.startswith(("- ", "* ")):
             item_parts = [strip_inline_md(stripped[2:].strip())]
             i += 1
             while (
@@ -330,6 +330,17 @@ class PdfCanvas:
         return bytes(out)
 
 
+def resolve_safe_path(raw: str, allowed_roots: tuple[Path, ...]) -> Path:
+    resolved = Path(raw).resolve()
+    for root in allowed_roots:
+        try:
+            resolved.relative_to(root.resolve())
+            return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"path escapes allowed directories: {resolved}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", help="Input markdown path or '-' for stdin")
@@ -338,7 +349,14 @@ def main() -> int:
     parser.add_argument("--subtitle", default="", help="Document subtitle")
     args = parser.parse_args()
 
-    md_text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
+    repo_root = Path(__file__).resolve().parents[1]
+    allowed_roots = (repo_root, Path("/tmp"))
+
+    if args.input == "-":
+        md_text = sys.stdin.read()
+    else:
+        in_path = resolve_safe_path(args.input, allowed_roots)
+        md_text = in_path.read_text(encoding="utf-8")
     blocks = parse_markdown(md_text)
 
     canvas = PdfCanvas(args.title, args.subtitle)
@@ -358,7 +376,7 @@ def main() -> int:
         elif block.kind == "spacer":
             canvas.add_spacer()
 
-    out_path = Path(args.output)
+    out_path = resolve_safe_path(args.output, allowed_roots)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(canvas.build_pdf_bytes())
     print(f"Generated {out_path} ({out_path.stat().st_size} bytes)")
