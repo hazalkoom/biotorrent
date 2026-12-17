@@ -3,12 +3,14 @@
 //! Run locally or in CI with:
 //! `cargo bench --bench core_benchmarks`
 
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::Cursor;
 use std::time::Instant;
 
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, write_frame};
+use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
 use rustorrent::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker, TrafficDirection};
@@ -16,8 +18,17 @@ use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
 };
 use rustorrent::domain::{DownloadKind, sanitize_filename};
+use rustorrent::ui::render_summary;
 
-fn bench_case(name: &str, iterations: u32, mut f: impl FnMut()) {
+struct BenchResult {
+    name: &'static str,
+    iterations: u32,
+    total_ms: f64,
+    avg_ns: f64,
+    ops_per_sec: f64,
+}
+
+fn bench_case(name: &'static str, iterations: u32, mut f: impl FnMut()) -> BenchResult {
     // Warm up caches/branch predictors before measuring.
     for _ in 0..iterations.min(200) {
         f();
@@ -30,7 +41,40 @@ fn bench_case(name: &str, iterations: u32, mut f: impl FnMut()) {
     let total_ms = elapsed.as_secs_f64() * 1_000.0;
     let avg_ns = elapsed.as_nanos() as f64 / f64::from(iterations);
     let ops_per_sec = f64::from(iterations) / elapsed.as_secs_f64().max(1e-9);
-    println!("| `{name}` | {iterations} | {total_ms:.2} | {avg_ns:.1} | {ops_per_sec:.0} |");
+    BenchResult {
+        name,
+        iterations,
+        total_ms,
+        avg_ns,
+        ops_per_sec,
+    }
+}
+
+fn print_markdown(results: &[BenchResult]) {
+    println!("| Benchmark | Iterations | Total (ms) | Avg (ns/op) | Throughput (ops/s) |");
+    println!("| --- | ---: | ---: | ---: | ---: |");
+    for r in results {
+        println!(
+            "| `{}` | {} | {:.2} | {:.1} | {:.0} |",
+            r.name, r.iterations, r.total_ms, r.avg_ns, r.ops_per_sec
+        );
+    }
+}
+
+fn print_json(results: &[BenchResult]) {
+    let mut out = String::from("{\"benchmarks\":{");
+    for (idx, r) in results.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "\"{}\":{{\"iterations\":{},\"total_ms\":{:.4},\"avg_ns\":{:.2},\"ops_per_sec\":{:.2}}}",
+            r.name, r.iterations, r.total_ms, r.avg_ns, r.ops_per_sec
+        );
+    }
+    out.push_str("}}");
+    println!("{out}");
 }
 
 fn synthetic_multifile_torrent() -> Vec<u8> {
@@ -72,19 +116,19 @@ fn synthetic_multifile_torrent() -> Vec<u8> {
 }
 
 fn main() {
-    println!("| Benchmark | Iterations | Total (ms) | Avg (ns/op) | Throughput (ops/s) |");
-    println!("| --- | ---: | ---: | ---: | ---: |");
+    let json_mode = std::env::args().any(|arg| arg == "--json");
+    let mut results = Vec::with_capacity(7);
 
-    bench_case("sanitize_filename", 50_000, || {
+    results.push(bench_case("sanitize_filename", 50_000, || {
         let out = sanitize_filename(black_box("../../CON/ubuntu-24.04-desktop.iso"));
         black_box(out);
-    });
+    }));
 
     let torrent_bytes = synthetic_multifile_torrent();
-    bench_case("inspect_torrent_bytes", 2_000, || {
+    results.push(bench_case("inspect_torrent_bytes", 2_000, || {
         let meta = inspect_torrent_bytes(black_box(&torrent_bytes)).expect("valid torrent");
         black_box(meta);
-    });
+    }));
 
     let rules = vec![
         ScheduleRule {
@@ -107,10 +151,10 @@ fn main() {
         },
     ];
     let now_time = LocalTime::new(14, 30).expect("t");
-    bench_case("evaluate_schedules", 100_000, || {
+    results.push(bench_case("evaluate_schedules", 100_000, || {
         let action = evaluate_schedules(black_box(&rules), Weekday::Wed, now_time);
         black_box(action);
-    });
+    }));
 
     let mut tracker = QuotaTracker::default();
     let quota_policy = QuotaPolicy {
@@ -119,11 +163,11 @@ fn main() {
         auto_pause_on_limit: true,
     };
     let queue_policy = QueuePolicy::default();
-    bench_case("quota_tracker_record_and_eval", 100_000, || {
+    results.push(bench_case("quota_tracker_record_and_eval", 100_000, || {
         tracker.record(DownloadKind::Torrent, TrafficDirection::Download, 16_384);
         let status = tracker.evaluate(black_box(&quota_policy));
         black_box((status, queue_policy.max_concurrent()));
-    });
+    }));
 
     let mut service = AppService::new(InMemoryStore::new());
     let req = NativeRequest {
@@ -132,11 +176,37 @@ fn main() {
         url: String::from("https://example.com/archive.tar.gz"),
         filename: Some(String::from("archive.tar.gz")),
     };
-    bench_case("native_messaging_frame_roundtrip", 5_000, || {
-        let mut wire = Vec::with_capacity(256);
-        let resp = handle_request(&mut service, req.clone());
-        write_frame(&mut wire, &resp).expect("write");
-        let mut cursor = Cursor::new(wire);
-        let _ = black_box(read_frame(&mut cursor));
-    });
+    results.push(bench_case(
+        "native_messaging_frame_roundtrip",
+        5_000,
+        || {
+            let mut wire = Vec::with_capacity(256);
+            let resp = handle_request(&mut service, req.clone());
+            write_frame(&mut wire, &resp).expect("write");
+            let mut cursor = Cursor::new(wire);
+            let _ = black_box(read_frame(&mut cursor));
+        },
+    ));
+
+    results.push(bench_case("parse_content_range", 100_000, || {
+        let parsed = parse_content_range_start(black_box("bytes 1048576-2097151/10485760"));
+        black_box(parsed);
+    }));
+
+    let mut ui_service = AppService::new(InMemoryStore::new());
+    for i in 0..10 {
+        let url = format!("https://example.com/releases/package-{i}.tar.zst");
+        let _ = ui_service.add_http_download(&url, None);
+    }
+    let snapshot = ui_service.list_downloads();
+    results.push(bench_case("render_summary", 5_000, || {
+        let summary = render_summary(black_box(snapshot));
+        black_box(summary);
+    }));
+
+    if json_mode {
+        print_json(&results);
+    } else {
+        print_markdown(&results);
+    }
 }

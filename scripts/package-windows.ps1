@@ -27,10 +27,21 @@ if ($iscc) {
     Write-Warning "Inno Setup (ISCC.exe) not found; skipping Windows installer build."
 }
 
+$zipSizeMiB = [Math]::Round((Get-Item $archive).Length / 1MB, 2)
+if ($zipSizeMiB -gt 5.80) {
+    throw "FAIL [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+}
+Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+
 $hashLines = @()
 $zipHash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 $hashLines += "$zipHash  $(Split-Path -Leaf $archive)"
 if (Test-Path $installer) {
+    $exeSizeMiB = [Math]::Round((Get-Item $installer).Length / 1MB, 2)
+    if ($exeSizeMiB -gt 6.50) {
+        throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
+    }
+    Write-Host "PASS [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
     $exeHash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
     $hashLines += "$exeHash  $(Split-Path -Leaf $installer)"
 }

@@ -1,0 +1,103 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3300 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 54 -- Changelog and v1.0.4 Release) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 54 -- Human-Readable Changelog and Automated v1.0.4 Release) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Notes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide explains how BioTorrent keeps human-readable release history in CHANGELOG.md and extracts) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (each tag's section automatically during GitHub Releases.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 549.5 Td (1. Keep a Changelog Format) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 536.6 m 558.0 536.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 523.6 Td (CHANGELOG.md groups changes under explicit release headings \(## [v1.0.4] - 2026-12-17\) instead of) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.6 Td (dumping raw commit hashes or Dependabot PR titles:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 487.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (Users downloading the .zip or -setup.exe immediately see what changed in the UI, performance) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (budgets, and platform behavior.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.6 Td (Historical tags \(v1.0.3, v1.0.2, v1.0.1, v1.0.0\) remain documented in reverse chronological order.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 426.6 Td (2. Automating Release Notes in .github/workflows/release.yml) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 413.8 m 558.0 413.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 400.8 Td (When a tag like v1.0.4 is pushed, the publish-release job:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 378.8 Td (1. Checks out the tagged commit \(actions/checkout with persist-credentials: false\). 2. Downloads the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 364.8 Td (packaged Linux and Windows build artifacts \(release-assets/\). 3. Runs a short inline Python snippet) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 350.8 Td (that extracts lines starting at ## [$TAG_NAME] up to the next ## [ heading into release-notes.md. 4.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 336.8 Td (Passes --notes-file release-notes.md to gh release create, falling back to --generate-notes only if) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 322.8 Td (the tag heading was omitted.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 289.8 Td (3. Express/Node Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 276.9 m 558.0 276.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 263.9 Td (In Node.js projects, tools like standard-version or changesets maintain CHANGELOG.md alongside) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 249.9 Td (package.json. Here, Cargo.toml \(version = "1.0.4"\), Cargo.lock, CHANGELOG.md, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 235.9 Td (.github/workflows/release.yml stay synchronized with zero extra Node or Rust tooling dependencies.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003637 00000 n 
+0000003783 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3832
+%%EOF

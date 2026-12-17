@@ -4339,7 +4339,7 @@ dependencies = [
 
 [[package]]
 name = "rustorrent"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "axum",

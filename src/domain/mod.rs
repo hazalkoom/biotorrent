@@ -698,6 +698,36 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Formats an estimated time remaining (`ETA`) from exact byte counters and throughput.
+///
+/// Returns `"—"` when total size is unknown, throughput is zero, or transfer is already complete.
+pub fn format_eta(bytes_done: u64, bytes_total: Option<u64>, speed_bps: u64) -> String {
+    let Some(total) = bytes_total else {
+        return String::from("—");
+    };
+    if speed_bps == 0 || bytes_done >= total {
+        return String::from("—");
+    }
+
+    let remaining = total.saturating_sub(bytes_done);
+    let secs = remaining / speed_bps;
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        let mins = secs / 60;
+        let rem_secs = secs % 60;
+        format!("{mins}m {rem_secs:02}s")
+    } else if secs < 86_400 {
+        let hours = secs / 3_600;
+        let mins = (secs % 3_600) / 60;
+        format!("{hours}h {mins:02}m")
+    } else {
+        let days = secs / 86_400;
+        let hours = (secs % 86_400) / 3_600;
+        format!("{days}d {hours:02}h")
+    }
+}
+
 // `#[cfg(test)]` ensures unit tests are compiled and run only during `cargo test`,
 // never included in release binaries.
 #[cfg(test)]
@@ -912,5 +942,16 @@ mod tests {
         )
         .expect("whitespace override falls back to stem");
         assert_eq!(fallback.name(), "debian-12");
+    }
+
+    #[test]
+    fn format_eta_covers_unknown_idle_completed_and_time_units() {
+        assert_eq!(format_eta(100, None, 50), "—");
+        assert_eq!(format_eta(100, Some(1000), 0), "—");
+        assert_eq!(format_eta(1000, Some(1000), 100), "—");
+        assert_eq!(format_eta(0, Some(450), 10), "45s");
+        assert_eq!(format_eta(0, Some(125 * 100), 100), "2m 05s");
+        assert_eq!(format_eta(0, Some(7_380 * 10), 10), "2h 03m");
+        assert_eq!(format_eta(0, Some(180_000), 1), "2d 02h");
     }
 }

@@ -177,6 +177,7 @@ fn run_cli_download(url: &str, save_dir: PathBuf) -> Result<(), String> {
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let (tx, mut rx) = mpsc::channel(64);
 
+        // budget-bounded: spawns a single CLI transfer task awaited below via `handle`.
         let handle = tokio::spawn(async move {
             downloader
                 .download(

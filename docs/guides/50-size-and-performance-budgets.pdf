@@ -1,0 +1,154 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 4753 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 50 -- Strict Size, Performance, and Static Budgets) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 50 -- Strict Size, Performance, and Static Budgets) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains how BioTorrent enforces strict resource budgets locally and in CI using) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (scripts/check-budgets.py, benches/core_benchmarks.rs, and scripts/dev.sh.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Why Budgets Exist) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (Adding UI features, adapters, or dependencies tends to grow binary size and runtime allocations) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (gradually until an application feels sluggish. Instead of hoping regressions are noticed manually,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 515.9 Td (BioTorrent defines hard numerical ceilings verified on every push:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 493.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 493.9 Td (Static architecture rules: Zero unsafe, zero .unwrap\(\)/.expect\(\) in production runtime code, zero) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 479.9 Td (mpsc::unbounded_channel, no engine/network crate \(reqwest, librqbit, sqlx\) imports inside src/ui/) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 465.9 Td (or src/domain/, and every tokio::spawn outside UI/domain requires an explicit // budget-bounded:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 451.9 Td (rationale comment.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 435.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 435.9 Td (Hot-path CPU ceilings \(ns/op\): Every core domain, parser, frame codec, HTTP header parser, and UI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 421.9 Td (text formatter has a deterministic nanosecond budget.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 405.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 405.9 Td (Compiler lints: cargo clippy treats warnings, clippy::dbg_macro, clippy::todo,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 391.9 Td (clippy::unimplemented, and clippy::exit as hard errors.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 360.9 Td (2. How core_benchmarks.rs --json Works) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 348.0 m 558.0 348.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 335.0 Td (Calling cargo bench --bench core_benchmarks without flags prints a Markdown table for human reading.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 321.0 Td (Passing --json outputs machine-readable JSON on stdout without pulling in any extra runtime crates) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 307.0 Td (like serde_json--only std::fmt::Write is needed:) Tj ET
+0.95 0.96 0.98 rg
+54.0 265.8 504.0 23.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 265.8 504.0 23.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 276.0 Td (let json_mode = std::env::args\(\).any\(|arg| arg == "--json"\);) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 253.8 Td (Two newly measured hot paths in benches/core_benchmarks.rs protect HTTP parsing and UI formatting:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 231.8 Td (1. parse_content_range: exercises parse_content_range_start\("bytes 1048576-2097151/10485760"\) \(<=) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 217.8 Td (500.0 ns/op, measured ~107.0 ns/op\). 2. render_summary: formats 10 download entries via) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 203.8 Td (ui::render_summary \(<= 10000.0 ns/op, measured ~2263.6 ns/op\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 170.8 Td (3. Baseline Numbers Recorded) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 157.9 m 558.0 157.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 144.9 Td (| Check | Measured | Ceiling | | --- | --- | --- | | sanitize_filename | 551.3 ns/op | 1000.0 ns/op) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 130.9 Td (| | inspect_torrent_bytes | 7859.3 ns/op | 10000.0 ns/op | | evaluate_schedules | 13.5 ns/op | 40.0) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 116.9 Td (ns/op | | quota_tracker_record_and_eval | 5.0 ns/op | 30.0 ns/op | |) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 102.9 Td (native_messaging_frame_roundtrip | 2813.0 ns/op | 6000.0 ns/op | | parse_content_range | 107.0 ns/op) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 88.9 Td (| 500.0 ns/op | | render_summary | 2263.6 ns/op | 10000.0 ns/op |) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 850 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 50 -- Strict Size, Performance, and Static Budgets) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 727.0 Td (4. Express/Node Comparison & Running Locally) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 714.1 m 558.0 714.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 701.1 Td (In Node.js, you might use custom ESLint rules for architecture boundaries and tinybench scripts in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 687.1 Td (npm run check. Here, scripts/check-budgets.py acts as our zero-dependency ESLint + benchmark) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 673.1 Td (asserter, and bash scripts/dev.sh budgets runs it in one command.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000005096 00000 n 
+0000005242 00000 n 
+0000006143 00000 n 
+0000006289 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+6338
+%%EOF

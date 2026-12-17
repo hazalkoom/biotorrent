@@ -62,6 +62,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/validate-docs.py
 
+      - name: Check static architecture budgets
+        if: runner.os == 'Linux'
+        run: python3 scripts/check-budgets.py static
+
       - name: Write structured CI summary
         if: always() && runner.os == 'Linux'
         run: |
@@ -147,11 +151,14 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Run core benchmarks
+      - name: Run core benchmarks and enforce budgets
         run: |
           {
             echo "### Core Benchmark Results"
             cargo bench --bench core_benchmarks --locked
+            echo ""
+            echo "### Benchmark Budget Gate"
+            cargo bench --bench core_benchmarks --locked -- --json | python3 scripts/check-budgets.py bench --input -
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   release-build:
@@ -175,3 +182,15 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Enforce release binary size budget (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 48.0
+
+      - name: Enforce release binary size budget (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 35.0
+
+      - name: Enforce release binary size budget (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/check-budgets.py size --file target/release/biotorrent.exe --max-mib 16.0

@@ -232,6 +232,44 @@ pub fn register_linux_mime_defaults(desktop_file: &str) {
         .status();
 }
 
+/// Opens the target directory (or parent directory if `path` is a file) in the native OS file
+/// manager without blocking the calling UI thread.
+///
+/// # Errors
+///
+/// Returns a descriptive error string when `path` does not exist or launching the platform file
+/// manager fails.
+pub fn open_folder_in_file_manager(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("path does not exist: {}", path.display()));
+    }
+    let target = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    return Err(String::from(
+        "opening folders is not supported on this platform",
+    ));
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        std::process::Command::new(program)
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("failed to launch {program}: {err}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +315,12 @@ mod tests {
         let paths = AppPaths::resolve();
         assert!(paths.db_path.ends_with("rustorrent.db"));
         assert!(paths.default_downloads_dir.ends_with("Rustorrent"));
+    }
+
+    #[test]
+    fn open_folder_in_file_manager_rejects_missing_path() {
+        let missing = Path::new("/nonexistent/biotorrent/test/folder-404");
+        let err = open_folder_in_file_manager(missing).expect_err("missing path must fail");
+        assert!(err.contains("does not exist"));
     }
 }

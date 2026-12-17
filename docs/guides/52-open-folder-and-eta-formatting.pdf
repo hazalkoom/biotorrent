@@ -1,0 +1,131 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4308 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 52 -- ETA Formatting and OS Open Folder Helper) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 52 -- ETA Formatting and Opening Folders in the Native File) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Manager) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide explains the two zero-dependency building blocks added before the UI refresh: pure) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (integer ETA calculation in src/domain/mod.rs and non-blocking native file manager launching in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 568.5 Td (src/adapters/os/mod.rs.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 535.5 Td (1. Pure Integer ETA Calculation \(format_eta\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 522.6 m 558.0 522.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.6 Td (format_eta\(bytes_done: u64, bytes_total: Option<u64>, speed_bps: u64\) -> String converts exact u64) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 495.6 Td (byte counts and bytes-per-second throughput into a concise time string:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 473.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (Returns "--" when total size is unknown \(None\), speed_bps == 0, or bytes_done >= total.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.6 Td (Computes remaining seconds using exact integer math \(remaining = total.saturating_sub\(bytes_done\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 443.6 Td (secs = remaining / speed_bps\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 427.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 427.6 Td (Formats progressive units cleanly:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 411.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 411.6 Td (Under 60 seconds: {s}s) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 395.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 395.6 Td (Under 1 hour: {m}m {s:02}s) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 379.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 379.6 Td (Under 1 day: {h}h {m:02}m) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 363.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 363.6 Td (1 day or more: {d}d {h:02}h) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 332.6 Td (2. Non-Blocking OS File Manager Launch \(open_folder_in_file_manager\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 319.8 m 558.0 319.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 306.8 Td (GUI event handlers must never block on disk or subprocess execution. In src/adapters/os/mod.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 284.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 284.8 Td (Checks path.exists\(\) first so broken paths return a structured Err\(...\) immediately.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 268.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 268.8 Td (Resolves path.parent\(\) when given a file path so it opens the enclosing directory.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 252.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 252.8 Td (Uses std::process::Command::new\(program\).arg\(target\).spawn\(\)--selecting xdg-open on Linux,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 238.8 Td (explorer on Windows, and open on macOS--without calling .wait\(\) so the egui frame finishes in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 224.8 Td (microseconds.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 193.8 Td (3. Express/Node Comparison) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 180.9 m 558.0 180.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 167.9 Td (In Node.js, launching an OS folder often pulls in the open npm package or calls) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 153.9 Td (child_process.spawn\(..., { detached: true }\). In Rust, conditional compilation \(#[cfg\(target_os =) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 139.9 Td ("..."\)]\) selects the native binary at compile time with zero extra crates.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004645 00000 n 
+0000004791 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4840
+%%EOF
