@@ -1,0 +1,113 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4161 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 56 -- Windows Subsystem and Resume/Checking UI) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 56 -- Windows Single Window, Resume Progress Persistence &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Checking Progress UI) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide explains three desktop reliability fixes in Commit 2: hiding the stray Windows console) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (window, persisting exact resume percentages across restarts, and showing fast live Checking X.X%) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 568.5 Td (feedback.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 535.5 Td (1. One Window Only on Windows \(windows_subsystem = "windows"\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 522.6 m 558.0 522.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.6 Td (Without #![cfg_attr\(not\(debug_assertions\), windows_subsystem = "windows"\)] in src/main.rs, Windows) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 495.6 Td (defaults binaries to the console subsystem, spawning an empty black cmd.exe window behind the GUI--) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 481.6 Td (and closing that terminal terminates the GUI process.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 459.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 459.6 Td (Using cfg_attr\(not\(debug_assertions\), windows_subsystem = "windows"\) keeps console logging active) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 445.6 Td (in local cargo run debug builds while ensuring shipped release builds \(cargo build --release\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 431.6 Td (launch only the native desktop window.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 415.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 415.6 Td (scripts/package-windows.ps1 explicitly verifies that biotorrent.exe --print-windows-reg still) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 401.6 Td (writes non-empty redirected output to register-handlers.reg during CI packaging.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 370.6 Td (2. Restoring Exact Resume Progress & Percentage After Reopening) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 357.8 m 558.0 357.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 344.8 Td (Previously, SQLite persist\(id\) only ran on Paused, Completed, or Failed events. Closing the app) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 330.8 Td (window directly via the X button left the database with bytes_done = 0 and bytes_total = NULL:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 308.8 Td (1. drain_transfer_events\(\) now flushes self.service.persist_all\(\) every 2 seconds while transfers) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 294.8 Td (emit events. 2. eframe::App::on_exit\(\) cancels active transfers, drains any queued events, and calls) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 280.8 Td (self.service.persist_all\(\) before closing so the SQLite database always holds the exact bytes_done) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 266.8 Td (and bytes_total. 3. SqliteStore::open crash recovery downgrades interrupted 'Downloading' or) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 252.8 Td ('Checking' rows to 'Paused' while keeping exact bytes_done / bytes_total intact.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 219.8 Td (3. Fast Checking Poll & Live Checking X.X% Bar) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 206.9 m 558.0 206.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 193.9 Td (During librqbit piece verification \(TorrentStatsState::Initializing\), background polling switches) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 179.9 Td (from 500ms to 150ms, keeps speed at 0 B/s, displays a cyan CHECKING badge, prints "Checking existing) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 165.9 Td (files...", and formats the progress bar as Checking 75.0%.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004498 00000 n 
+0000004644 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4693
+%%EOF

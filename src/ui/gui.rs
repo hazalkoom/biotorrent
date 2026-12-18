@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::{OnceCell, mpsc, watch};
@@ -80,7 +80,10 @@ impl NavSection {
     const fn matches(self, status: DownloadStatus) -> bool {
         match self {
             Self::All | Self::Quota | Self::Schedules | Self::Settings => true,
-            Self::Active => matches!(status, DownloadStatus::Downloading),
+            Self::Active => matches!(
+                status,
+                DownloadStatus::Downloading | DownloadStatus::Checking
+            ),
             Self::Queued => matches!(status, DownloadStatus::Queued),
             Self::Paused => matches!(status, DownloadStatus::Paused),
             Self::Completed => matches!(status, DownloadStatus::Completed),
@@ -159,6 +162,7 @@ pub struct RustorrentApp<S: DownloadStore> {
     quota_limit_mb_input: String,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
     resume_meta: HashMap<DownloadId, HttpResumeMeta>,
+    last_persist_at: Instant,
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
@@ -233,6 +237,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
             quota_limit_mb_input: String::new(),
             active_cancels: HashMap::new(),
             resume_meta,
+            last_persist_at: Instant::now(),
         }
     }
 
@@ -386,7 +391,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 .service
                 .list_downloads()
                 .iter()
-                .filter(|d| d.status() == DownloadStatus::Downloading)
+                .filter(|d| {
+                    matches!(
+                        d.status(),
+                        DownloadStatus::Downloading | DownloadStatus::Checking
+                    )
+                })
                 .map(Download::id)
                 .collect();
             for id in active_ids {
@@ -578,33 +588,46 @@ impl<S: DownloadStore> RustorrentApp<S> {
                         return;
                     }
 
+                    let mut last_fetched: u64 = 0;
                     loop {
                         if *cancel_rx.borrow() {
                             let _ = adapter.pause(id).await;
-                            let bytes_done = adapter
-                                .stats_snapshot(id)
-                                .map(|s| s.bytes_done)
-                                .unwrap_or(0);
+                            let snap = adapter.stats_snapshot(id);
+                            let bytes_done = snap.as_ref().map_or(0, |s| s.bytes_done);
+                            let final_delta = snap
+                                .as_ref()
+                                .map_or(0, |s| s.fetched_bytes.saturating_sub(last_fetched));
                             let _ = events_tx
                                 .send(TransferEvent::Paused {
                                     id,
                                     bytes_done,
                                     resume_meta: HttpResumeMeta::default(),
-                                    downloaded_delta: 0,
+                                    downloaded_delta: final_delta,
                                 })
                                 .await;
                             break;
                         }
 
+                        let mut poll_ms = 500;
                         if let Some(snap) = adapter.stats_snapshot(id) {
+                            let delta = snap.fetched_bytes.saturating_sub(last_fetched);
+                            last_fetched = snap.fetched_bytes;
+                            if snap.is_checking {
+                                poll_ms = 150;
+                            }
+                            let speed = if snap.is_checking {
+                                0
+                            } else {
+                                snap.download_speed_bps
+                            };
                             let _ =
                                 telemetry_tx.try_send((id, snap.peers_live, snap.upload_speed_bps));
                             let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
                                 id,
                                 bytes_done: snap.bytes_done,
-                                bytes_total: Some(snap.bytes_total),
-                                speed_bytes_per_sec: snap.download_speed_bps,
-                                downloaded_delta: 0,
+                                bytes_total: (snap.bytes_total > 0).then_some(snap.bytes_total),
+                                speed_bytes_per_sec: speed,
+                                downloaded_delta: delta,
                                 is_checking: snap.is_checking,
                             }));
                             if snap.finished {
@@ -625,7 +648,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
 
                         tokio::select! {
                             _ = cancel_rx.changed() => {}
-                            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                            _ = tokio::time::sleep(Duration::from_millis(poll_ms)) => {}
                         }
                     }
                 });
@@ -672,6 +695,10 @@ impl<S: DownloadStore> RustorrentApp<S> {
         }
         if saw_event {
             self.enforce_quota_policy();
+            if self.last_persist_at.elapsed() >= Duration::from_secs(2) {
+                self.service.persist_all();
+                self.last_persist_at = Instant::now();
+            }
             self.start_next_queued();
         }
     }
@@ -772,6 +799,14 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
 
         self.render_pending_torrent_modal(ui.ctx());
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        for (_, tx) in self.active_cancels.drain() {
+            let _ = tx.send(true);
+        }
+        self.drain_transfer_events();
+        self.service.persist_all();
+    }
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
@@ -817,7 +852,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
             let downloads = self.service.list_downloads();
             let active_count = downloads
                 .iter()
-                .filter(|d| d.status() == DownloadStatus::Downloading)
+                .filter(|d| {
+                    matches!(
+                        d.status(),
+                        DownloadStatus::Downloading | DownloadStatus::Checking
+                    )
+                })
                 .count();
             let total_speed: u64 = downloads.iter().map(Download::speed_bytes_per_sec).sum();
             let quota_used = format_bytes(self.service.quota().total_bytes());
@@ -1032,7 +1072,10 @@ impl<S: DownloadStore> RustorrentApp<S> {
             render_start_pause_button(ui, selected, pending_action);
             if matches!(
                 selected.status(),
-                DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+                DownloadStatus::Queued
+                    | DownloadStatus::Checking
+                    | DownloadStatus::Downloading
+                    | DownloadStatus::Paused
             ) && ui.button("Stop").clicked()
             {
                 *pending_action = Some(UiAction::Stop(selected.id()));
@@ -1360,25 +1403,35 @@ fn render_download_row(
         let total = dl
             .bytes_total()
             .map_or_else(|| String::from("unknown"), format_bytes);
-        let speed = if dl.speed_bytes_per_sec() > 0 {
-            format!("{}/s", format_bytes(dl.speed_bytes_per_sec()))
+        if dl.status() == DownloadStatus::Checking {
+            ui.small(format!(
+                "{} / {total}  |  Checking existing files...  |  Priority: {}",
+                format_bytes(dl.bytes_done()),
+                dl.priority(),
+            ));
         } else {
-            String::from("0 B/s")
-        };
-        let eta = format_eta(dl.bytes_done(), dl.bytes_total(), dl.speed_bytes_per_sec());
-        ui.small(format!(
-            "{} / {total}  |  Speed: {speed}  |  ETA: {eta}  |  Priority: {}",
-            format_bytes(dl.bytes_done()),
-            dl.priority(),
-        ));
+            let speed = if dl.speed_bytes_per_sec() > 0 {
+                format!("{}/s", format_bytes(dl.speed_bytes_per_sec()))
+            } else {
+                String::from("0 B/s")
+            };
+            let eta = format_eta(dl.bytes_done(), dl.bytes_total(), dl.speed_bytes_per_sec());
+            ui.small(format!(
+                "{} / {total}  |  Speed: {speed}  |  ETA: {eta}  |  Priority: {}",
+                format_bytes(dl.bytes_done()),
+                dl.priority(),
+            ));
+        }
 
         if let Some(frac) = dl.progress_fraction() {
             ui.add_space(3.0);
-            ui.add(
-                egui::ProgressBar::new(frac)
-                    .desired_width(ui.available_width())
-                    .show_percentage(),
-            );
+            let bar = egui::ProgressBar::new(frac).desired_width(ui.available_width());
+            let bar = if dl.status() == DownloadStatus::Checking {
+                bar.text(format!("Checking {:.1}%", frac * 100.0))
+            } else {
+                bar.show_percentage()
+            };
+            ui.add(bar);
         }
     });
 
