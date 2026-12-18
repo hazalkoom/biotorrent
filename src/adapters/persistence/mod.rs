@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::adapters::http::HttpResumeMeta;
 use crate::application::DownloadStore;
+use crate::domain::network::{NetworkPolicy, validate_proxy_url};
 use crate::domain::quota::QuotaTracker;
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
@@ -411,6 +412,43 @@ impl DownloadStore for SqliteStore {
             .ok()
             .flatten()
             .unwrap_or_default()
+    }
+
+    fn save_network_policy(&mut self, policy: &NetworkPolicy) {
+        let ks = if policy.kill_switch_enabled { "1" } else { "0" };
+        let iface = policy.required_interface.as_deref().unwrap_or("");
+        let proxy = policy.proxy_url.as_deref().unwrap_or("");
+        let dht = if policy.disable_dht_on_proxy {
+            "1"
+        } else {
+            "0"
+        };
+        let _ = self.set_setting("net.kill_switch_enabled", ks);
+        let _ = self.set_setting("net.required_interface", iface);
+        let _ = self.set_setting("net.proxy_url", proxy);
+        let _ = self.set_setting("net.disable_dht_on_proxy", dht);
+    }
+
+    fn load_network_policy(&self) -> NetworkPolicy {
+        let kill_switch_enabled = self
+            .get_setting("net.kill_switch_enabled")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let required_interface = self
+            .get_setting("net.required_interface")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let proxy_url = self
+            .get_setting("net.proxy_url")
+            .and_then(|raw| validate_proxy_url(&raw).ok());
+        let disable_dht_on_proxy = self
+            .get_setting("net.disable_dht_on_proxy")
+            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+        NetworkPolicy {
+            kill_switch_enabled,
+            required_interface,
+            proxy_url,
+            disable_dht_on_proxy,
+        }
     }
 }
 

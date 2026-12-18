@@ -16,11 +16,12 @@ use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
 use crate::adapters::os::{
-    AppPaths, install_linux_desktop_entry, open_folder_in_file_manager,
+    AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
     register_linux_mime_defaults, set_linux_autostart,
 };
 use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use crate::application::{AppService, DownloadStore, RemoveMode};
+use crate::domain::network::{KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy};
 use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
@@ -163,6 +164,13 @@ pub struct RustorrentApp<S: DownloadStore> {
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
     resume_meta: HashMap<DownloadId, HttpResumeMeta>,
     last_persist_at: Instant,
+    detected_interfaces: Vec<NetworkInterfaceInfo>,
+    net_kill_switch_input: bool,
+    net_interface_input: String,
+    net_proxy_input: String,
+    net_disable_dht_on_proxy: bool,
+    last_kill_switch_check: Instant,
+    kill_switch_status_msg: Option<String>,
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
@@ -173,7 +181,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
         let (browse_tx, browse_rx) = mpsc::channel(8);
         let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
-        let downloader = HttpDownloader::new().ok();
+        let net_policy = service.network_policy().clone();
+        let downloader = HttpDownloader::with_proxy(net_policy.proxy_url.as_deref()).ok();
         let os_paths = AppPaths::resolve();
         let save_dir_input = os_paths
             .default_downloads_dir
@@ -238,6 +247,13 @@ impl<S: DownloadStore> RustorrentApp<S> {
             active_cancels: HashMap::new(),
             resume_meta,
             last_persist_at: Instant::now(),
+            detected_interfaces: Vec::new(),
+            net_kill_switch_input: net_policy.kill_switch_enabled,
+            net_interface_input: net_policy.required_interface.unwrap_or_default(),
+            net_proxy_input: net_policy.proxy_url.unwrap_or_default(),
+            net_disable_dht_on_proxy: net_policy.disable_dht_on_proxy,
+            last_kill_switch_check: Instant::now(),
+            kill_switch_status_msg: None,
         }
     }
 
@@ -481,7 +497,73 @@ impl<S: DownloadStore> RustorrentApp<S> {
             .count()
     }
 
+    /// Validates and saves network privacy settings from UI inputs into [`AppService`].
+    pub fn apply_network_policy(&mut self) {
+        let policy = NetworkPolicy {
+            kill_switch_enabled: self.net_kill_switch_input,
+            required_interface: Some(self.net_interface_input.clone()),
+            proxy_url: Some(self.net_proxy_input.clone()),
+            disable_dht_on_proxy: self.net_disable_dht_on_proxy,
+        };
+        if let Err(err) = self.service.set_network_policy(policy) {
+            self.kill_switch_status_msg = Some(err);
+            return;
+        }
+        let saved = self.service.network_policy().clone();
+        self.net_interface_input = saved.required_interface.clone().unwrap_or_default();
+        self.net_proxy_input = saved.proxy_url.clone().unwrap_or_default();
+        self.downloader = HttpDownloader::with_proxy(saved.proxy_url.as_deref()).ok();
+        if self.active_cancels.is_empty() {
+            self.torrent_adapter = Arc::new(OnceCell::new());
+            self.kill_switch_status_msg = Some(String::from("Network privacy policy saved."));
+        } else {
+            self.kill_switch_status_msg = Some(String::from(
+                "Policy saved. Pause active torrents to apply new torrent binding/proxy.",
+            ));
+        }
+    }
+
+    /// Enforces an active VPN Kill-Switch against `interfaces`, pausing active transfers if
+    /// the required VPN tunnel or interface is down.
+    pub fn enforce_kill_switch_with_interfaces(&mut self, interfaces: &[NetworkInterfaceInfo]) {
+        if let KillSwitchDecision::Block { reason } = self.service.evaluate_kill_switch(interfaces)
+        {
+            let active_ids: Vec<DownloadId> = self
+                .service
+                .list_downloads()
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.status(),
+                        DownloadStatus::Downloading | DownloadStatus::Checking
+                    )
+                })
+                .map(Download::id)
+                .collect();
+            for id in active_ids {
+                self.cancel_task(id);
+                let _ = self.service.pause_download(id);
+            }
+            self.service.persist_all();
+            self.last_error = Some(reason.clone());
+            self.kill_switch_status_msg = Some(reason);
+        }
+    }
+
+    fn enforce_kill_switch(&mut self) {
+        let interfaces = list_network_interfaces();
+        self.enforce_kill_switch_with_interfaces(&interfaces);
+    }
+
     fn start_task(&mut self, id: DownloadId) {
+        if self.service.network_policy().kill_switch_enabled
+            && let KillSwitchDecision::Block { reason } = self
+                .service
+                .evaluate_kill_switch(&list_network_interfaces())
+        {
+            self.last_error = Some(reason);
+            return;
+        }
         if let Err(err) = self.service.start_download(id) {
             self.last_error = Some(err.to_string());
             return;
@@ -510,12 +592,21 @@ impl<S: DownloadStore> RustorrentApp<S> {
 
         match kind {
             DownloadKind::Http => {
-                let Some(downloader) = &self.downloader else {
-                    self.active_cancels.remove(&id);
-                    self.last_error = Some(String::from("HTTP background client is unavailable"));
-                    return;
+                let downloader = match &self.downloader {
+                    Some(dl) => dl.clone(),
+                    None => {
+                        let proxy = self.service.network_policy().proxy_url.as_deref();
+                        match HttpDownloader::with_proxy(proxy) {
+                            Ok(dl) => dl,
+                            Err(err) => {
+                                self.active_cancels.remove(&id);
+                                self.last_error = Some(err.clone());
+                                let _ = self.service.pause_download(id);
+                                return;
+                            }
+                        }
+                    }
                 };
-                let downloader = downloader.clone();
                 let resume_meta = self
                     .resume_meta
                     .get(&id)
@@ -543,6 +634,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 let cell = Arc::clone(&self.torrent_adapter);
                 let telemetry_tx = self.telemetry_tx.clone();
                 let seeding_policy = self.service.seeding_policy();
+                let network_policy = self.service.network_policy().clone();
                 let only_files: Option<Vec<usize>> = self.torrent_files.get(&id).map(|entries| {
                     entries
                         .iter()
@@ -553,7 +645,13 @@ impl<S: DownloadStore> RustorrentApp<S> {
                 runtime.spawn(async move {
                     // Lazy initialization: no torrent sockets are opened until the user starts a torrent.
                     let adapter = match cell
-                        .get_or_try_init(|| TorrentAdapter::new(save_dir.clone(), false))
+                        .get_or_try_init(|| {
+                            TorrentAdapter::with_network_policy(
+                                save_dir.clone(),
+                                false,
+                                &network_policy,
+                            )
+                        })
                         .await
                     {
                         Ok(a) => a.clone(),
@@ -780,6 +878,12 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
 
         // Only wake the UI loop periodically while transfers are active (zero idle polling).
         if !self.active_cancels.is_empty() {
+            if self.service.network_policy().kill_switch_enabled
+                && self.last_kill_switch_check.elapsed() >= Duration::from_secs(3)
+            {
+                self.last_kill_switch_check = Instant::now();
+                self.enforce_kill_switch();
+            }
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
 
@@ -1671,6 +1775,9 @@ impl<S: DownloadStore> RustorrentApp<S> {
         });
 
         ui.separator();
+        self.render_network_privacy_section(ui);
+
+        ui.separator();
         ui.heading("Opt-in OS Handlers (Linux XDG)");
         ui.label("Nothing is registered automatically when opening Rustorrent.");
         ui.horizontal(|ui| {
@@ -1714,6 +1821,66 @@ impl<S: DownloadStore> RustorrentApp<S> {
         if let Some(msg) = &self.os_status_msg {
             ui.label(msg);
         }
+    }
+
+    fn render_network_privacy_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("VPN Kill-Switch & Proxy Privacy");
+        ui.checkbox(
+            &mut self.net_kill_switch_input,
+            "Enable VPN Kill-Switch (pause/block transfers if VPN drops)",
+        );
+
+        ui.horizontal(|ui| {
+            ui.label("Required / Bound Interface:");
+            ui.text_edit_singleline(&mut self.net_interface_input);
+            if ui.button("Refresh Interfaces").clicked() {
+                self.detected_interfaces = list_network_interfaces();
+            }
+            if ui.button("Auto (Any VPN)").clicked() {
+                self.net_interface_input.clear();
+            }
+        });
+        self.render_interface_quick_picks(ui);
+
+        ui.horizontal(|ui| {
+            ui.label("Proxy URL:");
+            ui.text_edit_singleline(&mut self.net_proxy_input);
+        });
+        ui.small(
+            "Supports http:// or https:// (HTTP) and socks5:// or socks5h:// (BitTorrent). Credentials are not stored.",
+        );
+        ui.checkbox(
+            &mut self.net_disable_dht_on_proxy,
+            "Disable BitTorrent DHT when proxy is configured",
+        );
+
+        if ui.button("Save Network Policy").clicked() {
+            self.apply_network_policy();
+        }
+        if let Some(msg) = &self.kill_switch_status_msg {
+            ui.label(msg);
+        }
+    }
+
+    fn render_interface_quick_picks(&mut self, ui: &mut egui::Ui) {
+        if self.detected_interfaces.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.small("Detected:");
+            for iface in &self.detected_interfaces {
+                let state = if iface.is_up { "UP" } else { "DOWN" };
+                let kind = if iface.is_vpn_like { " [VPN]" } else { "" };
+                let label = format!("{} ({state}{kind})", iface.name);
+                let selected = self
+                    .net_interface_input
+                    .trim()
+                    .eq_ignore_ascii_case(&iface.name);
+                if ui.selectable_label(selected, label).clicked() {
+                    self.net_interface_input = iface.name.clone();
+                }
+            }
+        });
     }
 }
 
@@ -2124,5 +2291,42 @@ mod tests {
         assert_eq!(restored_meta.expected_total, Some(12345));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_privacy_policy_and_kill_switch_enforce_invariants() {
+        let mut service = AppService::new(InMemoryStore::new());
+        let id = service
+            .add_http_download("https://example.com/archive.tar.gz", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+
+        let mut app = RustorrentApp::new(service);
+        app.net_kill_switch_input = true;
+        app.net_interface_input = String::from("wg0");
+        app.net_proxy_input = String::from("socks5://user:pass@127.0.0.1:1080");
+        app.apply_network_policy();
+        assert!(!app.service.network_policy().kill_switch_enabled);
+        assert!(
+            app.kill_switch_status_msg
+                .as_deref()
+                .is_some_and(|m| m.contains("credentials"))
+        );
+
+        app.net_proxy_input = String::from("http://127.0.0.1:8080");
+        app.apply_network_policy();
+        assert!(app.service.network_policy().kill_switch_enabled);
+        assert_eq!(
+            app.service.network_policy().required_interface.as_deref(),
+            Some("wg0")
+        );
+
+        app.enforce_kill_switch_with_interfaces(&[NetworkInterfaceInfo {
+            name: String::from("eth0"),
+            is_up: true,
+            is_vpn_like: false,
+        }]);
+        assert_eq!(app.downloads()[0].status(), DownloadStatus::Paused);
+        assert!(app.last_error().is_some_and(|e| e.contains("wg0")));
     }
 }

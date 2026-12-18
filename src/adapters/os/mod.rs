@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::domain::network::{NetworkInterfaceInfo, is_vpn_interface_name};
+
 /// Standard per-user directories resolved for Linux (XDG) and Windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
@@ -270,6 +272,125 @@ pub fn open_folder_in_file_manager(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Parses `netsh interface show interface` output from Windows into structured interface snapshots.
+pub fn parse_netsh_interfaces(output: &str) -> Vec<NetworkInterfaceInfo> {
+    let mut interfaces = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Admin") || trimmed.starts_with("---") {
+            continue;
+        }
+        let Some((admin, rest)) = split_first_token(trimmed) else {
+            continue;
+        };
+        let Some((state, rest)) = split_first_token(rest) else {
+            continue;
+        };
+        let Some((iface_type, raw_name)) = split_first_token(rest) else {
+            continue;
+        };
+        let name = raw_name.trim();
+        if name.is_empty() || iface_type.eq_ignore_ascii_case("loopback") {
+            continue;
+        }
+        let is_up =
+            admin.eq_ignore_ascii_case("enabled") && state.eq_ignore_ascii_case("connected");
+        interfaces.push(NetworkInterfaceInfo {
+            is_vpn_like: is_vpn_interface_name(name),
+            name: name.to_owned(),
+            is_up,
+        });
+    }
+    interfaces
+}
+
+fn split_first_token(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    let idx = trimmed.find(char::is_whitespace)?;
+    Some((&trimmed[..idx], trimmed[idx..].trim_start()))
+}
+
+/// Parses macOS `ifconfig -u -l` output into active [`NetworkInterfaceInfo`] items.
+pub fn parse_ifconfig_interfaces(output: &str) -> Vec<NetworkInterfaceInfo> {
+    output
+        .split_whitespace()
+        .filter(|name| *name != "lo0" && *name != "lo")
+        .map(|name| NetworkInterfaceInfo {
+            name: name.to_owned(),
+            is_up: true,
+            is_vpn_like: is_vpn_interface_name(name),
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_sys_interfaces(sys_net: &Path) -> Vec<NetworkInterfaceInfo> {
+    let Ok(entries) = std::fs::read_dir(sys_net) else {
+        return Vec::new();
+    };
+    let mut interfaces = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "lo" {
+            continue;
+        }
+        let dir = entry.path();
+        let operstate = std::fs::read_to_string(dir.join("operstate"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let flags_raw = std::fs::read_to_string(dir.join("flags")).unwrap_or_default();
+        let iff_up = parse_hex_u64(flags_raw.trim()).is_some_and(|flags| (flags & 0x1) != 0);
+        // Linux virtual VPN devices (`wg0`, `tun0`) often report `operstate == "unknown"` with `IFF_UP`.
+        let is_up = operstate == "up" || (operstate == "unknown" && iff_up);
+        interfaces.push(NetworkInterfaceInfo {
+            is_vpn_like: is_vpn_interface_name(&name),
+            name,
+            is_up,
+        });
+    }
+    interfaces.sort_by(|a, b| a.name.cmp(&b.name));
+    interfaces
+}
+
+#[cfg(target_os = "linux")]
+fn parse_hex_u64(raw: &str) -> Option<u64> {
+    let hex = raw.strip_prefix("0x").unwrap_or(raw);
+    u64::from_str_radix(hex, 16).ok()
+}
+
+/// Probes OS network interfaces without touching external networks or mutating system state.
+pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_sys_interfaces(Path::new("/sys/class/net"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(out) = std::process::Command::new("netsh")
+            .args(["interface", "show", "interface"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        parse_netsh_interfaces(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(out) = std::process::Command::new("ifconfig")
+            .args(["-u", "-l"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        parse_ifconfig_interfaces(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,5 +443,30 @@ mod tests {
         let missing = Path::new("/nonexistent/biotorrent/test/folder-404");
         let err = open_folder_in_file_manager(missing).expect_err("missing path must fail");
         assert!(err.contains("does not exist"));
+    }
+
+    #[test]
+    fn network_interface_parsers_detect_up_vpn_interfaces() {
+        let netsh_sample = "\
+Admin State    State          Type             Interface Name
+-------------------------------------------------------------------------
+Enabled        Connected      Dedicated        Ethernet
+Enabled        Disconnected   Dedicated        Wi-Fi
+Enabled        Connected      Dedicated        ProtonVPN TUN
+Enabled        Connected      Loopback         Loopback Pseudo-Interface 1
+";
+        let win = parse_netsh_interfaces(netsh_sample);
+        assert_eq!(win.len(), 3);
+        assert_eq!(win[0].name, "Ethernet");
+        assert!(win[0].is_up && !win[0].is_vpn_like);
+        assert_eq!(win[1].name, "Wi-Fi");
+        assert!(!win[1].is_up);
+        assert_eq!(win[2].name, "ProtonVPN TUN");
+        assert!(win[2].is_up && win[2].is_vpn_like);
+
+        let mac = parse_ifconfig_interfaces("lo0 en0 utun4 wg0");
+        assert_eq!(mac.len(), 3);
+        assert!(mac[1].is_vpn_like && mac[1].name == "utun4");
+        assert!(mac[2].is_vpn_like && mac[2].name == "wg0");
     }
 }

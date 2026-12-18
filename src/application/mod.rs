@@ -13,6 +13,10 @@ use std::fmt;
 use std::path::Path;
 
 use crate::adapters::http::{HttpResumeMeta, TransferEvent};
+use crate::domain::network::{
+    KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch,
+    validate_proxy_url,
+};
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaStatus, QuotaTracker, TrafficDirection};
 use crate::domain::schedule::{
     LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday, evaluate_schedules,
@@ -108,6 +112,14 @@ pub trait DownloadStore {
     fn load_quota(&self) -> QuotaTracker {
         QuotaTracker::default()
     }
+
+    /// Persists the user's network privacy & VPN kill-switch policy (no-op for memory stores).
+    fn save_network_policy(&mut self, _policy: &NetworkPolicy) {}
+
+    /// Loads persisted network privacy & VPN kill-switch policy (defaults to disabled).
+    fn load_network_policy(&self) -> NetworkPolicy {
+        NetworkPolicy::default()
+    }
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -120,23 +132,57 @@ pub struct AppService<S: DownloadStore> {
     quota_policy: QuotaPolicy,
     queue_policy: QueuePolicy,
     seeding_policy: SeedingPolicy,
+    network_policy: NetworkPolicy,
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
 }
 
 impl<S: DownloadStore> AppService<S> {
-    /// Creates a new [`AppService`] owning the given `store` and loading persisted quota counters.
+    /// Creates a new [`AppService`] owning the given `store` and loading persisted state.
     pub fn new(store: S) -> Self {
         let quota = store.load_quota();
+        let network_policy = store.load_network_policy();
         Self {
             store,
             quota,
             quota_policy: QuotaPolicy::default(),
             queue_policy: QueuePolicy::default(),
             seeding_policy: SeedingPolicy::default(),
+            network_policy,
             schedules: Vec::new(),
             next_schedule_id: 1,
         }
+    }
+
+    /// Returns the active [`NetworkPolicy`].
+    pub const fn network_policy(&self) -> &NetworkPolicy {
+        &self.network_policy
+    }
+
+    /// Validates, normalizes, and persists `policy` into storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when `policy.proxy_url` is malformed, uses an unsupported scheme,
+    /// or embeds plain-text credentials.
+    pub fn set_network_policy(&mut self, mut policy: NetworkPolicy) -> Result<(), String> {
+        policy.required_interface = policy
+            .required_interface
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        policy.proxy_url = match policy.proxy_url.take() {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_proxy_url(&raw)?),
+            _ => None,
+        };
+        self.store.save_network_policy(&policy);
+        self.network_policy = policy;
+        Ok(())
+    }
+
+    /// Evaluates the active [`NetworkPolicy`] against the supplied OS interface snapshots.
+    pub fn evaluate_kill_switch(&self, interfaces: &[NetworkInterfaceInfo]) -> KillSwitchDecision {
+        evaluate_kill_switch(&self.network_policy, interfaces)
     }
 
     /// Validates and registers a new download task, returning its assigned [`DownloadId`].
