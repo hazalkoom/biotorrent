@@ -20,7 +20,9 @@ use rustorrent::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker, TrafficD
 use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
 };
-use rustorrent::domain::{DownloadKind, sanitize_filename};
+use rustorrent::domain::{
+    DownloadKind, TorrentFileEntry, sanitize_filename, summarize_torrent_files,
+};
 use rustorrent::ui::render_summary;
 
 struct BenchResult {
@@ -238,6 +240,19 @@ fn main() {
     results.push(bench_case("evaluate_kill_switch", 100_000, || {
         let decision = evaluate_kill_switch(black_box(&net_policy), black_box(&interfaces));
         black_box(decision);
+    }));
+
+    let torrent_entries: Vec<TorrentFileEntry> = (0..20)
+        .map(|i| TorrentFileEntry {
+            index: i,
+            relative_path: format!("episode_{i:02}.mkv"),
+            length_bytes: 52_428_800 + (i as u64) * 1024,
+            selected: i % 2 == 0,
+        })
+        .collect();
+    results.push(bench_case("summarize_torrent_files", 100_000, || {
+        let summary = summarize_torrent_files(black_box(&torrent_entries));
+        black_box(summary);
     }));
 
     if json_mode {
