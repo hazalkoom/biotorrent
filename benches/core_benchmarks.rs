@@ -13,6 +13,9 @@ use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, w
 use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
+use rustorrent::domain::network::{
+    NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch, is_vpn_interface_name,
+};
 use rustorrent::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker, TrafficDirection};
 use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
@@ -202,6 +205,39 @@ fn main() {
     results.push(bench_case("render_summary", 5_000, || {
         let summary = render_summary(black_box(snapshot));
         black_box(summary);
+    }));
+
+    let net_policy = NetworkPolicy {
+        kill_switch_enabled: true,
+        required_interface: Some(String::from("wg0")),
+        proxy_url: None,
+        disable_dht_on_proxy: true,
+    };
+    let interfaces = vec![
+        NetworkInterfaceInfo {
+            name: String::from("eth0"),
+            is_up: true,
+            is_vpn_like: is_vpn_interface_name("eth0"),
+        },
+        NetworkInterfaceInfo {
+            name: String::from("wlan0"),
+            is_up: true,
+            is_vpn_like: is_vpn_interface_name("wlan0"),
+        },
+        NetworkInterfaceInfo {
+            name: String::from("docker0"),
+            is_up: true,
+            is_vpn_like: is_vpn_interface_name("docker0"),
+        },
+        NetworkInterfaceInfo {
+            name: String::from("wg0"),
+            is_up: true,
+            is_vpn_like: is_vpn_interface_name("wg0"),
+        },
+    ];
+    results.push(bench_case("evaluate_kill_switch", 100_000, || {
+        let decision = evaluate_kill_switch(black_box(&net_policy), black_box(&interfaces));
+        black_box(decision);
     }));
 
     if json_mode {
