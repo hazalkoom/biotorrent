@@ -214,3 +214,51 @@ async fn reopening_session_resumes_existing_bytes_on_disk_without_redownloading(
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn update_selected_files_toggles_files_live_without_creating_unselected_stubs() {
+    let dir = temp_torrent_dir("live-select");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("season.torrent");
+    std::fs::write(&torrent_path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add torrent");
+
+    assert!(out_dir.join("episode1.mkv").exists());
+    assert!(!out_dir.join("episode2.mkv").exists());
+
+    // Wait for librqbit's background initialization/checking to transition to Live/Paused.
+    for _ in 0..40 {
+        if let Some(snap) = adapter.stats_snapshot(id)
+            && !snap.is_checking
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    adapter
+        .update_selected_files(id, &[0, 1])
+        .await
+        .expect("select second file live");
+    let entries = adapter.file_entries(id).expect("file entries");
+    assert!(entries[0].selected && entries[1].selected);
+
+    adapter
+        .update_selected_files(id, &[0])
+        .await
+        .expect("skip second file live");
+    let entries = adapter.file_entries(id).expect("file entries");
+    assert!(entries[0].selected && !entries[1].selected);
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}

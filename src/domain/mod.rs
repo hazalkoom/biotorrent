@@ -171,6 +171,35 @@ pub struct TorrentFileEntry {
     pub selected: bool,
 }
 
+/// Summary of total torrent payload size vs. user-selected file subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TorrentSizeSummary {
+    /// Total byte size across all files inside the torrent.
+    pub full_bytes: u64,
+    /// Total byte size across selected files only.
+    pub selected_bytes: u64,
+    /// Number of currently selected files.
+    pub selected_count: usize,
+    /// Total number of files in the torrent.
+    pub total_count: usize,
+}
+
+/// Computes total torrent size alongside the selected-files byte size and file counts.
+pub fn summarize_torrent_files(files: &[TorrentFileEntry]) -> TorrentSizeSummary {
+    let mut summary = TorrentSizeSummary {
+        total_count: files.len(),
+        ..Default::default()
+    };
+    for entry in files {
+        summary.full_bytes = summary.full_bytes.saturating_add(entry.length_bytes);
+        if entry.selected {
+            summary.selected_bytes = summary.selected_bytes.saturating_add(entry.length_bytes);
+            summary.selected_count += 1;
+        }
+    }
+    summary
+}
+
 impl std::error::Error for DomainError {}
 
 /// Unified representation of a user-visible download task.
@@ -993,5 +1022,50 @@ mod tests {
         dl.set_checking(true);
         dl.stop().expect("stop from checking");
         assert_eq!(dl.status(), DownloadStatus::Stopped);
+    }
+
+    #[test]
+    fn summarize_torrent_files_separates_full_and_selected_totals() {
+        let mut entries = vec![
+            TorrentFileEntry {
+                index: 0,
+                relative_path: String::from("ep1.mkv"),
+                length_bytes: 1_500_000,
+                selected: true,
+            },
+            TorrentFileEntry {
+                index: 1,
+                relative_path: String::from("ep2.mkv"),
+                length_bytes: 2_500_000,
+                selected: false,
+            },
+            TorrentFileEntry {
+                index: 2,
+                relative_path: String::from("ep3.mkv"),
+                length_bytes: 1_000_000,
+                selected: true,
+            },
+        ];
+
+        let partial = summarize_torrent_files(&entries);
+        assert_eq!(partial.full_bytes, 5_000_000);
+        assert_eq!(partial.selected_bytes, 2_500_000);
+        assert_eq!(partial.selected_count, 2);
+        assert_eq!(partial.total_count, 3);
+
+        for entry in &mut entries {
+            entry.selected = true;
+        }
+        let all = summarize_torrent_files(&entries);
+        assert_eq!(all.full_bytes, all.selected_bytes);
+        assert_eq!(all.selected_count, 3);
+
+        for entry in &mut entries {
+            entry.selected = false;
+        }
+        let none = summarize_torrent_files(&entries);
+        assert_eq!(none.full_bytes, 5_000_000);
+        assert_eq!(none.selected_bytes, 0);
+        assert_eq!(none.selected_count, 0);
     }
 }

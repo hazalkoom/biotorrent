@@ -1,0 +1,99 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3252 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 64 -- Live Torrent File Selection and Size Summarization) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 64 -- Live Torrent Per-File Selection & Size Summarization) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains how BioTorrent tracks both full torrent size and selected-file size accurately,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (exposes per-file progress bytes, and lets users download or skip individual torrent files live.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Domain Totals \(TorrentSizeSummary & summarize_torrent_files\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (When a user selects 2 episodes out of a 10-episode season, showing only one total number hides) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (whether progress is out of the selected subset or the entire torrent.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 507.9 Td (summarize_torrent_files\(&[TorrentFileEntry]\) calculates four deterministic fields in one pass:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 485.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 485.9 Td (full_bytes: sum across all files inside the torrent.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 469.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 469.9 Td (selected_bytes: sum across files where entry.selected == true.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 453.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 453.9 Td (selected_count and total_count: file counts.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 422.9 Td (2. Live File Selection Without 0-Byte Stubs \(update_selected_files\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 410.0 m 558.0 410.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 397.0 Td (Previously, SelectiveFilesystemStorage froze only_files at torrent startup. Now TorrentAdapter and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 383.0 Td (SelectiveFilesystemStorage share an Arc<Mutex<Option<HashSet<usize>>>>:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 361.0 Td (1. Unselected files still remain virtual FileSlot::Skipped { boundary } slots so zero unwanted files) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 347.0 Td (appear on disk. 2. When a user clicks Download on a previously skipped file,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 333.0 Td (TorrentAdapter::update_selected_files\(id, &selected_indices\) updates the shared set and calls) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 319.0 Td (librqbit::Session::update_only_files. 3. On the next piece write/read for that file index,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 305.0 Td (ensure_disk_slot_if_selected lazily creates parent directories, opens the real file on disk, flushes) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 291.0 Td (any cached piece-boundary bytes, and promotes the slot to FileSlot::Disk.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003589 00000 n 
+0000003735 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3784
+%%EOF

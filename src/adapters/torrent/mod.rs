@@ -57,6 +57,8 @@ pub struct TorrentStatsSnapshot {
     pub peers_live: usize,
     /// True once all selected pieces have finished and passed verification.
     pub finished: bool,
+    /// Verified/downloaded byte count per file index in torrent metadata order.
+    pub file_progress: Vec<u64>,
 }
 
 /// Parses raw `.torrent` bencode bytes locally without starting any network session.
@@ -122,12 +124,15 @@ pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
     })
 }
 
+type SharedSelectedFiles = Arc<Mutex<Option<HashSet<usize>>>>;
+
 /// Adapter managing a single `librqbit::Session` and mapping `DownloadId` -> `librqbit` torrent ID.
 #[derive(Clone)]
 pub struct TorrentAdapter {
     session: Arc<Session>,
     output_dir: PathBuf,
     handles: Arc<Mutex<HashMap<DownloadId, usize>>>,
+    selected_sets: Arc<Mutex<HashMap<DownloadId, SharedSelectedFiles>>>,
 }
 
 impl TorrentAdapter {
@@ -204,6 +209,7 @@ impl TorrentAdapter {
             session,
             output_dir,
             handles: Arc::new(Mutex::new(HashMap::new())),
+            selected_sets: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -253,13 +259,17 @@ impl TorrentAdapter {
         add: AddTorrent<'_>,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
-        let storage_factory = only_files.as_ref().map(|indices| {
+        let initial_set = only_files
+            .as_ref()
+            .map(|indices| indices.iter().copied().collect::<HashSet<usize>>());
+        let shared_selected = Arc::new(Mutex::new(initial_set));
+        let storage_factory = Some(
             SelectiveFilesystemStorageFactory::new(
                 self.output_dir.clone(),
-                Some(indices.iter().copied().collect()),
+                Arc::clone(&shared_selected),
             )
-            .boxed()
-        });
+            .boxed(),
+        );
         let opts = AddTorrentOptions {
             overwrite: true,
             only_files,
@@ -287,6 +297,9 @@ impl TorrentAdapter {
         // Short synchronous lock scope: never hold the MutexGuard across `.await`.
         if let Ok(mut map) = self.handles.lock() {
             map.insert(id, rqbit_id);
+        }
+        if let Ok(mut sets) = self.selected_sets.lock() {
+            sets.insert(id, shared_selected);
         }
 
         let stats = handle.stats();
@@ -357,6 +370,9 @@ impl TorrentAdapter {
             };
             map.remove(&id)
         };
+        if let Ok(mut sets) = self.selected_sets.lock() {
+            sets.remove(&id);
+        }
 
         let Some(rqbit_id) = rqbit_id else {
             return Ok(());
@@ -366,6 +382,41 @@ impl TorrentAdapter {
             .delete(rqbit_id.into(), delete_files)
             .await
             .map_err(|err| format!("failed to remove torrent: {err}"))
+    }
+
+    /// Updates the live set of selected file indices for an active or paused torrent.
+    ///
+    /// Newly selected files lazily materialize on disk without creating stubs for skipped files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the torrent handle is unknown or `librqbit` rejects the
+    /// file selection update.
+    pub async fn update_selected_files(
+        &self,
+        id: DownloadId,
+        selected: &[usize],
+    ) -> Result<(), String> {
+        let selected_set: HashSet<usize> = selected.iter().copied().collect();
+        if let Ok(sets) = self.selected_sets.lock()
+            && let Some(shared) = sets.get(&id)
+            && let Ok(mut guard) = shared.lock()
+        {
+            *guard = Some(selected_set.clone());
+        }
+
+        let rqbit_id = self
+            .lookup_id(id)
+            .ok_or_else(|| format!("torrent {id} is not registered in session"))?;
+        let handle = self
+            .session
+            .get(rqbit_id.into())
+            .ok_or_else(|| format!("torrent {id} handle missing from session"))?;
+
+        self.session
+            .update_only_files(&handle, &selected_set)
+            .await
+            .map_err(|err| format!("failed to update torrent file selection: {err}"))
     }
 
     /// Returns a point-in-time [`TorrentStatsSnapshot`] for `id`, if managed by the session.
@@ -395,6 +446,7 @@ impl TorrentAdapter {
             upload_speed_bps,
             peers_live: peers_live as usize,
             finished: stats.finished,
+            file_progress: stats.file_progress,
         })
     }
 
@@ -430,14 +482,14 @@ impl TorrentAdapter {
 #[derive(Clone)]
 struct SelectiveFilesystemStorageFactory {
     output_folder: PathBuf,
-    only_files: Option<HashSet<usize>>,
+    selected_files: SharedSelectedFiles,
 }
 
 impl SelectiveFilesystemStorageFactory {
-    fn new(output_folder: PathBuf, only_files: Option<HashSet<usize>>) -> Self {
+    fn new(output_folder: PathBuf, selected_files: SharedSelectedFiles) -> Self {
         Self {
             output_folder,
-            only_files,
+            selected_files,
         }
     }
 }
@@ -452,7 +504,8 @@ impl StorageFactory for SelectiveFilesystemStorageFactory {
     ) -> anyhow::Result<Self::Storage> {
         Ok(SelectiveFilesystemStorage {
             output_folder: self.output_folder.clone(),
-            only_files: self.only_files.clone(),
+            selected_files: Arc::clone(&self.selected_files),
+            file_paths: Mutex::new(Vec::new()),
             slots: Mutex::new(Vec::new()),
         })
     }
@@ -469,8 +522,52 @@ enum FileSlot {
 
 struct SelectiveFilesystemStorage {
     output_folder: PathBuf,
-    only_files: Option<HashSet<usize>>,
+    selected_files: SharedSelectedFiles,
+    file_paths: Mutex<Vec<Option<PathBuf>>>,
     slots: Mutex<Vec<FileSlot>>,
+}
+
+impl SelectiveFilesystemStorage {
+    fn is_file_selected(&self, file_id: usize) -> bool {
+        self.selected_files
+            .lock()
+            .ok()
+            .is_none_or(|guard| guard.as_ref().is_none_or(|set| set.contains(&file_id)))
+    }
+
+    fn file_path_for(&self, file_id: usize) -> Option<PathBuf> {
+        self.file_paths
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(file_id).cloned().flatten())
+    }
+
+    fn open_disk_file(path: &Path) -> anyhow::Result<std::fs::File> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        Ok(OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?)
+    }
+
+    fn promote_slot(slot: &mut FileSlot, full_path: &Path) -> anyhow::Result<()> {
+        if matches!(slot, FileSlot::Disk { .. }) {
+            return Ok(());
+        }
+        let mut file = Self::open_disk_file(full_path)?;
+        if let FileSlot::Skipped { boundary } = slot {
+            for (&off, data) in boundary.iter() {
+                file.seek(SeekFrom::Start(off))?;
+                file.write_all(data)?;
+            }
+        }
+        *slot = FileSlot::Disk { file };
+        Ok(())
+    }
 }
 
 impl TorrentStorage for SelectiveFilesystemStorage {
@@ -480,12 +577,10 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         metadata: &RqbitTorrentMetadata,
     ) -> anyhow::Result<()> {
         let mut next_slots = Vec::with_capacity(metadata.file_infos.len());
+        let mut next_paths = Vec::with_capacity(metadata.file_infos.len());
         for (file_id, file_details) in metadata.file_infos.iter().enumerate() {
-            let is_selected = self
-                .only_files
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&file_id));
-            if file_details.attrs.padding || !is_selected {
+            if file_details.attrs.padding {
+                next_paths.push(None);
                 next_slots.push(FileSlot::Skipped {
                     boundary: HashMap::new(),
                 });
@@ -493,18 +588,22 @@ impl TorrentStorage for SelectiveFilesystemStorage {
             }
 
             let full_path = self.output_folder.join(&file_details.relative_filename);
-            if let Some(parent) = full_path.parent() {
-                std::fs::create_dir_all(parent)?;
+            let is_selected = self.is_file_selected(file_id);
+            next_paths.push(Some(full_path.clone()));
+            if !is_selected {
+                next_slots.push(FileSlot::Skipped {
+                    boundary: HashMap::new(),
+                });
+                continue;
             }
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&full_path)?;
+
+            let file = Self::open_disk_file(&full_path)?;
             next_slots.push(FileSlot::Disk { file });
         }
 
+        if let Ok(mut paths_guard) = self.file_paths.lock() {
+            *paths_guard = next_paths;
+        }
         let mut guard = self
             .slots
             .lock()
@@ -514,6 +613,11 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        let selected_and_path = if self.is_file_selected(file_id) {
+            self.file_path_for(file_id)
+        } else {
+            None
+        };
         let mut guard = self
             .slots
             .lock()
@@ -521,6 +625,9 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         let slot = guard
             .get_mut(file_id)
             .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        if let Some(full_path) = selected_and_path {
+            Self::promote_slot(slot, &full_path)?;
+        }
         match slot {
             FileSlot::Disk { file } => {
                 file.seek(SeekFrom::Start(offset))?;
@@ -555,6 +662,11 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
+        let selected_and_path = if self.is_file_selected(file_id) {
+            self.file_path_for(file_id)
+        } else {
+            None
+        };
         let mut guard = self
             .slots
             .lock()
@@ -562,6 +674,11 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         let slot = guard
             .get_mut(file_id)
             .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        if matches!(slot, FileSlot::Skipped { .. }) && selected_and_path.is_some() {
+            drop(guard);
+            // Re-check and promote cleanly using single helper without nested locks.
+            return self.promote_and_write(file_id, offset, buf);
+        }
         match slot {
             FileSlot::Disk { file } => {
                 file.seek(SeekFrom::Start(offset))?;
@@ -602,6 +719,11 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
+        let selected_and_path = if self.is_file_selected(file_id) {
+            self.file_path_for(file_id)
+        } else {
+            None
+        };
         let mut guard = self
             .slots
             .lock()
@@ -609,6 +731,9 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         let slot = guard
             .get_mut(file_id)
             .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        if let Some(full_path) = selected_and_path {
+            Self::promote_slot(slot, &full_path)?;
+        }
         if let FileSlot::Disk { file } = slot {
             file.set_len(length)?;
         }
@@ -616,6 +741,11 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        let taken_paths = self
+            .file_paths
+            .lock()
+            .map(|mut p| std::mem::take(&mut *p))
+            .unwrap_or_default();
         let mut guard = self
             .slots
             .lock()
@@ -623,8 +753,30 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         let taken = std::mem::take(&mut *guard);
         Ok(Box::new(Self {
             output_folder: self.output_folder.clone(),
-            only_files: self.only_files.clone(),
+            selected_files: Arc::clone(&self.selected_files),
+            file_paths: Mutex::new(taken_paths),
             slots: Mutex::new(taken),
         }))
+    }
+}
+
+impl SelectiveFilesystemStorage {
+    fn promote_and_write(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
+        let Some(full_path) = self.file_path_for(file_id) else {
+            return Ok(());
+        };
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+        let slot = guard
+            .get_mut(file_id)
+            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+        Self::promote_slot(slot, &full_path)?;
+        if let FileSlot::Disk { file } = slot {
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(buf)?;
+        }
+        Ok(())
     }
 }
