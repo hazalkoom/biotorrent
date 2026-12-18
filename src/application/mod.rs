@@ -215,39 +215,56 @@ impl<S: DownloadStore> AppService<S> {
     }
 
     /// Applies a [`TransferEvent`] from a background worker to the matching domain record
-    /// and updates incremental payload quota counters.
+    /// and updates incremental payload quota counters from actual fetched network bytes only.
     pub fn apply_transfer_event(&mut self, event: &TransferEvent) {
         match event {
             TransferEvent::Progress(prog) => {
                 if let Some(dl) = self.store.get_mut(prog.id) {
-                    let prev = dl.bytes_done();
                     let kind = dl.kind();
-                    dl.update_progress(prog.bytes_done, prog.bytes_total, prog.speed_bytes_per_sec);
-                    let delta = prog.bytes_done.saturating_sub(prev);
-                    self.quota.record(kind, TrafficDirection::Download, delta);
+                    let speed = if prog.is_checking {
+                        0
+                    } else {
+                        prog.speed_bytes_per_sec
+                    };
+                    dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
+                    dl.set_checking(prog.is_checking);
+                    if prog.downloaded_delta > 0 {
+                        self.quota
+                            .record(kind, TrafficDirection::Download, prog.downloaded_delta);
+                    }
                 }
             }
             TransferEvent::Completed {
-                id, bytes_total, ..
+                id,
+                bytes_total,
+                downloaded_delta,
+                ..
             } => {
                 if let Some(dl) = self.store.get_mut(*id) {
-                    let prev = dl.bytes_done();
                     let kind = dl.kind();
                     dl.mark_completed(*bytes_total);
-                    let delta = bytes_total.saturating_sub(prev);
-                    self.quota.record(kind, TrafficDirection::Download, delta);
+                    if *downloaded_delta > 0 {
+                        self.quota
+                            .record(kind, TrafficDirection::Download, *downloaded_delta);
+                    }
                 }
                 self.store.persist(*id);
                 self.store.save_quota(&self.quota);
             }
-            TransferEvent::Paused { id, bytes_done, .. } => {
+            TransferEvent::Paused {
+                id,
+                bytes_done,
+                downloaded_delta,
+                ..
+            } => {
                 if let Some(dl) = self.store.get_mut(*id) {
-                    let prev = dl.bytes_done();
                     let kind = dl.kind();
                     dl.update_progress(*bytes_done, dl.bytes_total(), 0);
                     let _ = dl.pause();
-                    let delta = bytes_done.saturating_sub(prev);
-                    self.quota.record(kind, TrafficDirection::Download, delta);
+                    if *downloaded_delta > 0 {
+                        self.quota
+                            .record(kind, TrafficDirection::Download, *downloaded_delta);
+                    }
                 }
                 self.store.persist(*id);
                 self.store.save_quota(&self.quota);
@@ -259,6 +276,15 @@ impl<S: DownloadStore> AppService<S> {
                 self.store.persist(*id);
             }
         }
+    }
+
+    /// Persists all current download progress snapshots and quota counters to storage.
+    pub fn persist_all(&mut self) {
+        let ids: Vec<DownloadId> = self.store.list().iter().map(Download::id).collect();
+        for id in ids {
+            self.store.persist(id);
+        }
+        self.store.save_quota(&self.quota);
     }
 
     /// Returns current aggregate payload counters.
@@ -591,6 +617,8 @@ mod tests {
             bytes_done: 512,
             bytes_total: Some(1024),
             speed_bytes_per_sec: 4096,
+            downloaded_delta: 512,
+            is_checking: false,
         }));
         assert_eq!(service.list_downloads()[0].bytes_done(), 512);
         assert_eq!(service.list_downloads()[0].speed_bytes_per_sec(), 4096);
@@ -599,12 +627,53 @@ mod tests {
             id,
             final_path: PathBuf::from("downloads/archive.tar.gz"),
             bytes_total: 1024,
+            downloaded_delta: 512,
         });
         assert_eq!(
             service.list_downloads()[0].status(),
             DownloadStatus::Completed
         );
         assert_eq!(service.list_downloads()[0].bytes_done(), 1024);
+        assert_eq!(service.quota().http_down_bytes, 1024);
+    }
+
+    #[test]
+    fn quota_counts_only_actual_downloaded_bytes_not_preexisting_or_total_size() {
+        use std::path::PathBuf;
+
+        use crate::adapters::http::TransferProgress;
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_torrent_file_download(Path::new("/tmp/show.torrent"))
+            .expect("valid torrent");
+        service.start_download(id).expect("start");
+
+        // Re-verifying 5_000_000 existing bytes on disk must record 0 quota.
+        service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 5_000_000,
+            bytes_total: Some(10_000_000),
+            speed_bytes_per_sec: 12_345,
+            downloaded_delta: 0,
+            is_checking: true,
+        }));
+        assert_eq!(
+            service.list_downloads()[0].status(),
+            DownloadStatus::Checking
+        );
+        assert_eq!(service.list_downloads()[0].speed_bytes_per_sec(), 0);
+        assert_eq!(service.quota().total_bytes(), 0);
+
+        // Actual transfer fetches 100 bytes; completing a 10MB torrent must count only 100 B.
+        service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: PathBuf::from("downloads/show"),
+            bytes_total: 10_000_000,
+            downloaded_delta: 100,
+        });
+        assert_eq!(service.quota().torrent_down_bytes, 100);
+        assert_eq!(service.quota().total_bytes(), 100);
     }
 
     #[test]

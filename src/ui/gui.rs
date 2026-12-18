@@ -590,6 +590,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                                     id,
                                     bytes_done,
                                     resume_meta: HttpResumeMeta::default(),
+                                    downloaded_delta: 0,
                                 })
                                 .await;
                             break;
@@ -603,6 +604,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
                                 bytes_done: snap.bytes_done,
                                 bytes_total: Some(snap.bytes_total),
                                 speed_bytes_per_sec: snap.download_speed_bps,
+                                downloaded_delta: 0,
+                                is_checking: snap.is_checking,
                             }));
                             if snap.finished {
                                 if seeding_policy == SeedingPolicy::StopOnCompletion {
@@ -613,6 +616,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
                                         id,
                                         final_path: save_dir.join(&name),
                                         bytes_total: snap.bytes_total,
+                                        downloaded_delta: 0,
                                     })
                                     .await;
                                 break;
@@ -794,7 +798,7 @@ impl<S: DownloadStore> RustorrentApp<S> {
             .find(|dl| dl.id() == selected_id)
         {
             match dl.status() {
-                DownloadStatus::Downloading => {
+                DownloadStatus::Downloading | DownloadStatus::Checking => {
                     *pending_action = Some(UiAction::Pause(selected_id));
                 }
                 DownloadStatus::Queued
@@ -1186,6 +1190,11 @@ fn render_modal_file_list(ui: &mut egui::Ui, preview: &mut PendingTorrentPreview
 
 fn status_badge_style(status: DownloadStatus) -> (&'static str, egui::Color32, egui::Color32) {
     match status {
+        DownloadStatus::Checking => (
+            "CHECKING",
+            egui::Color32::WHITE,
+            egui::Color32::from_rgb(8, 145, 178),
+        ),
         DownloadStatus::Downloading => (
             "DOWNLOADING",
             egui::Color32::WHITE,
@@ -1236,7 +1245,7 @@ fn render_row_context_menu(
     pending_action: &mut Option<UiAction>,
 ) {
     match dl.status() {
-        DownloadStatus::Downloading => {
+        DownloadStatus::Downloading | DownloadStatus::Checking => {
             if ui.button("Pause").clicked() {
                 *pending_action = Some(UiAction::Pause(dl.id()));
                 ui.close();
@@ -1285,7 +1294,7 @@ fn render_start_pause_button(
                 *pending_action = Some(UiAction::Start(dl.id()));
             }
         }
-        DownloadStatus::Downloading => {
+        DownloadStatus::Downloading | DownloadStatus::Checking => {
             if ui.button("Pause").clicked() {
                 *pending_action = Some(UiAction::Pause(dl.id()));
             }
@@ -1865,6 +1874,8 @@ mod tests {
             bytes_done: 1200,
             bytes_total: Some(5000),
             speed_bytes_per_sec: 1000,
+            downloaded_delta: 1200,
+            is_checking: false,
         }));
 
         let mut app = RustorrentApp::new(service);

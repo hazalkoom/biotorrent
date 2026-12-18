@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentShared, Session,
-    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, torrent_from_bytes,
+    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
 };
 
 use crate::domain::{DownloadId, TorrentFileEntry, sanitize_filename};
@@ -39,10 +39,14 @@ pub struct TorrentMetadata {
 pub struct TorrentStatsSnapshot {
     /// Local Rustorrent download identifier.
     pub download_id: DownloadId,
-    /// Verified payload bytes downloaded so far.
+    /// Verified payload bytes present on disk (selected files/pieces).
     pub bytes_done: u64,
     /// Total expected payload bytes.
     pub bytes_total: u64,
+    /// Cumulative network bytes fetched over peer connections during this session.
+    pub fetched_bytes: u64,
+    /// True while verifying existing payload pieces on disk before transferring.
+    pub is_checking: bool,
     /// Current download rate in bytes per second.
     pub download_speed_bps: u64,
     /// Current upload/seeding rate in bytes per second.
@@ -324,19 +328,23 @@ impl TorrentAdapter {
         let handle = self.session.get(rqbit_id.into())?;
         let stats = handle.stats();
 
-        let (download_speed_bps, upload_speed_bps, peers_live) = match &stats.live {
+        let (download_speed_bps, upload_speed_bps, peers_live, fetched_bytes) = match &stats.live {
             Some(live) => (
                 live.download_speed.as_bytes(),
                 live.upload_speed.as_bytes(),
                 live.snapshot.peer_stats.live,
+                live.snapshot.fetched_bytes,
             ),
-            None => (0, 0, 0),
+            None => (0, 0, 0, 0),
         };
+        let is_checking = matches!(stats.state, TorrentStatsState::Initializing { .. });
 
         Some(TorrentStatsSnapshot {
             download_id: id,
             bytes_done: stats.progress_bytes,
             bytes_total: stats.total_bytes,
+            fetched_bytes,
+            is_checking,
             download_speed_bps,
             upload_speed_bps,
             peers_live: peers_live as usize,

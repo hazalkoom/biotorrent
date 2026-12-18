@@ -146,11 +146,14 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
             bytes_done: 500,
             bytes_total: Some(1000),
             speed_bytes_per_sec: 1000,
+            downloaded_delta: 500,
+            is_checking: false,
         }));
         service.apply_transfer_event(&TransferEvent::Completed {
             id,
             final_path: PathBuf::from("downloads/file.bin"),
             bytes_total: 1000,
+            downloaded_delta: 500,
         });
         assert_eq!(service.quota().http_down_bytes, 1000);
     }
@@ -262,6 +265,47 @@ fn removing_torrent_cascades_torrent_selection_deletion() {
     {
         let store = SqliteStore::open(&db_path).expect("reopen db");
         assert_eq!(store.load_torrent_selection(id), None);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persist_all_and_reopen_restores_exact_progress_percentage_and_checking_recovery() {
+    let (dir, db_path) = temp_db_path("persist-all-progress");
+
+    let id = {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        let id = service
+            .add_torrent_file_download(std::path::Path::new("/tmp/movie.torrent"))
+            .expect("add torrent");
+        service.start_download(id).expect("start");
+        service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 750_000,
+            bytes_total: Some(1_000_000),
+            speed_bytes_per_sec: 0,
+            downloaded_delta: 0,
+            is_checking: true,
+        }));
+        service.persist_all();
+        id
+    };
+
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let service = AppService::new(store);
+        let dl = service
+            .list_downloads()
+            .iter()
+            .find(|d| d.id() == id)
+            .expect("task present");
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), 750_000);
+        assert_eq!(dl.bytes_total(), Some(1_000_000));
+        assert!((dl.progress_fraction().expect("fraction") - 0.75).abs() < 0.001);
+        assert_eq!(service.quota().total_bytes(), 0);
     }
 
     let _ = std::fs::remove_dir_all(&dir);
