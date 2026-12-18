@@ -12,11 +12,11 @@ from pathlib import Path
 BENCH_CEILINGS_NS: dict[str, float] = {
     "sanitize_filename": 1000.0,
     "inspect_torrent_bytes": 10000.0,
-    "evaluate_schedules": 40.0,
-    "quota_tracker_record_and_eval": 30.0,
-    "native_messaging_frame_roundtrip": 6000.0,
-    "parse_content_range": 500.0,
-    "render_summary": 10000.0,
+    "evaluate_schedules": 30.0,
+    "quota_tracker_record_and_eval": 20.0,
+    "native_messaging_frame_roundtrip": 4500.0,
+    "parse_content_range": 250.0,
+    "render_summary": 4500.0,
 }
 
 # Patterns banned in production Rust source (outside #[cfg(test)] and comments).

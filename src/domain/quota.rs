@@ -205,7 +205,12 @@ impl QueuePolicy {
     pub fn next_to_start(&self, downloads: &[Download]) -> Vec<DownloadId> {
         let active_count = downloads
             .iter()
-            .filter(|d| d.status() == DownloadStatus::Downloading)
+            .filter(|d| {
+                matches!(
+                    d.status(),
+                    DownloadStatus::Downloading | DownloadStatus::Checking
+                )
+            })
             .count();
         let available_slots = self.max_concurrent.saturating_sub(active_count);
         if available_slots == 0 {

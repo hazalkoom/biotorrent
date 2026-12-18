@@ -2,6 +2,15 @@
 
 All notable user-facing changes to **BioTorrent** are documented in this file.
 
+## [v1.0.5] - 2026-12-18
+
+### Fixed
+- **Accurate Monthly Quota Counter:** Session/month usage now counts strictly newly received network bytes (`downloaded_delta` via HTTP chunk reads and `librqbit` `fetched_bytes`), never pre-existing partial files or full torrent size estimates.
+- **Exact Resume Progress on Reopen:** Download progress (`bytes_done`, `bytes_total`) and quota counters flush periodically (every 2 seconds) and in `on_exit()` before exit, restoring exact progress bars and percentages after reopening the app.
+- **Live Checking Progress:** Fast torrent verification displays a dedicated `CHECKING` status badge, `"Checking existing files..."`, and live `Checking X.X%` progress bar polled every 150ms while keeping download speed at `0 B/s`.
+- **Single-Window Windows Launch:** Enabled `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release builds launch cleanly without an empty black console window behind the app.
+- **Tighter Performance & Size Ceilings:** Capped binary/package size budgets within +3% of `v1.0.4` across Linux (`<= 18.50 MiB`), macOS (`<= 12.35 MiB`), and Windows (`<= 11.15 MiB` binary, `<= 5.27 MiB` zip, `<= 5.77 MiB` setup `.exe`) alongside narrowed microbenchmark ceilings.
+
 ## [v1.0.4] - 2026-12-17
 
 ### Added

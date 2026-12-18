@@ -59,6 +59,8 @@ impl fmt::Display for DownloadKind {
 pub enum DownloadStatus {
     /// Waiting in the queue for an active transfer slot.
     Queued,
+    /// Verifying existing payload pieces on disk before resuming active transfers.
+    Checking,
     /// Actively transferring payload bytes.
     Downloading,
     /// Temporarily halted by user or quota/schedule policy; can be resumed.
@@ -75,6 +77,7 @@ impl fmt::Display for DownloadStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Queued => write!(f, "Queued"),
+            Self::Checking => write!(f, "Checking"),
             Self::Downloading => write!(f, "Downloading"),
             Self::Paused => write!(f, "Paused"),
             Self::Completed => write!(f, "Completed"),
@@ -499,6 +502,16 @@ impl Download {
         self.speed_bytes_per_sec = speed_bytes_per_sec;
     }
 
+    /// Updates whether the task is verifying existing pieces on disk before transferring.
+    pub fn set_checking(&mut self, checking: bool) {
+        if checking {
+            self.status = DownloadStatus::Checking;
+            self.speed_bytes_per_sec = 0;
+        } else if self.status == DownloadStatus::Checking {
+            self.status = DownloadStatus::Downloading;
+        }
+    }
+
     /// Marks the task as [`DownloadStatus::Completed`] and clears transient speed/error state.
     pub fn mark_completed(&mut self, final_bytes: u64) {
         self.bytes_done = final_bytes;
@@ -550,7 +563,7 @@ impl Download {
     /// Returns [`DomainError::InvalidTransition`] from any other status.
     pub fn pause(&mut self) -> Result<(), DomainError> {
         match self.status {
-            DownloadStatus::Downloading | DownloadStatus::Queued => {
+            DownloadStatus::Downloading | DownloadStatus::Checking | DownloadStatus::Queued => {
                 self.speed_bytes_per_sec = 0;
                 self.status = DownloadStatus::Paused;
                 Ok(())
@@ -565,8 +578,8 @@ impl Download {
     /// Transitions the task into [`DownloadStatus::Stopped`] while keeping it in the list.
     ///
     /// Unlike `remove`, stopping halts transfer activity without deleting task metadata or files.
-    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Downloading`], or
-    /// [`DownloadStatus::Paused`].
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Checking`],
+    /// [`DownloadStatus::Downloading`], or [`DownloadStatus::Paused`].
     ///
     /// # Errors
     ///
@@ -574,7 +587,10 @@ impl Download {
     /// or failed.
     pub fn stop(&mut self) -> Result<(), DomainError> {
         match self.status {
-            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {
+            DownloadStatus::Queued
+            | DownloadStatus::Checking
+            | DownloadStatus::Downloading
+            | DownloadStatus::Paused => {
                 self.speed_bytes_per_sec = 0;
                 self.status = DownloadStatus::Stopped;
                 Ok(())
@@ -953,5 +969,28 @@ mod tests {
         assert_eq!(format_eta(0, Some(125 * 100), 100), "2m 05s");
         assert_eq!(format_eta(0, Some(7_380 * 10), 10), "2h 03m");
         assert_eq!(format_eta(0, Some(180_000), 1), "2d 02h");
+    }
+
+    #[test]
+    fn checking_transitions_between_downloading_paused_and_stopped() {
+        let mut dl = Download::new(DownloadId::new(1), "ubuntu.iso", DownloadKind::Torrent)
+            .expect("valid name");
+        dl.start().expect("start");
+        dl.update_progress(250, Some(1000), 500);
+        dl.set_checking(true);
+        assert_eq!(dl.status(), DownloadStatus::Checking);
+        assert_eq!(dl.speed_bytes_per_sec(), 0);
+
+        dl.set_checking(false);
+        assert_eq!(dl.status(), DownloadStatus::Downloading);
+
+        dl.set_checking(true);
+        dl.pause().expect("pause from checking");
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+
+        dl.start().expect("restart");
+        dl.set_checking(true);
+        dl.stop().expect("stop from checking");
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
     }
 }

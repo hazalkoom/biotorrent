@@ -45,5 +45,5 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr(zi, f.read())
 ' "$(basename "$STAGE")" "$(basename "$ARCHIVE")")
 (cd dist && sha256sum "$(basename "$ARCHIVE")" > SHA256SUMS-linux.txt)
-python3 scripts/check-budgets.py size --file "$ARCHIVE" --max-mib 19.50
+python3 scripts/check-budgets.py size --file "$ARCHIVE" --max-mib 18.50
 echo "Packaged: $ARCHIVE"

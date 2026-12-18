@@ -1,0 +1,105 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3348 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 58 -- v1.0.5 Fixes and Release Notes) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 58 -- v1.0.5 Fixes Summary & Release Notes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide recaps the five targeted reliability, UI, and budget improvements shipped in BioTorrent) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (v1.0.5.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Monthly Quota: Downloaded Bytes Only) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (Instead of subtracting bytes_total - prev \(which overcounted partially selected torrents or re-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (checked existing disk bytes\), BioTorrent now passes downloaded_delta: u64 from actual HTTP chunk) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 515.9 Td (reads and BitTorrent fetched_bytes wire counters directly into AppService::apply_transfer_event.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 482.9 Td (2. Persistent Resume Percentage Across Restarts) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 470.0 m 558.0 470.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 457.0 Td (Closing the app mid-download now invokes on_exit\(\) \(cancel + drain_transfer_events + persist_all\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 443.0 Td (backed by a 2-second periodic SQLite WAL flush while transfers run. Reopening BioTorrent immediately) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 429.0 Td (renders the saved bytes_done and percentage.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 396.0 Td (3. Fast Live Checking X.X% Progress) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 383.1 m 558.0 383.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 370.1 Td (When librqbit reports TorrentStatsState::Initializing, DownloadStatus::Checking switches the poll) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 356.1 Td (interval to 150ms, suppresses fake speed readouts, displays a cyan CHECKING badge, and renders) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 342.1 Td (Checking X.X% directly inside the progress bar.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 309.1 Td (4. Single Window on Windows) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 296.2 m 558.0 296.2 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 283.2 Td (Adding #![cfg_attr\(not\(debug_assertions\), windows_subsystem = "windows"\)] suppresses the stray) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 269.2 Td (Windows console subsystem window in release builds while preserving debug console output during) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 255.2 Td (local cargo run.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 222.2 Td (5. Tightened Size Ceilings \(+3%\) & Benchmark Caps) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 209.4 m 558.0 209.4 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 196.4 Td (All binary and distribution package limits are locked within +3% of v1.0.4, enforced on Linux,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 182.4 Td (macOS, Windows CI, and release packagers.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003685 00000 n 
+0000003831 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3880
+%%EOF

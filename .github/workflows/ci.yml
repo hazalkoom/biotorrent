@@ -185,12 +185,12 @@ jobs:
 
       - name: Enforce release binary size budget (Linux)
         if: runner.os == 'Linux'
-        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 48.0
+        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 18.50
 
       - name: Enforce release binary size budget (macOS)
         if: runner.os == 'macOS'
-        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 35.0
+        run: python3 scripts/check-budgets.py size --file target/release/biotorrent --max-mib 12.35
 
       - name: Enforce release binary size budget (Windows)
         if: runner.os == 'Windows'
-        run: python scripts/check-budgets.py size --file target/release/biotorrent.exe --max-mib 16.0
+        run: python scripts/check-budgets.py size --file target/release/biotorrent.exe --max-mib 11.15

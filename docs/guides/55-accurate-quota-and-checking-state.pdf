@@ -1,0 +1,135 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4762 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 55 -- Accurate Quota and Checking Lifecycle State) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 55 -- Accurate Downloaded-Only Quota &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (DownloadStatus::Checking) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide explains how BioTorrent fixes inflated monthly quota numbers and introduces a first-class) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (Checking lifecycle state for piece verification.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 549.5 Td (1. Why Monthly Quota Previously Overcounted) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 536.6 m 558.0 536.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 523.6 Td (Previously, AppService::apply_transfer_event estimated transferred bytes by subtracting bytes_done -) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.6 Td (prev and bytes_total - prev. That caused two subtle bugs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 487.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (When resuming an existing torrent \(or re-checking files on disk\), progress_bytes jumped) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (immediately from 0 to whatever was already on disk, falsely counting already-downloaded files) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 459.6 Td (against the monthly quota.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 443.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 443.6 Td (When completing a partial torrent \(Completed { bytes_total }\), subtracting from 0 or an unaligned) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 429.6 Td (prev counted the full torrent size instead of only the newly fetched network bytes.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 398.6 Td (2. Counting Only Actual Network Bytes \(downloaded_delta\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 385.8 m 558.0 385.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 372.8 Td (TransferProgress, TransferEvent::Paused, and TransferEvent::Completed now carry an explicit) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 358.8 Td (downloaded_delta: u64 field:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 336.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 336.8 Td (HTTP adapter \(src/adapters/http/mod.rs\): Increments unreported_downloaded strictly when) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 322.8 Td (response.chunk\(\) returns new bytes from the network--pre-existing .part file bytes are never) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 308.8 Td (added.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 292.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 292.8 Td (BitTorrent adapter \(src/adapters/torrent/mod.rs\): Exposes fetched_bytes from librqbit's) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 278.8 Td (LiveStats.snapshot.fetched_bytes, which measures actual wire traffic received from peers \(never) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 264.8 Td (re-checked disk bytes\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 248.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 248.8 Td (Application service \(src/application/mod.rs\): apply_transfer_event calls self.quota.record\(kind,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 234.8 Td (TrafficDirection::Download, delta\) solely using downloaded_delta.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 203.8 Td (3. DownloadStatus::Checking & Crash Recovery) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 190.9 m 558.0 190.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 177.9 Td (DownloadStatus::Checking represents fast piece verification \(librqbit) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 163.9 Td (TorrentStatsState::Initializing\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 141.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 141.9 Td (Speed is clamped to 0 while checking so ETA and total speed remain honest.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 125.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 125.9 Td (Users can pause or stop directly from Checking, and QueuePolicy counts Checking toward active) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 111.9 Td (slots.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 95.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 95.9 Td (SQLite crash recovery \(recover_interrupted_downloads\) recovers both 'Downloading' and 'Checking') Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 81.9 Td (to 'Paused' while preserving bytes_done and bytes_total.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000005099 00000 n 
+0000005245 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5294
+%%EOF

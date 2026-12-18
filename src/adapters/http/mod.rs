@@ -36,12 +36,16 @@ pub struct HttpResumeMeta {
 pub struct TransferProgress {
     /// Local task identifier.
     pub id: DownloadId,
-    /// Total payload bytes written to the `.part` file so far.
+    /// Total payload bytes written to the `.part` file or verified on disk so far.
     pub bytes_done: u64,
     /// Expected total bytes if known.
     pub bytes_total: Option<u64>,
     /// Instantaneous transfer rate in bytes per second.
     pub speed_bytes_per_sec: u64,
+    /// Actual network payload bytes received since the previous event (never pre-existing disk bytes).
+    pub downloaded_delta: u64,
+    /// True while verifying existing pieces on disk before transferring.
+    pub is_checking: bool,
 }
 
 /// Events emitted by [`HttpDownloader::download`] over a bounded `mpsc` channel.
@@ -57,6 +61,8 @@ pub enum TransferEvent {
         final_path: PathBuf,
         /// Total bytes written to the final file.
         bytes_total: u64,
+        /// Final unreported network payload delta in bytes.
+        downloaded_delta: u64,
     },
     /// Transfer was paused via cancellation signal; `.part` file is preserved for resume.
     Paused {
@@ -66,6 +72,8 @@ pub enum TransferEvent {
         bytes_done: u64,
         /// Validators to send on the next resume attempt.
         resume_meta: HttpResumeMeta,
+        /// Final unreported network payload delta in bytes.
+        downloaded_delta: u64,
     },
     /// Transfer failed due to invalid URL, HTTP error status, I/O error, or truncated body.
     Failed {
@@ -299,6 +307,7 @@ impl HttpDownloader {
 
         let mut last_tick = Instant::now();
         let mut bytes_since_tick: u64 = 0;
+        let mut unreported_downloaded: u64 = 0;
         let mut pace_start = Instant::now();
         let mut bytes_in_pace_window: u64 = 0;
 
@@ -309,6 +318,7 @@ impl HttpDownloader {
                     id,
                     bytes_done,
                     resume_meta: next_meta,
+                    downloaded_delta: unreported_downloaded,
                 };
             }
 
@@ -320,6 +330,7 @@ impl HttpDownloader {
                             id,
                             bytes_done,
                             resume_meta: next_meta,
+                            downloaded_delta: unreported_downloaded,
                         };
                     }
                 }
@@ -335,6 +346,7 @@ impl HttpDownloader {
                             let len = chunk.len() as u64;
                             bytes_done = bytes_done.saturating_add(len);
                             bytes_since_tick = bytes_since_tick.saturating_add(len);
+                            unreported_downloaded = unreported_downloaded.saturating_add(len);
                             bytes_in_pace_window = bytes_in_pace_window.saturating_add(len);
 
                             if let Some(limit_bps) = rate_limit_rx.and_then(|rx| *rx.borrow())
@@ -354,6 +366,7 @@ impl HttpDownloader {
                                                     id,
                                                     bytes_done,
                                                     resume_meta: next_meta,
+                                                    downloaded_delta: unreported_downloaded,
                                                 };
                                             }
                                         }
@@ -370,12 +383,20 @@ impl HttpDownloader {
                             if elapsed >= Duration::from_millis(150) {
                                 let secs = elapsed.as_secs_f64().max(0.001);
                                 let speed = (bytes_since_tick as f64 / secs) as u64;
-                                let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
-                                    id,
-                                    bytes_done,
-                                    bytes_total: expected_total,
-                                    speed_bytes_per_sec: speed,
-                                }));
+                                let delta = std::mem::take(&mut unreported_downloaded);
+                                if events_tx
+                                    .try_send(TransferEvent::Progress(TransferProgress {
+                                        id,
+                                        bytes_done,
+                                        bytes_total: expected_total,
+                                        speed_bytes_per_sec: speed,
+                                        downloaded_delta: delta,
+                                        is_checking: false,
+                                    }))
+                                    .is_err()
+                                {
+                                    unreported_downloaded = unreported_downloaded.saturating_add(delta);
+                                }
                                 last_tick = Instant::now();
                                 bytes_since_tick = 0;
                             }
@@ -422,6 +443,7 @@ impl HttpDownloader {
             id,
             final_path,
             bytes_total: bytes_done,
+            downloaded_delta: unreported_downloaded,
         }
     }
 }

@@ -530,7 +530,7 @@ fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
 
     let interrupted_ids: Vec<i64> = {
         let mut stmt = tx
-            .prepare("SELECT id FROM downloads WHERE status = 'Downloading'")
+            .prepare("SELECT id FROM downloads WHERE status IN ('Downloading', 'Checking')")
             .map_err(|err| format!("failed to query interrupted downloads: {err}"))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, i64>(0))
@@ -545,7 +545,7 @@ fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
     if !interrupted_ids.is_empty() {
         let now = now_epoch_ms();
         tx.execute(
-            "UPDATE downloads SET status = 'Paused', updated_at = ?1 WHERE status = 'Downloading'",
+            "UPDATE downloads SET status = 'Paused', updated_at = ?1 WHERE status IN ('Downloading', 'Checking')",
             params![now],
         )
         .map_err(|err| format!("failed to recover interrupted downloads: {err}"))?;
@@ -641,6 +641,7 @@ fn str_to_kind(raw: &str) -> Result<DownloadKind, String> {
 const fn status_to_str(status: DownloadStatus) -> &'static str {
     match status {
         DownloadStatus::Queued => "Queued",
+        DownloadStatus::Checking => "Checking",
         DownloadStatus::Downloading => "Downloading",
         DownloadStatus::Paused => "Paused",
         DownloadStatus::Completed => "Completed",
@@ -652,6 +653,7 @@ const fn status_to_str(status: DownloadStatus) -> &'static str {
 fn str_to_status(raw: &str) -> Result<DownloadStatus, String> {
     match raw {
         "Queued" => Ok(DownloadStatus::Queued),
+        "Checking" => Ok(DownloadStatus::Checking),
         "Downloading" => Ok(DownloadStatus::Downloading),
         "Paused" => Ok(DownloadStatus::Paused),
         "Completed" => Ok(DownloadStatus::Completed),

@@ -13,6 +13,9 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "target\release\biotorrent.exe" "$stage\biotorrent.exe"
 Copy-Item "README.md" "$stage\README.md"
 & "$stage\biotorrent.exe" --print-windows-reg | Out-File -Encoding ascii "$stage\register-handlers.reg"
+if ((Get-Item "$stage\register-handlers.reg").Length -le 0) {
+    throw "FAIL: biotorrent.exe --print-windows-reg produced empty output"
+}
 
 if (Test-Path $archive) { Remove-Item -Force $archive }
 Compress-Archive -Path "$stage\*" -DestinationPath $archive
@@ -28,20 +31,20 @@ if ($iscc) {
 }
 
 $zipSizeMiB = [Math]::Round((Get-Item $archive).Length / 1MB, 2)
-if ($zipSizeMiB -gt 5.80) {
-    throw "FAIL [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+if ($zipSizeMiB -gt 5.27) {
+    throw "FAIL [size]: $archive is $zipSizeMiB MiB (budget <= 5.27 MiB)"
 }
-Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.27 MiB)"
 
 $hashLines = @()
 $zipHash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 $hashLines += "$zipHash  $(Split-Path -Leaf $archive)"
 if (Test-Path $installer) {
     $exeSizeMiB = [Math]::Round((Get-Item $installer).Length / 1MB, 2)
-    if ($exeSizeMiB -gt 6.50) {
-        throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
+    if ($exeSizeMiB -gt 5.77) {
+        throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 5.77 MiB)"
     }
-    Write-Host "PASS [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
+    Write-Host "PASS [size]: $installer is $exeSizeMiB MiB (budget <= 5.77 MiB)"
     $exeHash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
     $hashLines += "$exeHash  $(Split-Path -Leaf $installer)"
 }
