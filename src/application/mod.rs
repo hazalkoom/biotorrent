@@ -430,6 +430,15 @@ impl<S: DownloadStore> AppService<S> {
         self.store.load_torrent_selection(id)
     }
 
+    /// Updates and persists the expected total byte count for `id` (for example after changing
+    /// selected files inside a multi-file torrent).
+    pub fn update_download_total(&mut self, id: DownloadId, bytes_total: Option<u64>) {
+        if let Some(dl) = self.store.get_mut(id) {
+            dl.update_progress(dl.bytes_done(), bytes_total, dl.speed_bytes_per_sec());
+            self.store.persist(id);
+        }
+    }
+
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].
     ///
     /// # Errors

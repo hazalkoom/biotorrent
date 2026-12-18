@@ -118,6 +118,8 @@ enum UiAction {
     ConfirmRemove(RemoveMode),
     CancelRemove,
     Select(DownloadId),
+    ToggleTorrentFile(DownloadId, usize, bool),
+    SetAllTorrentFiles(DownloadId, bool),
     OpenFolder,
 }
 
@@ -356,7 +358,10 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     .filter(|entry| entry.selected)
                     .map(|entry| entry.index)
                     .collect();
+                let selected_summary = summarize_torrent_files(&preview.files);
                 self.service.save_torrent_selection(id, &selected_indices);
+                self.service
+                    .update_download_total(id, Some(selected_summary.selected_bytes));
                 self.torrent_files.insert(id, preview.files);
                 self.new_name.clear();
                 self.last_error = None;
@@ -378,6 +383,52 @@ impl<S: DownloadStore> RustorrentApp<S> {
     /// Returns the stored file list for a `.torrent` task, if available.
     pub fn torrent_files(&self, id: DownloadId) -> Option<&[TorrentFileEntry]> {
         self.torrent_files.get(&id).map(Vec::as_slice)
+    }
+
+    /// Toggles selection (`Download` vs. `Skip`) for a single file inside a `.torrent` task,
+    /// persisting the updated file list and updating the live `librqbit` session when active.
+    pub fn toggle_torrent_file(&mut self, id: DownloadId, file_index: usize, download: bool) {
+        let Some(entries) = self.torrent_files.get_mut(&id) else {
+            return;
+        };
+        if let Some(entry) = entries.iter_mut().find(|e| e.index == file_index) {
+            entry.selected = download;
+            self.sync_torrent_file_selection(id);
+        }
+    }
+
+    /// Selects or skips every file in a `.torrent` task cleanly in one action.
+    pub fn set_all_torrent_files(&mut self, id: DownloadId, download: bool) {
+        let Some(entries) = self.torrent_files.get_mut(&id) else {
+            return;
+        };
+        for entry in entries {
+            entry.selected = download;
+        }
+        self.sync_torrent_file_selection(id);
+    }
+
+    fn sync_torrent_file_selection(&mut self, id: DownloadId) {
+        let Some(entries) = self.torrent_files.get(&id) else {
+            return;
+        };
+        let selected_indices: Vec<usize> = entries
+            .iter()
+            .filter(|e| e.selected)
+            .map(|e| e.index)
+            .collect();
+        let summary = summarize_torrent_files(entries);
+        self.service.save_torrent_selection(id, &selected_indices);
+        self.service
+            .update_download_total(id, Some(summary.selected_bytes));
+
+        if let (Some(adapter), Some(runtime)) = (self.torrent_adapter.get().cloned(), &self.runtime)
+            && adapter.is_managed(id)
+        {
+            runtime.spawn(async move {
+                let _ = adapter.update_selected_files(id, &selected_indices).await;
+            });
+        }
     }
 
     /// Updates the live global download speed cap (`bytes/sec`, or `None` for unlimited).
@@ -850,6 +901,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
             UiAction::Select(id) => {
                 self.selected_id = Some(id);
             }
+            UiAction::ToggleTorrentFile(id, file_index, download) => {
+                self.toggle_torrent_file(id, file_index, download);
+            }
+            UiAction::SetAllTorrentFiles(id, download) => {
+                self.set_all_torrent_files(id, download);
+            }
             UiAction::OpenFolder => {
                 let target = Path::new(self.save_dir_input.trim());
                 if let Err(err) = open_folder_in_file_manager(target) {
@@ -1135,68 +1192,92 @@ impl<S: DownloadStore> RustorrentApp<S> {
         };
 
         egui::Panel::right("details")
-            .default_size(270.0)
+            .default_size(390.0)
             .show(ui, |ui| {
+                ui.add_space(4.0);
                 ui.heading("Details");
                 ui.separator();
-                ui.label(format!("ID: {}", selected.id()));
-                ui.label(format!("Name: {}", selected.name()));
+                ui.strong(selected.name());
                 if let Some(url) = selected.source_url() {
-                    ui.label(format!("URL: {url}"));
+                    ui.small(url);
                 }
-                ui.label(format!("Type: {}", selected.kind()));
-                ui.label(format!("Status: {}", selected.status()));
-
-                let total_label = selected
-                    .bytes_total()
-                    .map_or_else(|| String::from("unknown"), format_bytes);
-                ui.label(format!(
-                    "Progress: {} / {total_label}",
-                    format_bytes(selected.bytes_done())
-                ));
+                ui.label(format!("{}  ·  {}", selected.kind(), selected.status()));
                 ui.label(format!(
                     "Speed: {}/s",
                     format_bytes(selected.speed_bytes_per_sec())
                 ));
                 if selected.kind() == DownloadKind::Torrent {
-                    self.render_torrent_details(ui, selected.id());
-                }
-                if let Some(frac) = selected.progress_fraction() {
-                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    self.render_torrent_details(ui, selected.id(), pending_action);
+                } else {
+                    let total_label = selected
+                        .bytes_total()
+                        .map_or_else(|| String::from("unknown"), format_bytes);
+                    ui.label(format!(
+                        "Size: {} / {total_label}",
+                        format_bytes(selected.bytes_done())
+                    ));
+                    if let Some(frac) = selected.progress_fraction() {
+                        ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    }
                 }
                 if let Some(err) = selected.last_error() {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    ui.colored_label(egui::Color32::from_rgb(239, 68, 68), err);
                 }
 
                 self.render_details_controls(ui, selected, pending_action);
             });
     }
 
-    fn render_torrent_details(&self, ui: &mut egui::Ui, id: DownloadId) {
+    fn render_torrent_details(
+        &self,
+        ui: &mut egui::Ui,
+        id: DownloadId,
+        pending_action: &mut Option<UiAction>,
+    ) {
         let (peers, up_bps) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
-        ui.label(format!("Peers (live): {peers}"));
-        ui.label(format!("Upload speed: {}/s", format_bytes(up_bps)));
-        if let Some(files) = self.torrent_files.get(&id) {
-            let selected_count = files.iter().filter(|f| f.selected).count();
-            ui.separator();
-            ui.label(format!(
-                "Files ({selected_count} / {} selected):",
-                files.len()
-            ));
-            egui::ScrollArea::vertical()
-                .id_salt("details_torrent_files")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for entry in files {
-                        let mark = if entry.selected { "[x]" } else { "[ ]" };
-                        ui.label(format!(
-                            "{mark} {} ({})",
-                            entry.relative_path,
-                            format_bytes(entry.length_bytes)
-                        ));
-                    }
-                });
-        }
+        ui.label(format!(
+            "Peers: {peers}  ·  Upload: {}/s",
+            format_bytes(up_bps)
+        ));
+        let Some(files) = self.torrent_files.get(&id) else {
+            return;
+        };
+
+        let summary = summarize_torrent_files(files);
+        ui.separator();
+        ui.label(format!(
+            "Full Torrent: {} ({} files)",
+            format_bytes(summary.full_bytes),
+            summary.total_count
+        ));
+        ui.strong(format!(
+            "Selected to Download: {} ({} files)",
+            format_bytes(summary.selected_bytes),
+            summary.selected_count
+        ));
+        ui.horizontal(|ui| {
+            if ui.button("Download All").clicked() {
+                *pending_action = Some(UiAction::SetAllTorrentFiles(id, true));
+            }
+            if ui.button("Skip All").clicked() {
+                *pending_action = Some(UiAction::SetAllTorrentFiles(id, false));
+            }
+        });
+        ui.separator();
+
+        let file_prog = self.torrent_file_progress.get(&id);
+        egui::ScrollArea::vertical()
+            .id_salt("details_torrent_files")
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for entry in files {
+                    let done_bytes = file_prog
+                        .and_then(|v| v.get(entry.index).copied())
+                        .unwrap_or(0)
+                        .min(entry.length_bytes);
+                    render_torrent_file_row(ui, id, entry, done_bytes, pending_action);
+                }
+            });
     }
 
     fn render_details_controls(
@@ -1446,6 +1527,54 @@ fn render_row_context_menu(
         *pending_action = Some(UiAction::RequestRemove(dl.id()));
         ui.close();
     }
+}
+
+fn render_torrent_file_row(
+    ui: &mut egui::Ui,
+    id: DownloadId,
+    entry: &TorrentFileEntry,
+    done_bytes: u64,
+    pending_action: &mut Option<UiAction>,
+) {
+    let pct = if entry.length_bytes > 0 {
+        ((done_bytes as f64 / entry.length_bytes as f64) * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+    let state_label = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
+        "Completed"
+    } else if entry.selected {
+        "Selected"
+    } else {
+        "Skipped"
+    };
+
+    egui::Frame::group(ui.style())
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(&entry.relative_path);
+                    ui.small(format!(
+                        "{} / {} ({pct:.0}%)  ·  {state_label}",
+                        format_bytes(done_bytes),
+                        format_bytes(entry.length_bytes),
+                    ));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if entry.selected {
+                        if ui.button("Skip").clicked() {
+                            *pending_action =
+                                Some(UiAction::ToggleTorrentFile(id, entry.index, false));
+                        }
+                    } else if ui.button("Download").clicked() {
+                        *pending_action = Some(UiAction::ToggleTorrentFile(id, entry.index, true));
+                    }
+                });
+            });
+        });
+    ui.add_space(4.0);
 }
 
 fn render_start_pause_button(
@@ -2421,5 +2550,56 @@ mod tests {
         }]);
         assert_eq!(app.downloads()[0].status(), DownloadStatus::Paused);
         assert!(app.last_error().is_some_and(|e| e.contains("wg0")));
+    }
+
+    #[test]
+    fn toggle_torrent_file_updates_selection_persists_and_recomputes_selected_vs_full_size() {
+        let path = std::env::temp_dir().join(format!(
+            "biotorrent-live-toggle-{}.torrent",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent(
+                "SeasonPack",
+                &[("ep1.mkv", 2048), ("ep2.mkv", 4096), ("ep3.mkv", 1024)],
+            ),
+        )
+        .expect("write torrent");
+
+        let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
+        app.new_kind = DownloadKind::Torrent;
+        app.new_name = path.to_string_lossy().into_owned();
+        app.submit_new_download();
+
+        let preview = app.pending_torrent_mut().expect("preview");
+        preview.files[0].selected = true;
+        preview.files[1].selected = false;
+        preview.files[2].selected = false;
+        app.confirm_pending_torrent();
+
+        let id = app.downloads()[0].id();
+        app.cancel_task(id);
+        assert_eq!(app.downloads()[0].bytes_total(), Some(2048));
+
+        let initial_summary = summarize_torrent_files(app.torrent_files(id).expect("files"));
+        assert_eq!(initial_summary.full_bytes, 7168);
+        assert_eq!(initial_summary.selected_bytes, 2048);
+
+        // User clicks "Download" on ep2.mkv
+        app.toggle_torrent_file(id, 1, true);
+        assert_eq!(app.downloads()[0].bytes_total(), Some(2048 + 4096));
+        assert!(app.torrent_files(id).expect("files")[1].selected);
+
+        // User clicks "Skip" on ep1.mkv
+        app.toggle_torrent_file(id, 0, false);
+        assert_eq!(app.downloads()[0].bytes_total(), Some(4096));
+        assert!(!app.torrent_files(id).expect("files")[0].selected);
+
+        // User clicks "Download All"
+        app.set_all_torrent_files(id, true);
+        assert_eq!(app.downloads()[0].bytes_total(), Some(7168));
+
+        let _ = std::fs::remove_file(path);
     }
 }
