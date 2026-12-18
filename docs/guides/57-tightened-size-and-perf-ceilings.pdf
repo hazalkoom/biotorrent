@@ -1,0 +1,97 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3376 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 57 -- Tightened Size \(+3%\) and Benchmark Ceilings) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 57 -- Tightening Binary Size \(+3%\) and Benchmark Ceilings) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains why BioTorrent enforces a strict +1-3% ceiling over v1.0.4 on compiled binaries) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (and distribution packages, alongside realistic margins on nanosecond microbenchmarks.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Binary & Package Ceilings \(+3% Over v1.0.4\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (Binary byte sizes are deterministic: adding a dependency or bloat crate shows up immediately,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (regardless of CPU turbo boost or runner load. We capped every OS target and package archive tightly) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 515.9 Td (at ~3% above v1.0.4 actuals:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 493.9 Td (| Artifact | v1.0.4 Measured | New Hard Ceiling | Margin | | --- | --- | --- | --- | | Linux binary) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 479.9 Td (\(biotorrent\) | 17.95 MiB | <= 18.50 MiB | +3.0% | | macOS binary \(biotorrent\) | 11.97 MiB | <= 12.35) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 465.9 Td (MiB | +3.2% | | Windows binary \(biotorrent.exe\) | 10.82 MiB | <= 11.15 MiB | +3.0% | | Linux .zip) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 451.9 Td (package | 17.95 MiB | <= 18.50 MiB | +3.0% | | Windows .zip package | 5.11 MiB | <= 5.27 MiB | +3.1%) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 437.9 Td (| | Windows -setup.exe installer | 5.60 MiB | <= 5.77 MiB | +3.0% |) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 404.9 Td (2. Why Microbenchmarks Need Slightly Wider Jitter Headroom) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 392.0 m 558.0 392.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 379.0 Td (While deterministic binary sizes stay flat within ~1-3%, nanosecond timings \(e.g., 5 ns for) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 365.0 Td (quota_tracker_record_and_eval or 116 ns for parse_content_range\) fluctuate by 10-40% between shared) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 351.0 Td (GitHub Actions virtual CPUs and local laptops due to CPU frequency scaling and OS scheduling jitter.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 337.0 Td (Narrowing ceilings too tightly \(like 1%\) on sub-microsecond timers would cause random false CI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 323.0 Td (failures without catching real slowdowns.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 301.0 Td (Instead, we narrowed ceilings to clean tight thresholds \(30 ns, 20 ns, 250 ns, 4,500 ns, 10,000 ns\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 287.0 Td (that immediately catch algorithmic or allocation regressions while staying rock-solid across Linux,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 273.0 Td (macOS, and Windows runners.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003713 00000 n 
+0000003859 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3908
+%%EOF

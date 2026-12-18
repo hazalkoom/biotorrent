@@ -31,20 +31,20 @@ if ($iscc) {
 }
 
 $zipSizeMiB = [Math]::Round((Get-Item $archive).Length / 1MB, 2)
-if ($zipSizeMiB -gt 5.80) {
-    throw "FAIL [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+if ($zipSizeMiB -gt 5.27) {
+    throw "FAIL [size]: $archive is $zipSizeMiB MiB (budget <= 5.27 MiB)"
 }
-Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.80 MiB)"
+Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.27 MiB)"
 
 $hashLines = @()
 $zipHash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 $hashLines += "$zipHash  $(Split-Path -Leaf $archive)"
 if (Test-Path $installer) {
     $exeSizeMiB = [Math]::Round((Get-Item $installer).Length / 1MB, 2)
-    if ($exeSizeMiB -gt 6.50) {
-        throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
+    if ($exeSizeMiB -gt 5.77) {
+        throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 5.77 MiB)"
     }
-    Write-Host "PASS [size]: $installer is $exeSizeMiB MiB (budget <= 6.50 MiB)"
+    Write-Host "PASS [size]: $installer is $exeSizeMiB MiB (budget <= 5.77 MiB)"
     $exeHash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
     $hashLines += "$exeHash  $(Split-Path -Leaf $installer)"
 }
