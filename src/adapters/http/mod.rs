@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
 use url::Url;
 
+use crate::domain::network::validate_proxy_url;
 use crate::domain::{DownloadId, resolve_non_colliding_path, sanitize_filename};
 
 /// Validators and expected total size persisted across pause/resume cycles.
@@ -97,9 +98,36 @@ impl HttpDownloader {
     ///
     /// Returns an error string if the underlying TLS/HTTP client cannot be initialized.
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        Self::with_proxy(None)
+    }
+
+    /// Builds a configured [`HttpDownloader`] routing HTTP/HTTPS requests through `proxy_url`
+    /// when supplied.
+    ///
+    /// Fails closed if a `socks5://` proxy URL is supplied so HTTP transfers never bypass a
+    /// configured proxy policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `proxy_url` is invalid, uses `socks5://`, or client setup fails.
+    pub fn with_proxy(proxy_url: Option<&str>) -> Result<Self, String> {
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(10))
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(15));
+
+        if let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let normalized = validate_proxy_url(raw)?;
+            if normalized.starts_with("socks5://") || normalized.starts_with("socks5h://") {
+                return Err(String::from(
+                    "HTTP downloads require an http:// or https:// proxy URL (SOCKS5 proxy applies to BitTorrent); refusing to bypass proxy",
+                ));
+            }
+            let proxy = reqwest::Proxy::all(&normalized)
+                .map_err(|err| format!("failed to configure HTTP proxy: {err}"))?;
+            builder = builder.proxy(proxy);
+        }
+
+        let client = builder
             .build()
             .map_err(|err| format!("failed to build HTTP client: {err}"))?;
         Ok(Self { client })

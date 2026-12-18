@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex};
 
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentShared, Session,
-    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ManagedTorrentShared,
+    Session, SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState,
+    torrent_from_bytes,
 };
 
+use crate::domain::network::{NetworkPolicy, validate_proxy_url};
 use crate::domain::{DownloadId, TorrentFileEntry, sanitize_filename};
 
 /// Pure metadata extracted from a `.torrent` file or added magnet/torrent handle.
@@ -138,17 +140,61 @@ impl TorrentAdapter {
     ///
     /// Returns an error string if `output_dir` cannot be created or `librqbit` fails to start.
     pub async fn new(output_dir: PathBuf, disable_dht: bool) -> Result<Self, String> {
-        tokio::fs::create_dir_all(&output_dir)
-            .await
-            .map_err(|err| format!("failed to create torrent output dir: {err}"))?;
+        Self::with_network_policy(output_dir, disable_dht, &NetworkPolicy::default()).await
+    }
 
+    /// Initializes a `librqbit` session applying interface binding (`SO_BINDTODEVICE` /
+    /// `IP_BOUND_IF`), optional SOCKS5 proxy routing, and DHT suppression from `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `policy.proxy_url` is incompatible with BitTorrent SOCKS5
+    /// routing, `output_dir` cannot be created, or `librqbit` fails to bind/start.
+    pub async fn with_network_policy(
+        output_dir: PathBuf,
+        disable_dht: bool,
+        policy: &NetworkPolicy,
+    ) -> Result<Self, String> {
         let mut opts = SessionOptions::default();
         if disable_dht {
             opts.dht = None;
             opts.disable_trackers = true;
         }
+        opts.bind_device_name = policy
+            .required_interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        if let Some(raw_proxy) = policy
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let normalized = validate_proxy_url(raw_proxy)?;
+            if normalized.starts_with("http://") || normalized.starts_with("https://") {
+                return Err(String::from(
+                    "BitTorrent proxy requires a socks5:// URL; refusing to bypass proxy",
+                ));
+            }
+            opts.connect = Some(ConnectionOptions {
+                proxy_url: Some(normalized),
+                enable_tcp: true,
+                peer_opts: None,
+            });
+            if policy.disable_dht_on_proxy {
+                opts.dht = None;
+            }
+        }
+
         opts.fastresume = false;
         opts.persistence = None;
+
+        tokio::fs::create_dir_all(&output_dir)
+            .await
+            .map_err(|err| format!("failed to create torrent output dir: {err}"))?;
 
         let session = Session::new_with_opts(output_dir.clone(), opts)
             .await

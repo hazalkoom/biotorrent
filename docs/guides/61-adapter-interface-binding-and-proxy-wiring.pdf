@@ -1,0 +1,109 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3432 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 61 -- Adapter Interface Binding and Proxy Wiring) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 61 -- Interface Binding & Fail-Closed Proxy Wiring) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide explains how BioTorrent wires NetworkPolicy directly into the HTTP \(reqwest\) and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (BitTorrent \(librqbit\) adapters with zero binary size growth.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Fail-Closed HTTP Proxy Routing \(HttpDownloader::with_proxy\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (When the user configures a proxy, silent fallback to direct connections is a privacy leak. Therefore) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 529.9 Td (HttpDownloader::with_proxy validates the URL via validate_proxy_url and:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 507.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.9 Td (Uses reqwest::Proxy::all\(&normalized\) for http:// and https:// proxies \(already supported in our) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 493.9 Td (locked reqwest build without adding SOCKS feature bloat\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 477.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.9 Td (Explicitly returns an error if a socks5:// proxy URL was set, refusing to bypass the proxy on HTTP) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 463.9 Td (downloads.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 432.9 Td (2. BitTorrent Interface Binding & SOCKS5 Routing) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 416.0 Td (\(TorrentAdapter::with_network_policy\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 403.1 m 558.0 403.1 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 390.1 Td (librqbit::SessionOptions supports:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 368.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 368.1 Td (bind_device_name: Pins TCP, uTP, DHT, and tracker sockets to a specific interface \(SO_BINDTODEVICE) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 354.1 Td (on Linux, IP_BOUND_IF on macOS\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 338.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 338.1 Td (connect: Some\(ConnectionOptions { proxy_url, enable_tcp: true, .. }\): Routes outgoing BitTorrent) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 324.1 Td (peer connections through socks5:// or socks5h://.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 308.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 308.1 Td (DHT Suppression \(opts.dht = None\): Disables UDP DHT traffic whenever disable_dht_on_proxy is) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 294.1 Td (enabled alongside a proxy, closing the most common torrent IP leak path.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 278.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 278.1 Td (Fail-Closed Validation: Rejects http:///https:// proxies on BitTorrent sessions with a clear error) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 264.1 Td (rather than silently connecting directly.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003769 00000 n 
+0000003915 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3964
+%%EOF
