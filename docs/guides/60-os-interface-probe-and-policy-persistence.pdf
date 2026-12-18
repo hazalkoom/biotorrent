@@ -1,0 +1,109 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3397 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 60 -- OS Interface Probe and SQLite Policy Persistence) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 60 -- OS Network Interface Probing & SQLite Policy) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Persistence) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide explains how BioTorrent inspects OS network interfaces without external network requests) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (and persists NetworkPolicy cleanly inside SQLite.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 549.5 Td (1. Cross-Platform Interface Probing \(src/adapters/os/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 536.6 m 558.0 536.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 523.6 Td (list_network_interfaces\(\) uses zero third-party crates:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 501.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.6 Td (Linux: Reads /sys/class/net/<iface>/operstate and flags directly. Because Linux WireGuard \(wg0\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (and TUN \(tun0\) interfaces often report operstate == "unknown", we check operstate == "up" ||) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (\(operstate == "unknown" && \(flags & 0x1\) != 0\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.6 Td (Windows: Runs netsh interface show interface and delegates parsing to pure parse_netsh_interfaces.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 441.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 441.6 Td (macOS: Runs ifconfig -u -l and delegates to pure parse_ifconfig_interfaces.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 421.6 Td (Separating command execution from pure string parsers lets unit tests cover Windows and macOS output) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 407.6 Td (even when running on Linux CI.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 374.6 Td (2. Port & Persistence \(DownloadStore & SqliteStore\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 361.8 m 558.0 361.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 348.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 348.8 Td (DownloadStore gains default load_network_policy / save_network_policy methods so InMemoryStore and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 334.8 Td (tests work seamlessly.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 318.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 318.8 Td (SqliteStore stores net.kill_switch_enabled, net.required_interface, net.proxy_url, and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 304.8 Td (net.disable_dht_on_proxy in the existing settings table--requiring zero new migrations or schema) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 290.8 Td (complexity.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 274.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 274.8 Td (On load, proxy_url is re-validated via validate_proxy_url, ensuring corrupted or tampered rows) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 260.8 Td (with credentials never pass silently.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003734 00000 n 
+0000003880 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3929
+%%EOF
