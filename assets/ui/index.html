@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>BioTorrent</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient ambient-tl" aria-hidden="true"></div>
+  <div class="ambient ambient-br" aria-hidden="true"></div>
+
+  <div class="shell">
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Navigation sidebar">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="38" height="38" fill="none">
+              <defs>
+                <linearGradient id="btSwirl" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#fdba74" />
+                  <stop offset="50%" stop-color="#f97316" />
+                  <stop offset="100%" stop-color="#c2410c" />
+                </linearGradient>
+              </defs>
+              <path d="M24 5c10.5 0 19 8.5 19 19 0 8.6-5.7 15.8-13.5 18.2 4.6-3.7 7-9.1 5.6-15.2-1.1-4.8-4.7-8.4-9.5-9.5-6.1-1.4-11.5 1-15.2 5.6C12.8 10.7 17.9 5 24 5Z" fill="url(#btSwirl)" />
+              <path d="M24 43C13.5 43 5 34.5 5 24c0-3.8 1.1-7.4 3.1-10.4-.2 6.2 2.4 11.7 7.8 14.8 4.4 2.5 9.8 2.6 14.4.4-2.1 7.6-8.4 14.2-6.3 14.2Z" fill="url(#btSwirl)" opacity="0.9" />
+              <circle cx="24" cy="24" r="6" fill="#0d0907" />
+              <circle cx="24" cy="24" r="3.4" fill="#fb923c" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">Bio<span>Torrent</span></div>
+            <div class="brand-tag">Download. Seed. Share.</div>
+          </div>
+        </div>
+
+        <nav class="nav-primary" aria-label="Primary">
+          <button class="nav-item active" data-section="all">
+            <span class="nav-left">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>Downloads</span>
+            </span>
+            <span class="nav-badge" id="badge-all">0</span>
+          </button>
+          <button class="nav-item" data-section="active">
+            <span class="nav-left">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+              <span>Active</span>
+            </span>
+            <span class="nav-badge muted" id="badge-active">0</span>
+          </button>
+          <button class="nav-item" data-section="seeding">
+            <span class="nav-left">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V9m0 0-4 4m4-4 4 4M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2"/></svg>
+              <span>Seeding</span>
+            </span>
+            <span class="nav-badge muted" id="badge-seeding">0</span>
+          </button>
+          <button class="nav-item" data-section="completed">
+            <span class="nav-left">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>
+              <span>Completed</span>
+            </span>
+            <span class="nav-badge muted" id="badge-completed">0</span>
+          </button>
+        </nav>
+
+        <div class="nav-divider"></div>
+
+        <nav class="nav-secondary" aria-label="Tools">
+          <button class="nav-link" id="btn-focus-search">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span>Search</span>
+          </button>
+          <button class="nav-link" id="btn-open-add">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Add Torrent</span>
+          </button>
+          <button class="nav-link" data-section="quota">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19h16M7 16V9m5 7V5m5 11v-4"/></svg>
+            <span>Quota &amp; Rules</span>
+          </button>
+          <button class="nav-link" data-section="settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+          <button class="nav-link" data-section="about">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/></svg>
+            <span>About</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+
+        <div class="sidebar-speed-card">
+          <div class="sparkline-box" id="sidebar-sparkline"></div>
+          <div class="sidebar-speed-row">
+            <span class="speed-up" id="sidebar-up">↑ 0 B/s</span>
+            <span class="speed-down" id="sidebar-down">↓ 0 B/s</span>
+          </div>
+          <div class="sidebar-quota" id="sidebar-quota">Month: 0 B</div>
+        </div>
+      </aside>
+
+      <main class="main-col">
+        <header class="topbar">
+          <div class="search-pill">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="search-input" type="text" aria-label="Search torrents" placeholder="Search torrents..." autocomplete="off" />
+            <button id="search-clear" class="icon-btn hidden" title="Clear search">×</button>
+          </div>
+          <div class="topbar-actions">
+            <button class="glass-pill" id="btn-browse-top" title="Open .torrent file">Browse .torrent</button>
+            <button class="theme-toggle" id="btn-theme-toggle" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
+              <span class="toggle-icon sun" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+              </span>
+              <span class="toggle-icon moon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"/></svg>
+              </span>
+            </button>
+          </div>
+        </header>
+
+        <div id="banner-toast" class="toast hidden"></div>
+
+        <section id="view-downloads" class="main-scroll">
+          <div class="hero-card" id="hero-card">
+            <img src="hero.jpg" alt="" class="hero-img" />
+            <div class="hero-overlay"></div>
+            <button class="hero-close" id="btn-hide-hero" title="Hide banner">×</button>
+            <div class="hero-content">
+              <h1>Fast. Powerful. <span>Open Source.</span></h1>
+              <p>Your ultimate torrent companion.</p>
+              <button class="accent-pill hero-cta" id="btn-hero-add">Add Torrent <span>→</span></button>
+            </div>
+          </div>
+
+          <div class="section-header">
+            <div class="section-title">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round"><path d="M4 14v-4m4 8V6m4 10V8m4 12V4m4 11v-6"/></svg>
+              <span id="section-heading">Active Downloads (0)</span>
+            </div>
+            <div class="section-actions">
+              <button class="glass-pill" id="btn-pause-all">⏸ Pause All</button>
+              <button class="glass-pill" id="btn-resume-all">▶ Resume All</button>
+              <button class="glass-pill icon-only" id="btn-remove-selected" title="Remove selected download">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="downloads-list" class="downloads-list"></div>
+        </section>
+
+        <section id="view-quota" class="main-scroll hidden"></section>
+        <section id="view-settings" class="main-scroll hidden"></section>
+        <section id="view-about" class="main-scroll hidden">
+          <div class="panel-card">
+            <h2>BioTorrent</h2>
+            <p class="muted">A fast, lightweight, privacy-respecting BitTorrent &amp; HTTP/HTTPS download manager written in Rust using a native OS WebView (<code>wry</code> + <code>tao</code>).</p>
+            <ul class="about-list">
+              <li><strong>Zero Chromium Bloat:</strong> Reuses WebKit2GTK (Linux), WebView2 (Windows), or WKWebView (macOS).</li>
+              <li><strong>Cover Artwork Cache:</strong> Automatically resolves keyless Steam, TVmaze, Jikan, and Wikipedia cover art — cached locally with zero tracking.</li>
+              <li><strong>Strict Privacy:</strong> Built-in VPN Kill-Switch, proxy fail-closed enforcement, and optional DHT disabling when proxied.</li>
+              <li><strong>Zero Idle CPU:</strong> Event loop sleeps completely when no active transfers are running.</li>
+            </ul>
+          </div>
+        </section>
+      </main>
+
+      <aside class="inspector" id="inspector-panel" aria-label="Download details">
+        <div class="inspector-empty" id="inspector-empty">
+          <div class="empty-orb"></div>
+          <p>Select a download to inspect live speed, cover art, peers, and individual torrent files.</p>
+        </div>
+        <div id="inspector-body" class="inspector-body hidden"></div>
+      </aside>
+    </div>
+
+    <footer class="statusbar">
+      <div class="status-left">
+        <span class="mini-dot"></span>
+        <span id="status-summary">0 active downloads · 0 seeding · Month: 0 B</span>
+      </div>
+      <div class="status-right">
+        <span class="peer-dot" id="peer-dot"></span>
+        <span id="status-peers">Idle</span>
+        <button class="status-link" id="btn-open-folder">Open Folder</button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="modal-add" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Add Download</h3>
+        <button class="icon-btn" id="btn-close-add">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="add-input">HTTP/HTTPS URL, magnet:? URI, or local .torrent path</label>
+        <input id="add-input" class="text-input" type="text" placeholder="https://... or magnet:?xt=urn:btih:..." />
+        <div class="kind-row">
+          <button class="glass-pill active" data-kind="http">HTTP / HTTPS</button>
+          <button class="glass-pill" data-kind="torrent">Torrent / Magnet</button>
+          <button class="glass-pill" id="btn-browse-modal">Browse .torrent...</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="glass-pill" id="btn-cancel-add">Cancel</button>
+        <button class="accent-pill" id="btn-submit-add">Add Download</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-torrent" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="torrent-modal-title">Add Torrent — Select Files</h3>
+        <button class="icon-btn" id="btn-close-torrent">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted small" id="torrent-modal-meta"></div>
+        <div class="torrent-modal-tools">
+          <span class="accent-text" id="torrent-modal-selected"></span>
+          <div>
+            <button class="glass-pill" id="btn-torrent-all">Select All</button>
+            <button class="glass-pill" id="btn-torrent-none">Select None</button>
+          </div>
+        </div>
+        <div class="torrent-modal-files" id="torrent-modal-files"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="glass-pill" id="btn-cancel-torrent">Cancel</button>
+        <button class="accent-pill" id="btn-confirm-torrent">Start Download</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-remove" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Remove Download</h3>
+        <button class="icon-btn" id="btn-close-remove">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="remove-modal-text">Choose what to do with downloaded files on disk:</p>
+      </div>
+      <div class="modal-footer">
+        <button class="glass-pill" id="btn-cancel-remove">Cancel</button>
+        <button class="glass-pill" id="btn-remove-keep">Keep Files</button>
+        <button class="danger-pill" id="btn-remove-delete">Delete Files</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-artwork" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Change Cover Art</h3>
+        <button class="icon-btn" id="btn-close-artwork" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="artwork-search-row">
+          <input id="artwork-query" class="text-input" type="text" aria-label="Search cover art" placeholder="e.g. Lost 2004 or Resident Evil 4" />
+          <select id="artwork-category" class="select-input" aria-label="Media category">
+            <option value="auto">Auto</option>
+            <option value="show">TV Show</option>
+            <option value="movie">Movie</option>
+            <option value="game">Game</option>
+            <option value="anime">Anime</option>
+          </select>
+          <button class="accent-pill" id="btn-search-artwork">Search</button>
+        </div>
+        <div id="artwork-grid" class="artwork-grid"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="glass-pill" id="btn-local-artwork">Choose Local Image...</button>
+        <button class="glass-pill" id="btn-cancel-artwork">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="context-menu" class="context-menu hidden" role="menu" aria-label="Download actions"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

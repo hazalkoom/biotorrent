@@ -18,6 +18,9 @@ BENCH_CEILINGS_NS: dict[str, float] = {
     "parse_content_range": 250.0,
     "render_summary": 4500.0,
     "evaluate_kill_switch": 150.0,
+    "summarize_torrent_files": 150.0,
+    "parse_media_title": 2500.0,
+    "plan_http_segments": 250.0,
 }
 
 # Patterns banned in production Rust source (outside #[cfg(test)] and comments).

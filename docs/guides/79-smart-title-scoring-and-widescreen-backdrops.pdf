@@ -1,0 +1,121 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3654 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 79: Exact-Title Scoring & High-Quality) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Widescreen Backdrops) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why the Old Resolver Picked the Wrong Image for Lost) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (TVmaze's /search/shows?q=lost returns fuzzy results \(Lost in Space, Lost Girl, Lost, etc.\).) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (Blindly taking results[0] picked whichever result TVmaze ranked first, and used its vertical) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.6 Td (poster thumbnail \(which crops badly inside BioTorrent's wide 16:10 card and right inspector) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.6 Td (banner\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 490.6 Td (2. Smart Title Scoring \(score_title_match\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 477.8 m 558.0 477.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 468.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 468.8 Td (Pure scoring function in src/adapters/artwork.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 452.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 452.8 Td (Exact case-insensitive match: +1000) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 436.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 436.8 Td (Normalized match \(strips punctuation & leading "the "\): +850) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 420.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 420.8 Td (Prefix match: +300 - len_diff * 4) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 404.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 404.8 Td (Whole-phrase match: +150 - len_diff * 2) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 388.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 388.8 Td (Popularity tie-breaker: +weight.min\(100\) \(TVmaze\) or members/5000 \(Jikan\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 372.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 372.8 Td (On Steam, soundtrack/OST/demo/DLC items receive -400 unless the user's query explicitly asked for) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 358.8 Td (them.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 327.8 Td (3. Widescreen High-Resolution Artwork) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 314.9 m 558.0 314.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 305.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 305.9 Td (TV Shows \(TVmaze\): After choosing the exact show ID, BioTorrent queries /shows/{id}/images and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 291.9 Td (selects the best landscape type: "background" image \(fallback: "banner", then "original" poster\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 275.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 275.9 Td (Games \(Steam\): Prefers official header.jpg \(460x215 crisp widescreen\) over blurry tiny_image.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 259.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 259.9 Td (Force Refresh: fetch_and_cache_with_options\(id, raw_title, true\) lets the Refresh Cover Art action) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 245.9 Td (bypass the disk cache and overwrite the old cover cleanly.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003991 00000 n 
+0000004137 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4186
+%%EOF

@@ -1,0 +1,133 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4246 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 87: Parallel Segmented HTTP Downloads & Sidecar Resume) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Speed & Stability - Phase 2) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Overview) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (Phase 2 adds parallel multi-connection HTTP/HTTPS downloading using byte-range requests \(Range:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (bytes=start-end\) while keeping full resume safety, quota accuracy, and zero new crate dependencies.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 566.8 Td (Changes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 550.5 m 558.0 550.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 526.5 Td (1. Domain Range Planner \(src/domain/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 513.6 m 558.0 513.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 504.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 504.6 Td (Added plan_http_segments\(total_bytes, connections, min_segment_bytes\) -> Vec<\(u64, u64\)>) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 490.6 Td (guaranteeing zero gaps, zero overlaps, and exact coverage of 0..total_bytes.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 474.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 474.6 Td (Files smaller than min_segment_bytes \(default 8 MiB\) or servers without Accept-Ranges fall back) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 460.6 Td (cleanly to single-stream mode.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 444.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 444.6 Td (Added plan_http_segments benchmark in benches/core_benchmarks.rs with ceiling 250 ns/op in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 430.6 Td (scripts/check-budgets.py.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 399.6 Td (2. Parallel Segment Workers \(src/adapters/http/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 386.8 m 558.0 386.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 377.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 377.8 Td (Probes range support with Range: bytes=0-0 before starting parallel streams.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 361.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 361.8 Td (Preallocates <file>.part and tracks per-segment offsets in a tiny JSON sidecar <file>.part.segs) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 347.8 Td (\(flushed ~1/s and on pause, deleted on completion\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 331.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 331.8 Td (Spawns up to 8 bounded workers \(// budget-bounded:\), each with its own 256 KiB BufWriter,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 317.8 Td (independent exponential-backoff retries, stall timeout, and shared rate-limit pacer \(SharedPacer\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 301.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 301.8 Td (Automatically falls back to single-stream mode if a server returns HTTP 403 or 429 during parallel) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 287.8 Td (startup.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 253.8 Td (Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 237.5 m 558.0 237.5 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 228.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 228.5 Td (Unit tests: plan_http_segments_covers_total_with_no_gaps_or_overlaps.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 212.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 212.5 Td (Offline integration tests:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 196.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 196.5 Td (segmented_download_completes_faster_with_exact_bytes) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 180.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 180.5 Td (falls_back_to_single_stream_when_ranges_unsupported) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 164.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 164.5 Td (Static budget check \(// budget-bounded: on tokio::spawn\) and 11 benchmarks pass.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004583 00000 n 
+0000004729 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4778
+%%EOF

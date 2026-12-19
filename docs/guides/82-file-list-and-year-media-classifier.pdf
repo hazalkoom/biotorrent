@@ -1,0 +1,95 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2426 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 82: File-List & Release-Year Media) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Classifier) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why Single-Word Titles Like Lost Fail Without File-List Context) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (A folder simply named Lost could be a TV show, a movie, or a video game.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 547.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.6 Td (parse_media_title_with_files\(raw, file_paths\) inspects the actual files inside the torrent:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.6 Td (.exe, .dll, .pak, .nsp, .xci, or setup/fg-*.bin -> Game) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 515.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.6 Td (Anime group tags \(SubsPlease, Erai-raws, Judas, Dual Audio\) -> Anime) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 499.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 499.6 Td (Multiple video files \(.mkv, .mp4, .avi, .mov, .wmv\) OR any S01E01 / Episode marker -> Show) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 483.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 483.6 Td (Exactly 1 main video file \(ignoring sample\) when the title is generic -> Movie) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 452.6 Td (2. Release Year Extraction) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 439.8 m 558.0 439.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 430.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 430.8 Td (extract_release_year scans for a 4-digit year \(1950..=2035\) bounded by non-alphanumeric characters) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 416.8 Td (\(such as Lost \(2004\) or Dune.Part.Two.2024.mkv\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 400.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 400.8 Td (Passing that year to TMDB and TVmaze eliminates remakes and unrelated spin-offs.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002763 00000 n 
+0000002909 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2958
+%%EOF

@@ -1,0 +1,87 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2186 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 84: Interactive Cover Art Picker Modal &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (TMDB Settings) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Zero-Leak TMDB Token Storage in Settings) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (In Settings -> Storage & Cover Art, users can paste either a TMDB v4 Read Access Token \(JWT\) or a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (v3 API Key into a password-masked field.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.6 Td (The secret is stored locally in SQLite \(artwork.tmdb_token\) and never returned in DesktopSnapshot) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.6 Td (-- the UI only receives tmdb_configured: true/false.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 488.6 Td (2. Interactive "Change Cover Art..." Picker Modal) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 475.8 m 558.0 475.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 466.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 466.8 Td (Accessible from both the right-click context menu and the right inspector \(Change Cover...\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 450.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 450.8 Td (Lets users search by title + category \(Auto, TV Show, Movie, Game, Anime\), browse up to 8) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 436.8 Td (widescreen 16:9 thumbnails with source/year badges \(TMDB TV ? 2004, Steam, TVmaze\), and click any) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 422.8 Td (card to cache and lock it in permanently -- or click Choose Local Image... to pick a file from) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 408.8 Td (disk.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002523 00000 n 
+0000002669 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2718
+%%EOF

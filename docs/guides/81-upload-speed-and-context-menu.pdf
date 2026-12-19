@@ -1,0 +1,101 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2627 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 81: Upload Speed Readout & Glassmorphism) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Context Menu) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Upload Speed on Every Download Card) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (Every download card now shows live download and upload rates right beside the size and ETA: 2.1 GB) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (/ 31.4 GB ? ? 8.7 MB/s ? ? 412.0 KB/s ? 1h 7m left) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.6 Td (The Quota & Rules view also includes Global Upload Speed Limit quick pills \(Unlimited, 100 KB/s,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.6 Td (500 KB/s, 1 MB/s\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 488.6 Td (2. Frosted Glassmorphism Right-Click Context Menu) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 475.8 m 558.0 475.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 466.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 466.8 Td (Right-clicking any download card opens #context-menu clamped inside the window bounds) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 452.8 Td (\(role="menu", closed on outside click or Escape\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 436.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 436.8 Td (Transfer Controls: Pause / Resume, Show Details & Files, Stop, Remove...) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 420.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 420.8 Td (Download Speed Limit: ?, 500K, 1M, 3M, 10M, or Custom \(KB/s\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 404.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 404.8 Td (Upload Speed Limit: ?, 100K, 500K, 1M, or Custom \(KB/s\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 388.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 388.8 Td (Priority: High, Normal, Low) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 372.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 372.8 Td (Artwork & Links: Refresh Cover Art \(forces bypass of disk cache\), Open Download Folder, Copy) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 358.8 Td (Source Link.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002964 00000 n 
+0000003110 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3159
+%%EOF

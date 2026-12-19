@@ -13,6 +13,7 @@ use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, w
 use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
+use rustorrent::domain::media_title::parse_media_title;
 use rustorrent::domain::network::{
     NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch, is_vpn_interface_name,
 };
@@ -20,7 +21,9 @@ use rustorrent::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker, TrafficD
 use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
 };
-use rustorrent::domain::{DownloadKind, sanitize_filename};
+use rustorrent::domain::{
+    DownloadKind, TorrentFileEntry, plan_http_segments, sanitize_filename, summarize_torrent_files,
+};
 use rustorrent::ui::render_summary;
 
 struct BenchResult {
@@ -238,6 +241,33 @@ fn main() {
     results.push(bench_case("evaluate_kill_switch", 100_000, || {
         let decision = evaluate_kill_switch(black_box(&net_policy), black_box(&interfaces));
         black_box(decision);
+    }));
+
+    let torrent_entries: Vec<TorrentFileEntry> = (0..20)
+        .map(|i| TorrentFileEntry {
+            index: i,
+            relative_path: format!("episode_{i:02}.mkv"),
+            length_bytes: 52_428_800 + (i as u64) * 1024,
+            selected: i % 2 == 0,
+        })
+        .collect();
+    results.push(bench_case("summarize_torrent_files", 100_000, || {
+        let summary = summarize_torrent_files(black_box(&torrent_entries));
+        black_box(summary);
+    }));
+
+    results.push(bench_case("parse_media_title", 20_000, || {
+        let parsed = parse_media_title(black_box("Elden.Ring.Shadow.of.the.Erdtree.v1.12-RUNE"));
+        black_box(parsed);
+    }));
+
+    results.push(bench_case("plan_http_segments", 100_000, || {
+        let ranges = plan_http_segments(
+            black_box(128 * 1024 * 1024),
+            black_box(4),
+            black_box(8 * 1024 * 1024),
+        );
+        black_box(ranges);
     }));
 
     if json_mode {

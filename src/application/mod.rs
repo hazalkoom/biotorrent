@@ -14,8 +14,8 @@ use std::path::Path;
 
 use crate::adapters::http::{HttpResumeMeta, TransferEvent};
 use crate::domain::network::{
-    KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch,
-    validate_proxy_url,
+    ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
+    evaluate_kill_switch, validate_proxy_url,
 };
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaStatus, QuotaTracker, TrafficDirection};
 use crate::domain::schedule::{
@@ -120,6 +120,22 @@ pub trait DownloadStore {
     fn load_network_policy(&self) -> NetworkPolicy {
         NetworkPolicy::default()
     }
+
+    /// Persists an optional local TMDB API key or v4 read token (no-op for memory stores).
+    fn save_tmdb_token(&mut self, _token: Option<&str>) {}
+
+    /// Loads an optional local TMDB API key or v4 read token (defaults to `None`).
+    fn load_tmdb_token(&self) -> Option<String> {
+        None
+    }
+
+    /// Persists user speed, connectivity, and quota-safety settings (no-op for memory stores).
+    fn save_connection_config(&mut self, _config: &ConnectionConfig) {}
+
+    /// Loads persisted speed, connectivity, and quota-safety settings.
+    fn load_connection_config(&self) -> ConnectionConfig {
+        ConnectionConfig::default()
+    }
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -133,6 +149,8 @@ pub struct AppService<S: DownloadStore> {
     queue_policy: QueuePolicy,
     seeding_policy: SeedingPolicy,
     network_policy: NetworkPolicy,
+    connection_config: ConnectionConfig,
+    tmdb_token: Option<String>,
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
 }
@@ -142,6 +160,8 @@ impl<S: DownloadStore> AppService<S> {
     pub fn new(store: S) -> Self {
         let quota = store.load_quota();
         let network_policy = store.load_network_policy();
+        let connection_config = store.load_connection_config().normalized();
+        let tmdb_token = store.load_tmdb_token();
         Self {
             store,
             quota,
@@ -149,9 +169,35 @@ impl<S: DownloadStore> AppService<S> {
             queue_policy: QueuePolicy::default(),
             seeding_policy: SeedingPolicy::default(),
             network_policy,
+            connection_config,
+            tmdb_token,
             schedules: Vec::new(),
             next_schedule_id: 1,
         }
+    }
+
+    /// Returns the active [`ConnectionConfig`].
+    pub const fn connection_config(&self) -> ConnectionConfig {
+        self.connection_config
+    }
+
+    /// Normalizes and persists `config` into storage.
+    pub fn set_connection_config(&mut self, config: ConnectionConfig) {
+        let normalized = config.normalized();
+        self.store.save_connection_config(&normalized);
+        self.connection_config = normalized;
+    }
+
+    /// Returns the locally configured TMDB API key or v4 Read Access Token, if any.
+    pub fn tmdb_token(&self) -> Option<&str> {
+        self.tmdb_token.as_deref()
+    }
+
+    /// Persists or clears the local TMDB API key / Read Access Token.
+    pub fn set_tmdb_token(&mut self, token: Option<String>) {
+        let normalized = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self.store.save_tmdb_token(normalized.as_deref());
+        self.tmdb_token = normalized;
     }
 
     /// Returns the active [`NetworkPolicy`].
@@ -428,6 +474,35 @@ impl<S: DownloadStore> AppService<S> {
     /// Loads persisted file indices for a `.torrent` download, if any.
     pub fn load_torrent_selection(&self, id: DownloadId) -> Option<Vec<usize>> {
         self.store.load_torrent_selection(id)
+    }
+
+    /// Updates and persists the expected total byte count for `id` (for example after changing
+    /// selected files inside a multi-file torrent).
+    pub fn update_download_total(&mut self, id: DownloadId, bytes_total: Option<u64>) {
+        if let Some(total) = bytes_total {
+            let _ = self.update_download_selection_progress(id, None, total);
+        } else if let Some(dl) = self.store.get_mut(id) {
+            dl.update_progress(dl.bytes_done(), None, dl.speed_bytes_per_sec());
+            self.store.persist(id);
+        }
+    }
+
+    /// Updates byte counters after changing selected files inside a multi-file torrent and
+    /// reopens a completed download back to `Paused` when remaining bytes exist.
+    ///
+    /// Returns `true` when the download transitioned from `Completed` to `Paused`.
+    pub fn update_download_selection_progress(
+        &mut self,
+        id: DownloadId,
+        selected_done: Option<u64>,
+        selected_total: u64,
+    ) -> bool {
+        if let Some(dl) = self.store.get_mut(id) {
+            let reopened = dl.update_selected_progress(selected_done, selected_total);
+            self.store.persist(id);
+            return reopened;
+        }
+        false
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].

@@ -1,0 +1,103 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3262 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 65 -- Modern Minimalist UI Redesign) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 65 -- Modern Minimalist UI Redesign) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This guide covers BioTorrent's clean monochrome desktop redesign \(src/ui/gui.rs\), larger readable) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (typography, prominent download speeds, and accurate selected-vs-total sizing.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 569.8 Td (1. Restraint in Color & Typography \(apply_theme_visuals\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 556.9 m 558.0 556.9 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 543.9 Td (To make the desktop window spacious, legible, and clean without visual noise:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 521.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.9 Td (Default viewport: Increased to 1180 x 740 \(minimum 880 x 560\) with a 205px sidebar.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 505.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.9 Td (Typography scale: Raised Body to 14.5pt, Button to 14.0pt, Heading to 20.0pt, and card filenames) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.9 Td (to 16.0pt bold, with comfortable 10 x 8 spacing and 12 x 6 button padding.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 475.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 475.9 Td (Restrained palette: Neutral slate surfaces \(#111214 canvas / #181A1E cards / 1px #262A32 borders) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.9 Td (in dark mode; #F8F9FA / #FFFFFF / #E5E7EB in light mode\) with one crisp blue accent \(#3B82F6\) and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 447.9 Td (minimal dot+text status indicators \(render_status_indicator\) instead of loud rainbow pills.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 416.9 Td (2. Prominent Speed & Accurate Size Display) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 404.0 m 558.0 404.0 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 391.0 Td (render_download_row splits into clean helpers \(render_row_header, render_row_metrics,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 377.0 Td (render_row_progress\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 355.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 355.0 Td (Speed front and center: Rendered at full body scale in bold monospace \(12.40 MB/s\) beside the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 341.0 Td (transferred size and ETA.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 325.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 325.0 Td (Selected vs. Full size \(format_size_line\): For partial torrents, cards explicitly display 120.00) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 311.0 Td (MB / 450.00 MB selected \(3.20 GB total\), and the 8px progress bar tracks progress against) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 297.0 Td (selected_bytes rather than remaining artificially low against full_bytes.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003599 00000 n 
+0000003745 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3794
+%%EOF

@@ -1,0 +1,125 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4002 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 72: Keyless Cover Art Resolver & Local Disk) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Cache) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Zero-Key Cover Art Architecture \(src/adapters/artwork.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (BioTorrent matches torrent cards to real artwork without requiring users to register API keys:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 547.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.6 Td (Games: Steam Storefront Search \(api/storesearch/\) -> tiny_image or header.jpg CDN) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.6 Td (TV Shows: TVmaze \(search/shows\) -> show poster) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 515.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 515.6 Td (Anime: Jikan / MyAnimeList \(v4/anime\) -> anime cover art) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 499.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 499.6 Td (Movies / General: Wikipedia MediaWiki PageImages -> lead thumbnail) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 483.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 483.6 Td (Offline / Unknown Fallback: Procedural dark-ember SVG \(fallback_svg\) matching the BioTorrent) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 469.6 Td (obsidian/orange palette.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 438.6 Td (2. Security & Privacy Guardrails) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 425.8 m 558.0 425.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 416.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 416.8 Td (Only cleaned public titles leave the device: parse_media_title removes release tags, info hashes,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 402.8 Td (tracker URLs, and passkeys before any request.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 386.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 386.8 Td (Fail-closed proxy enforcement: If a SOCKS5 or invalid proxy URL is configured,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 372.8 Td (ArtworkResolver::with_endpoints refuses to bypass it.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 356.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 356.8 Td (Bounded streaming & magic-byte validation: Responses are read chunk-by-chunk and strictly capped) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 342.8 Td (at 2 MiB \(MAX_IMAGE_BYTES\) with a 5s timeout. Only verified JPEG, PNG, and WebP magic bytes are) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 328.8 Td (accepted and atomically renamed into the local cache \(<cache_dir>/<id>.<ext>\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 312.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 312.8 Td (XML-safe procedural SVG: escape_xml neutralizes <, >, &, ", and ' before interpolating download) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 298.8 Td (names into fallback SVG cards.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 267.8 Td (3. Deterministic Offline Integration Testing) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 254.9 m 558.0 254.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 245.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 245.9 Td (tests/artwork_resolver.rs spawns a local axum mock server and injects ArtworkEndpoints, verifying) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 231.9 Td (Steam caching \(zero repeat requests on cache hit\), TVmaze lookup, invalid image rejection, and SVG) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 217.9 Td (XML escaping without touching the internet.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004339 00000 n 
+0000004485 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4534
+%%EOF

@@ -214,3 +214,193 @@ async fn reopening_session_resumes_existing_bytes_on_disk_without_redownloading(
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn update_selected_files_toggles_files_live_without_creating_unselected_stubs() {
+    let dir = temp_torrent_dir("live-select");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("season.torrent");
+    std::fs::write(&torrent_path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add torrent");
+
+    assert!(out_dir.join("episode1.mkv").exists());
+    assert!(!out_dir.join("episode2.mkv").exists());
+
+    // Wait for librqbit's background initialization/checking to transition to Live/Paused.
+    for _ in 0..40 {
+        if let Some(snap) = adapter.stats_snapshot(id)
+            && !snap.is_checking
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    adapter
+        .update_selected_files(id, &[0, 1])
+        .await
+        .expect("select second file live");
+    let entries = adapter.file_entries(id).expect("file entries");
+    assert!(entries[0].selected && entries[1].selected);
+
+    adapter
+        .update_selected_files(id, &[0])
+        .await
+        .expect("skip second file live");
+    let entries = adapter.file_entries(id).expect("file entries");
+    assert!(entries[0].selected && !entries[1].selected);
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Builds a valid 2-file, 2-piece synthetic `.torrent` where each file is exactly one 16 KiB piece.
+fn synthetic_two_piece_torrent_bytes() -> Vec<u8> {
+    // SHA-1(b'a' * 16384)
+    let sha1_ep1: [u8; 20] = [
+        0x12, 0xff, 0x34, 0x7b, 0x4f, 0x27, 0xd6, 0x9e, 0x1f, 0x32, 0x8e, 0x6f, 0x4b, 0x55, 0x73,
+        0xe3, 0x66, 0x6e, 0x12, 0x2f,
+    ];
+    // SHA-1(b'b' * 16384)
+    let sha1_ep2: [u8; 20] = [
+        0x76, 0x02, 0x42, 0x43, 0x18, 0x7a, 0x14, 0xd9, 0xcf, 0xa7, 0xed, 0x6f, 0x21, 0x2c, 0x81,
+        0x51, 0xb7, 0x2f, 0x7b, 0x92,
+    ];
+    let mut info = Vec::new();
+    info.push(b'd');
+    info.extend_from_slice(&bencode_str(b"files"));
+    info.push(b'l');
+    for name in ["episode1.mkv", "episode2.mkv"] {
+        info.push(b'd');
+        info.extend_from_slice(&bencode_str(b"length"));
+        info.extend_from_slice(b"i16384e");
+        info.extend_from_slice(&bencode_str(b"path"));
+        info.push(b'l');
+        info.extend_from_slice(&bencode_str(name.as_bytes()));
+        info.push(b'e');
+        info.push(b'e');
+    }
+    info.push(b'e');
+    info.extend_from_slice(&bencode_str(b"name"));
+    info.extend_from_slice(&bencode_str(b"ShowSeason1"));
+    info.extend_from_slice(&bencode_str(b"piece length"));
+    info.extend_from_slice(b"i16384e");
+    info.extend_from_slice(&bencode_str(b"pieces"));
+    info.extend_from_slice(b"40:");
+    info.extend_from_slice(&sha1_ep1);
+    info.extend_from_slice(&sha1_ep2);
+    info.push(b'e');
+
+    let mut root = Vec::new();
+    root.push(b'd');
+    root.extend_from_slice(&bencode_str(b"info"));
+    root.extend_from_slice(&info);
+    root.push(b'e');
+    root
+}
+
+#[tokio::test]
+async fn unskipping_file_after_partial_completion_clears_finished_and_increases_total() {
+    let dir = temp_torrent_dir("unskip-after-complete");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("season.torrent");
+    std::fs::write(&torrent_path, synthetic_two_piece_torrent_bytes()).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    std::fs::create_dir_all(&out_dir).expect("mkdir out");
+    // Pre-write episode1.mkv (16 KiB of 'a') so selecting only index 0 completes immediately.
+    std::fs::write(out_dir.join("episode1.mkv"), vec![b'a'; 16384]).expect("write episode1");
+
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add torrent");
+
+    let mut initial_total = 0u64;
+    let mut completed = false;
+    for _ in 0..60 {
+        if let Some(snap) = adapter.stats_snapshot(id)
+            && snap.finished
+            && !snap.is_checking
+        {
+            initial_total = snap.bytes_total;
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(completed, "first selected file should finish");
+
+    adapter.pause(id).await.expect("pause after completion");
+    adapter
+        .update_selected_files(id, &[0, 1])
+        .await
+        .expect("unskip second file");
+    adapter.resume(id).await.expect("resume after unskip");
+
+    let mut reopened = false;
+    for _ in 0..40 {
+        if let Some(snap) = adapter.stats_snapshot(id)
+            && !snap.finished
+            && snap.bytes_total > initial_total
+        {
+            reopened = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        reopened,
+        "unskipping episode2.mkv should clear finished and raise bytes_total above {initial_total}"
+    );
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn default_policy_disables_upload_and_proxy_disables_listener() {
+    use rustorrent::domain::network::{ConnectionConfig, NetworkPolicy};
+
+    let dir = temp_torrent_dir("no-upload-default");
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::with_policies(
+        out_dir.clone(),
+        true,
+        &NetworkPolicy::default(),
+        &ConnectionConfig::default(),
+    )
+    .await
+    .expect("default session");
+    assert!(adapter.is_upload_disabled());
+    assert!(adapter.listen_port().is_none());
+
+    let seeding_cfg = ConnectionConfig {
+        allow_upload_and_seeding: true,
+        ..ConnectionConfig::default()
+    };
+    let proxied = NetworkPolicy {
+        proxy_url: Some(String::from("socks5://127.0.0.1:1080")),
+        ..NetworkPolicy::default()
+    };
+    let adapter_seed = TorrentAdapter::with_policies(out_dir, true, &proxied, &seeding_cfg)
+        .await
+        .expect("proxied seeding session");
+    assert!(!adapter_seed.is_upload_disabled());
+    assert!(adapter_seed.listen_port().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

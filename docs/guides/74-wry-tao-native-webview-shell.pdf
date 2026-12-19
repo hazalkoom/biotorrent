@@ -1,0 +1,121 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3897 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 74: Replacing eframe/egui with wry + tao) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Native WebView) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why Switch from egui to wry + tao?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (egui draws flat immediate-mode OpenGL primitives -- it cannot render CSS backdrop-filter: blur\(\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (layered radial neon glows, smooth bottom fade masks over cover artwork, or crisp typography) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.6 Td (without heavy custom shaders.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 519.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.6 Td (wry + tao are the exact lightweight Rust crates underneath Tauri v2. Instead of bundling Chromium) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.6 Td (\(~120+ MiB\), they reuse the OS's native web engine:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 489.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 489.6 Td (Linux \(Fedora / Ubuntu\): WebKit2GTK 4.1) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 473.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (Windows 10/11: Microsoft WebView2) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 457.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 457.6 Td (macOS: Apple WKWebView) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 426.6 Td (2. Zero Open Ports & Zero Idle CPU \(src/ui/gui.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 413.8 m 558.0 413.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 404.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 404.8 Td (Custom Protocol \(biotorrent://\): Embedded HTML/CSS/JS, the 15.9 KB eclipse hero banner) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 390.8 Td (\(assets/ui/hero.jpg\), and cached cover artwork \(/artwork/<id>\) are served directly from) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 376.8 Td (memory/disk cache -- zero local HTTP server or TCP port is opened.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 360.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 360.8 Td (IPC Bridge \(with_ipc_handler\): JavaScript calls window.ipc.postMessage\(JSON.stringify\(cmd\)\), which) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 346.8 Td (routes directly into DesktopApp::handle_ipc_json and pushes back window.__biotorrentUpdate\(state\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 330.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 330.8 Td (Event-Driven Sleep: event_loop.run uses ControlFlow::Wait whenever no transfers are active \(0.0%) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 316.8 Td (idle CPU\), waking every 200ms only while HTTP/BitTorrent transfers run.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 285.8 Td (3. Background Cover Art Fetching) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 272.9 m 558.0 272.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 263.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 263.9 Td (Adding a download automatically triggers ArtworkResolver::fetch_and_cache on the Tokio runtime) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 249.9 Td (\(respecting the auto_fetch_artwork toggle, proxy policy, and VPN Kill-Switch\). When an image) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 235.9 Td (arrives, UserEvent::ArtworkReady\(id\) bumps its revision so the frontend refreshes only that) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 221.9 Td (thumbnail \(artwork/{id}?v={rev}\).) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004234 00000 n 
+0000004380 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4429
+%%EOF

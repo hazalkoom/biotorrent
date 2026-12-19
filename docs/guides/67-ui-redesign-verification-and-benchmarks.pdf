@@ -1,0 +1,83 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2321 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 67 -- Minimalist UI Verification and Benchmarks) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Guide 67 -- Minimalist UI Performance Verification &) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (summarize_torrent_files Benchmark) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 596.5 Td (This guide summarizes the final benchmark and size checks confirming that BioTorrent's minimalist UI) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 582.5 Td (redesign and live per-file torrent controls add negligible binary size and run in nanoseconds per) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 568.5 Td (frame.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 535.5 Td (1. Hot-Path Benchmark \(summarize_torrent_files\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 522.6 m 558.0 522.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 509.6 Td (Because render_download_row and render_torrent_details summarize multi-file torrent selections each) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 495.6 Td (rendered frame, benches/core_benchmarks.rs runs summarize_torrent_files 100,000 times over a 20-file) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 481.6 Td (torrent slice and asserts an average cost below 150.0 ns/op. With zero heap allocations \(returning a) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 467.6 Td (24-byte Copy struct by value\), UI frame rendering adds microseconds even for large multi-file packs.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 434.6 Td (2. Keeping Binary Size Within +3% of v1.0.4) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 421.8 m 558.0 421.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 408.8 Td (All UI improvements reuse built-in egui primitives \(Frame::group, TextStyle, CornerRadius,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 394.8 Td (ProgressBar\) and zero new dependencies, keeping release binaries well inside strict Linux \(<= 18.50) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 380.8 Td (MiB\), macOS \(<= 12.35 MiB\), and Windows \(<= 11.15 MiB\) budgets.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002658 00000 n 
+0000002804 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2853
+%%EOF

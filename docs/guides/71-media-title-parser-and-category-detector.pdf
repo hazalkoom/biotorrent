@@ -1,0 +1,103 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3104 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 71: Media Title Parser & Category Detector) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 605.8 Td (1. Why Parse Torrent Names Before Looking Up Artwork?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 592.9 m 558.0 592.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 583.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 583.9 Td (Raw torrent names contain scene noise like [FitGirl Repack], v1.12-RUNE, S01.1080p.BluRay.x265,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 569.9 Td (and .mkv extensions. Sending those raw strings to Steam, TVmaze, or Jikan yields poor or empty) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 555.9 Td (matches.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 539.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 539.9 Td (src/domain/media_title.rs is a pure, zero-dependency domain module that: 1. Detects the most) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 525.9 Td (likely MediaCategory \(Game, Show, Anime, Movie, or Generic\). 2. Strips file extensions, bracketed) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 511.9 Td (release tags \([...], \(...\)\), dots/underscores, and stops cleanly at resolution/version/season) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 497.9 Td (markers \(S01, 1080p, 2024, v1.12, RUNE\). 3. Never leaks info hashes, tracker URLs, or local file) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 483.9 Td (paths.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 452.9 Td (2. Performance Design \(No Regex Crate Needed\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 440.0 m 558.0 440.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 431.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 431.0 Td (Instead of pulling in the heavy regex crate \(which adds binary size and compile time\),) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 417.0 Td (parse_media_title performs simple byte-window scans and token filtering.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 401.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 401.0 Td (Registered in benches/core_benchmarks.rs and scripts/check-budgets.py under the parse_media_title) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 387.0 Td (ceiling \(<= 2500.0 ns/op\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 356.0 Td (3. Express/JS Mental Model) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 343.1 m 558.0 343.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 334.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 334.1 Td (Think of parse_media_title\(raw: &str\) -> ParsedMediaTitle as a deterministic, pure TypeScript) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 320.1 Td (utility function with no I/O and no global state, so it can be unit-tested in microseconds and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 306.1 Td (safely called from both desktop and future mobile clients.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003441 00000 n 
+0000003587 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3636
+%%EOF

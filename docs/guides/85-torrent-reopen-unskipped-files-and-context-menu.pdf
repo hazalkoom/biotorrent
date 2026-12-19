@@ -1,0 +1,212 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+5 0 obj
+<< /Length 5124 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 85: Reopening Completed Torrents & Context Menu Controls) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent - Partial file selection fix and Resume/Pause/Stop menu states) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Problem Statement) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (When a user downloaded only a subset of files inside a multi-file torrent, BioTorrent correctly) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (marked the task as Completed once those selected files finished and paused the torrent handle when) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 588.8 Td (StopOnCompletion was enabled. However, clicking Download on a previously skipped file afterwards hit) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 574.8 Td (three issues:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 552.8 Td (1. Completed state stayed locked: update_download_total updated bytes_total without moving) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 538.8 Td (DownloadStatus::Completed back to Paused or recalculating bytes_done from per-file progress. 2.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 524.8 Td (Async race condition: sync_torrent_file_selection spawned adapter.update_selected_files concurrently) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 510.8 Td (with spawn_torrent_worker calling adapter.resume. If resume arrived first, librqbit still saw the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 496.8 Td (old finished file set and immediately stopped again. 3. Quota double-counting on resume:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 482.8 Td (poll_torrent_loop initialized last_fetched to 0 instead of the handle's current fetched_bytes, which) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 468.8 Td (could double-count bytes downloaded earlier in the same session.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 446.8 Td (In addition, the right-click context menu only toggled between Pause/Resume \(and duplicated Stop) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 432.8 Td (near the bottom\), instead of showing explicit Resume, Pause, and Stop actions with proper disabled) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 418.8 Td (states.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 382.8 Td (Design & Changes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 366.5 m 558.0 366.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 342.5 Td (1. Domain & Application \(src/domain/mod.rs, src/application/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 329.6 m 558.0 329.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 316.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 316.6 Td (Added Download::update_selected_progress\(selected_done: Option<u64>, selected_total: u64\) -> bool:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 300.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 300.6 Td (Updates bytes_done \(clamped to selected_total\) and bytes_total.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 284.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 284.6 Td (When status == Completed and selected_total > bytes_done, transitions back to Paused, clears) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 270.6 Td (transient speed/error state, and returns true.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 254.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 254.6 Td (Added AppService::update_download_selection_progress and delegated update_download_total to it.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 223.6 Td (2. Sequential Worker Resume \(src/ui/gui.rs, src/ui/bridge.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 210.8 m 558.0 210.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 197.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 197.8 Td (In sync_torrent_file_selection, compute selected_done from torrent_file_progress across the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 183.8 Td (selected files, persist selection, and call update_download_selection_progress.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 167.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 167.8 Td (When reopened && !selected_indices.is_empty\(\), call self.start_task\(id\) directly without spawning) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 153.8 Td (a competing update_selected_files task.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 137.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 137.8 Td (In spawn_torrent_worker, when adapter.is_managed\(id\) is true, await) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 123.8 Td (adapter.update_selected_files\(id, selected\).await before awaiting adapter.resume\(id\).await.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 107.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 107.8 Td (In poll_torrent_loop, initialize last_fetched from adapter.stats_snapshot\(id\) and guard completion) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 93.8 Td (with if snap.finished && !snap.is_checking.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 2) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 3062 >>
+stream
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 758.0 Td (Guide 85: Reopening Completed Torrents & Context Menu Controls) Tj ET
+0.82 0.85 0.90 RG 0.6 w
+54.0 752.0 m 558.0 752.0 l S
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 727.0 Td (3. Right-Click Context Menu \(assets/ui/app.js, assets/ui/styles.css\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 714.1 m 558.0 714.1 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 701.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 701.1 Td (Grouped Resume, Pause, and Stop at the top of the right-click context menu.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 685.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 685.1 Td (Enabled/disabled each item strictly according to the domain state machine:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 669.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 669.1 Td (Resume: enabled for Paused, Stopped, Queued, Failed.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 653.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 653.1 Td (Pause: enabled for Downloading, Checking, Queued.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 637.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 637.1 Td (Stop: enabled for Downloading, Checking, Paused, Queued.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 621.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 621.1 Td (Removed the duplicate bottom Stop item and unused toggleBtnHtml inside renderDownloads\(\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 605.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 605.1 Td (Disabled #btn-insp-stop in the inspector when Stopped, Completed, or Failed.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 589.1 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 589.1 Td (Added dimmed .ctx-item:disabled and .glass-pill:disabled styles in CSS.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 555.1 Td (Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 538.9 m 558.0 538.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 525.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 525.9 Td (Domain unit test: update_selected_progress_reopens_completed_download_and_recalculates_fraction.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 509.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 509.9 Td (GUI unit test: unskipping_file_on_completed_torrent_reopens_and_recalculates_progress.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 493.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 493.9 Td (Torrent adapter integration test:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 479.9 Td (unskipping_file_after_partial_completion_clears_finished_and_increases_total.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 463.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 463.9 Td (Full CI gate: cargo fmt --all -- --check, Clippy \(-D warnings\), workspace tests, rustdoc, static) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 449.9 Td (architecture budgets, 10 performance benchmarks, and release binary size check.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 2 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000291 00000 n 
+0000005467 00000 n 
+0000005613 00000 n 
+0000008727 00000 n 
+0000008873 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+8922
+%%EOF
