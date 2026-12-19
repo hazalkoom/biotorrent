@@ -170,7 +170,23 @@ impl ArtworkResolver {
         id: DownloadId,
         raw_title: &str,
     ) -> Result<(Vec<u8>, &'static str), String> {
-        if let Some(hit) = self.cached_artwork(id) {
+        self.fetch_and_cache_with_options(id, raw_title, false)
+            .await
+    }
+
+    /// Resolves cover artwork for `raw_title`, optionally bypassing the existing disk cache when
+    /// `force_refresh` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no provider returned a valid image within size and timeout limits.
+    pub async fn fetch_and_cache_with_options(
+        &self,
+        id: DownloadId,
+        raw_title: &str,
+        force_refresh: bool,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        if !force_refresh && let Some(hit) = self.cached_artwork(id) {
             return Ok(hit);
         }
 
@@ -274,17 +290,29 @@ impl ArtworkResolver {
             .append_pair("l", "english")
             .append_pair("cc", "US");
         let json = self.fetch_json(&url).await?;
-        let first = json.get("items")?.as_array()?.first()?;
-        if let Some(tiny) = first.get("tiny_image").and_then(Value::as_str)
-            && !tiny.is_empty()
-        {
-            return Some(tiny.to_owned());
+        let items = json.get("items")?.as_array()?;
+        let query_lower = query.to_ascii_lowercase();
+        let best = items.iter().max_by_key(|item| {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+            let mut score = score_title_match(query, name, 0);
+            let name_lower = name.to_ascii_lowercase();
+            for noise in ["soundtrack", "ost", "demo", "playtest", "dlc"] {
+                if name_lower.contains(noise) && !query_lower.contains(noise) {
+                    score -= 400;
+                }
+            }
+            score
+        })?;
+        if let Some(app_id) = best.get("id").and_then(Value::as_u64) {
+            return Some(format!(
+                "{}/steam/apps/{app_id}/header.jpg",
+                self.endpoints.steam_cdn_base.trim_end_matches('/')
+            ));
         }
-        let app_id = first.get("id")?.as_u64()?;
-        Some(format!(
-            "{}/steam/apps/{app_id}/header.jpg",
-            self.endpoints.steam_cdn_base.trim_end_matches('/')
-        ))
+        best.get("tiny_image")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
     }
 
     async fn lookup_tvmaze(&self, query: &str) -> Option<String> {
@@ -295,12 +323,40 @@ impl ArtworkResolver {
         .ok()?;
         url.query_pairs_mut().append_pair("q", query);
         let json = self.fetch_json(&url).await?;
-        let image = json.as_array()?.first()?.get("show")?.get("image")?;
+        let best_show = json
+            .as_array()?
+            .iter()
+            .filter_map(|item| item.get("show"))
+            .max_by_key(|show| {
+                let name = show.get("name").and_then(Value::as_str).unwrap_or("");
+                let weight = show.get("weight").and_then(Value::as_u64).unwrap_or(0) as u32;
+                score_title_match(query, name, weight)
+            })?;
+
+        if let Some(show_id) = best_show.get("id").and_then(Value::as_u64)
+            && let Some(backdrop) = self.lookup_tvmaze_backdrop(show_id).await
+        {
+            return Some(backdrop);
+        }
+
+        let image = best_show.get("image")?;
         image
-            .get("medium")
-            .or_else(|| image.get("original"))
+            .get("original")
+            .or_else(|| image.get("medium"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
+    }
+
+    async fn lookup_tvmaze_backdrop(&self, show_id: u64) -> Option<String> {
+        let url = Url::parse(&format!(
+            "{}/shows/{show_id}/images",
+            self.endpoints.tvmaze_base.trim_end_matches('/')
+        ))
+        .ok()?;
+        let images = self.fetch_json(&url).await?;
+        let list = images.as_array()?;
+        pick_best_tvmaze_image(list, "background")
+            .or_else(|| pick_best_tvmaze_image(list, "banner"))
     }
 
     async fn lookup_jikan(&self, query: &str) -> Option<String> {
@@ -311,9 +367,19 @@ impl ArtworkResolver {
         .ok()?;
         url.query_pairs_mut()
             .append_pair("q", query)
-            .append_pair("limit", "1");
+            .append_pair("limit", "5");
         let json = self.fetch_json(&url).await?;
-        let images = json.get("data")?.as_array()?.first()?.get("images")?;
+        let best = json.get("data")?.as_array()?.iter().max_by_key(|item| {
+            let t1 = item.get("title").and_then(Value::as_str).unwrap_or("");
+            let t2 = item
+                .get("title_english")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let members = item.get("members").and_then(Value::as_u64).unwrap_or(0);
+            let pop = (members / 5_000).min(100) as u32;
+            score_title_match(query, t1, pop).max(score_title_match(query, t2, pop))
+        })?;
+        let images = best.get("images")?;
         images
             .get("webp")
             .and_then(|v| v.get("large_image_url"))
@@ -347,6 +413,82 @@ impl ArtworkResolver {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
     }
+}
+
+/// Scores how closely `candidate` matches `query`, using `popularity` (clamped to `0..=100`) as a
+/// tie-breaker so iconic exact titles (e.g., `"Lost"`) beat spin-offs or loosely related results.
+pub fn score_title_match(query: &str, candidate: &str, popularity: u32) -> i32 {
+    let q_raw = query.trim().to_ascii_lowercase();
+    let c_raw = candidate.trim().to_ascii_lowercase();
+    let pop = popularity.min(100) as i32;
+    if q_raw.is_empty() || c_raw.is_empty() {
+        return pop;
+    }
+    if q_raw == c_raw {
+        return 1000 + pop;
+    }
+    let q_norm = normalize_title(&q_raw);
+    let c_norm = normalize_title(&c_raw);
+    if !q_norm.is_empty() && q_norm == c_norm {
+        return 850 + pop;
+    }
+    let len_diff = c_norm.len().abs_diff(q_norm.len()) as i32;
+    if c_norm.starts_with(&q_norm) {
+        return 300 - len_diff * 4 + pop;
+    }
+    if contains_word_phrase(&c_norm, &q_norm) {
+        return 150 - len_diff * 2 + pop;
+    }
+    pop
+}
+
+fn normalize_title(lower: &str) -> String {
+    let mut cleaned = String::with_capacity(lower.len());
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cleaned.push(ch);
+        } else {
+            cleaned.push(' ');
+        }
+    }
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.strip_prefix("the ").unwrap_or(&joined).to_owned()
+}
+
+fn contains_word_phrase(haystack: &str, phrase: &str) -> bool {
+    if phrase.is_empty() {
+        return false;
+    }
+    let padded_h = format!(" {haystack} ");
+    let padded_p = format!(" {phrase} ");
+    padded_h.contains(&padded_p)
+}
+
+fn pick_best_tvmaze_image(images: &[Value], target_type: &str) -> Option<String> {
+    let best = images
+        .iter()
+        .filter(|img| img.get("type").and_then(Value::as_str) == Some(target_type))
+        .max_by_key(|img| {
+            let is_main = i32::from(img.get("main").and_then(Value::as_bool).unwrap_or(false));
+            let res = img.get("resolutions").and_then(|r| r.get("original"));
+            let w = res
+                .and_then(|o| o.get("width"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let h = res
+                .and_then(|o| o.get("height"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let landscape_bonus = if w > h { 10 } else { 0 };
+            (landscape_bonus + is_main, w)
+        })?;
+    let resolutions = best.get("resolutions")?;
+    resolutions
+        .get("medium")
+        .or_else(|| resolutions.get("original"))
+        .and_then(|r| r.get("url"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
 }
 
 fn write_cache_atomic(
@@ -515,5 +657,17 @@ mod tests {
             Some("socks5://127.0.0.1:1080"),
         );
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn score_title_match_prefers_exact_title_over_spinoffs() {
+        let exact = score_title_match("Lost", "Lost", 99);
+        let spinoff = score_title_match("Lost", "Lost in Space", 85);
+        let girl = score_title_match("Lost", "Lost Girl", 80);
+        let with_the = score_title_match("Lost", "The Lost", 70);
+
+        assert!(exact > with_the);
+        assert!(exact > spinoff);
+        assert!(exact > girl);
     }
 }

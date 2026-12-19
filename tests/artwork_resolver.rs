@@ -20,12 +20,14 @@ const TINY_PNG: &[u8] = &[
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
     0x89,
 ];
+const TINY_JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
 
 #[derive(Clone)]
 struct MockState {
     base_url: String,
     steam_hits: Arc<AtomicUsize>,
     tvmaze_hits: Arc<AtomicUsize>,
+    tvmaze_images_hits: Arc<AtomicUsize>,
 }
 
 async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
@@ -38,6 +40,7 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
         base_url: base_url.clone(),
         steam_hits: Arc::new(AtomicUsize::new(0)),
         tvmaze_hits: Arc::new(AtomicUsize::new(0)),
+        tvmaze_images_hits: Arc::new(AtomicUsize::new(0)),
     };
 
     let app = Router::new()
@@ -46,10 +49,10 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
             get(|State(s): State<MockState>| async move {
                 s.steam_hits.fetch_add(1, Ordering::SeqCst);
                 let body = json!({
-                    "items": [{
-                        "id": 2050650,
-                        "tiny_image": format!("{}/img/re4.png", s.base_url),
-                    }]
+                    "items": [
+                        { "id": 99999, "name": "Resident Evil 4 Soundtrack" },
+                        { "id": 2050650, "name": "Resident Evil 4" }
+                    ]
                 });
                 (
                     [(header::CONTENT_TYPE, "application/json")],
@@ -58,16 +61,31 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
             }),
         )
         .route(
+            "/steam/apps/2050650/header.jpg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], TINY_JPEG).into_response() }),
+        )
+        .route(
             "/search/shows",
             get(|State(s): State<MockState>| async move {
                 s.tvmaze_hits.fetch_add(1, Ordering::SeqCst);
-                let body = json!([{
-                    "show": {
-                        "image": {
-                            "medium": format!("{}/img/show.png", s.base_url),
+                let body = json!([
+                    {
+                        "show": {
+                            "id": 555,
+                            "name": "Lost in Space",
+                            "weight": 92,
+                            "image": { "medium": format!("{}/img/wrong.png", s.base_url) }
+                        }
+                    },
+                    {
+                        "show": {
+                            "id": 123,
+                            "name": "Lost",
+                            "weight": 99,
+                            "image": { "medium": format!("{}/img/poster.png", s.base_url) }
                         }
                     }
-                }]);
+                ]);
                 (
                     [(header::CONTENT_TYPE, "application/json")],
                     body.to_string(),
@@ -75,11 +93,37 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
             }),
         )
         .route(
-            "/img/re4.png",
+            "/shows/123/images",
+            get(|State(s): State<MockState>| async move {
+                s.tvmaze_images_hits.fetch_add(1, Ordering::SeqCst);
+                let body = json!([
+                    {
+                        "type": "poster",
+                        "main": true,
+                        "resolutions": { "original": { "url": format!("{}/img/poster.png", s.base_url), "width": 680, "height": 1000 } }
+                    },
+                    {
+                        "type": "background",
+                        "main": true,
+                        "resolutions": { "original": { "url": format!("{}/img/backdrop.jpg", s.base_url), "width": 1920, "height": 1080 } }
+                    }
+                ]);
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    body.to_string(),
+                )
+            }),
+        )
+        .route(
+            "/img/backdrop.jpg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], TINY_JPEG).into_response() }),
+        )
+        .route(
+            "/img/poster.png",
             get(|| async { ([(header::CONTENT_TYPE, "image/png")], TINY_PNG).into_response() }),
         )
         .route(
-            "/img/show.png",
+            "/img/wrong.png",
             get(|| async { ([(header::CONTENT_TYPE, "image/png")], TINY_PNG).into_response() }),
         )
         .route(
@@ -121,8 +165,8 @@ async fn steam_lookup_caches_image_and_skips_repeat_network_calls() {
         )
         .await
         .expect("fetch artwork");
-    assert_eq!(mime, "image/png");
-    assert_eq!(bytes, TINY_PNG);
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(bytes, TINY_JPEG);
     assert_eq!(state.steam_hits.load(Ordering::SeqCst), 1);
 
     // Second call must hit disk cache with zero upstream requests.
@@ -133,16 +177,28 @@ async fn steam_lookup_caches_image_and_skips_repeat_network_calls() {
         )
         .await
         .expect("cached artwork");
-    assert_eq!(cached_mime, "image/png");
-    assert_eq!(cached_bytes, TINY_PNG);
+    assert_eq!(cached_mime, "image/jpeg");
+    assert_eq!(cached_bytes, TINY_JPEG);
     assert_eq!(state.steam_hits.load(Ordering::SeqCst), 1);
+
+    // Force refresh must bypass cache and hit upstream again.
+    let (refreshed, _) = resolver
+        .fetch_and_cache_with_options(
+            DownloadId::new(7),
+            "Resident Evil 4 Remake [FitGirl Repack]",
+            true,
+        )
+        .await
+        .expect("force refresh");
+    assert_eq!(refreshed, TINY_JPEG);
+    assert_eq!(state.steam_hits.load(Ordering::SeqCst), 2);
 
     server.abort();
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 
 #[tokio::test]
-async fn tvmaze_lookup_resolves_tv_show_artwork() {
+async fn tvmaze_lookup_picks_exact_show_and_widescreen_background() {
     let (state, server) = start_mock_server().await;
     let cache_dir =
         std::env::temp_dir().join(format!("biotorrent-artwork-tv-{}", std::process::id()));
@@ -159,12 +215,13 @@ async fn tvmaze_lookup_resolves_tv_show_artwork() {
         .expect("build resolver");
 
     let (bytes, mime) = resolver
-        .fetch_and_cache(DownloadId::new(9), "Breaking.Bad.S01.1080p.BluRay.x265")
+        .fetch_and_cache(DownloadId::new(9), "Lost.S01.1080p.BluRay.x265")
         .await
-        .expect("fetch show artwork");
-    assert_eq!(mime, "image/png");
-    assert_eq!(bytes, TINY_PNG);
+        .expect("fetch show backdrop");
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(bytes, TINY_JPEG);
     assert_eq!(state.tvmaze_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(state.tvmaze_images_hits.load(Ordering::SeqCst), 1);
 
     server.abort();
     let _ = std::fs::remove_dir_all(&cache_dir);
