@@ -4,6 +4,7 @@
 //! layer. The UI layer must never perform blocking disk, database, or network I/O.
 
 pub mod gui;
+pub mod theme;
 
 use std::fmt::Write;
 

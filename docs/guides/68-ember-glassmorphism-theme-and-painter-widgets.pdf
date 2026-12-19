@@ -1,0 +1,133 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4649 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 68: Ember Dark Glassmorphism Theme & Zero-) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Bloat Painter Widgets) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why Split src/ui/theme.rs Out of src/ui/gui.rs?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (Clean Separation \(Design System vs. Dashboard Views\): In an Express/React app, you keep) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (Tailwind/CSS design tokens and reusable components \(Button, ProgressBar, Sparkline\) separate from) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.6 Td (page layouts. In BioTorrent, src/ui/theme.rs holds color palettes, typography/spacing) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.6 Td (configuration, and small vector widgets, while src/ui/gui.rs orchestrates app state and panel) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.6 Td (layout.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 491.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.6 Td (SonarCloud Cognitive Complexity: Moving widget-drawing helpers out of gui.rs keeps every Rust) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.6 Td (function small and well under SonarCloud's rust:S3776 threshold \(<= 30\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 446.6 Td (2. Zero-Bloat Custom Painting \(egui::Painter\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 433.8 m 558.0 433.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 424.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 424.8 Td (Bundling PNG icons, custom fonts, or charting crates would inflate Windows/Linux/macOS binaries) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 410.8 Td (and risk breaching our +3% release size ceiling.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 394.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 394.8 Td (Instead, src/ui/theme.rs uses egui::Painter primitives already compiled into eframe:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 378.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 378.8 Td (paint_brand_mark: draws BioTorrent's ember-orange concentric swirl emblem using circles and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 364.8 Td (strokes \(0 KB asset overhead\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 348.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 348.8 Td (paint_progress_bar: draws a sleek rounded dark track \(#2A221D\) and ember-orange fill \(#F97316\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 334.8 Td (without cramping unreadable percentages inside a narrow bar. Percentages sit outside beside the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 320.8 Td (bar in crisp 15pt text.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 304.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 304.8 Td (paint_speed_sparkline: normalizes recent transfer speed samples via normalize_sparkline_samples) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 290.8 Td (and paints a translucent orange area polygon \(Shape::convex_polygon\) plus an #F97316 polyline.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 274.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 274.8 Td (accent_button, pill_button, circle_action_button, and status_pill: uniform rounded \(10px / 16px\)) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 260.8 Td (ember-accented controls replacing boxy default widgets.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 229.8 Td (3. Ember Palette Tokens) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 216.9 m 558.0 216.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 207.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 207.9 Td (Dark Mode: #0C0A09 obsidian canvas, #120F0D sidebar rail, #181310 card surface, #221812 selected) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 193.9 Td (ember card tint, #2D231E hairline borders, #F97316 primary ember orange, #F5F5F4 high-contrast) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 179.9 Td (white text, #A8A29E warm muted text.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 163.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 163.9 Td (Light Mode: #FAF8F6 warm alabaster canvas with #EA580C accessible burnt orange so users switching) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 149.9 Td (themes get matching warm clarity.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004986 00000 n 
+0000005132 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5181
+%%EOF

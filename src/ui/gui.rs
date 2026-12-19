@@ -30,6 +30,8 @@ use crate::domain::{
     Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry,
     TorrentSizeSummary, format_bytes, format_eta, summarize_torrent_files,
 };
+pub use crate::ui::theme::ThemeMode;
+use crate::ui::theme::apply_ember_theme;
 
 /// Left-sidebar navigation filter for the download list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -90,16 +92,6 @@ impl NavSection {
             Self::Completed => matches!(status, DownloadStatus::Completed),
         }
     }
-}
-
-/// Visual theme preference for the desktop shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThemeMode {
-    /// Low-glare dark palette (default).
-    #[default]
-    Dark,
-    /// High-contrast light palette.
-    Light,
 }
 
 /// Action requested by clicking a widget during a UI frame.
@@ -917,62 +909,6 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 }
 
-fn apply_theme_visuals(ctx: &egui::Context, theme: ThemeMode) {
-    let (egui_theme, mut visuals) = match theme {
-        ThemeMode::Dark => (egui::Theme::Dark, egui::Visuals::dark()),
-        ThemeMode::Light => (egui::Theme::Light, egui::Visuals::light()),
-    };
-    let radius = egui::CornerRadius::same(8);
-    visuals.widgets.noninteractive.corner_radius = radius;
-    visuals.widgets.inactive.corner_radius = radius;
-    visuals.widgets.hovered.corner_radius = radius;
-    visuals.widgets.active.corner_radius = radius;
-
-    match theme {
-        ThemeMode::Dark => {
-            visuals.panel_fill = egui::Color32::from_rgb(17, 18, 20);
-            visuals.window_fill = egui::Color32::from_rgb(24, 26, 30);
-            visuals.faint_bg_color = egui::Color32::from_rgb(24, 26, 30);
-            visuals.extreme_bg_color = egui::Color32::from_rgb(12, 13, 15);
-            visuals.widgets.noninteractive.bg_stroke =
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(38, 42, 50));
-            visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(32, 35, 42);
-            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(43, 47, 56);
-            visuals.selection.bg_fill = egui::Color32::from_rgb(37, 99, 235);
-        }
-        ThemeMode::Light => {
-            visuals.panel_fill = egui::Color32::from_rgb(248, 249, 250);
-            visuals.window_fill = egui::Color32::WHITE;
-            visuals.faint_bg_color = egui::Color32::WHITE;
-            visuals.extreme_bg_color = egui::Color32::from_rgb(241, 243, 245);
-            visuals.widgets.noninteractive.bg_stroke =
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(229, 231, 235));
-            visuals.selection.bg_fill = egui::Color32::from_rgb(37, 99, 235);
-        }
-    }
-
-    ctx.set_visuals(visuals);
-    ctx.style_mut_of(egui_theme, |style| {
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
-    });
-}
-
 impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_transfer_events();
@@ -988,7 +924,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
 
-        apply_theme_visuals(ui.ctx(), self.theme);
+        apply_ember_theme(ui.ctx(), self.theme);
         self.handle_file_drops(ui);
 
         let mut pending_action: Option<UiAction> = None;
