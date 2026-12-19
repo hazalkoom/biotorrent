@@ -291,7 +291,17 @@ impl<S: DownloadStore> UiBridge<S> {
             .filter(|dl| {
                 query_lower.is_empty() || dl.name().to_ascii_lowercase().contains(&query_lower)
             })
-            .map(|dl| self.build_download_card(dl))
+            .map(|dl| {
+                let id = dl.id();
+                let url = format!("biotorrent://artwork/{}", id.as_u64());
+                build_download_card_dto(
+                    dl,
+                    self.torrent_files.get(&id).map(Vec::as_slice),
+                    self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0)),
+                    self.torrent_file_progress.get(&id).map(Vec::as_slice),
+                    url,
+                )
+            })
             .collect();
 
         let total_download_bps: u64 = all.iter().map(Download::speed_bytes_per_sec).sum();
@@ -317,13 +327,7 @@ impl<S: DownloadStore> UiBridge<S> {
             QuotaStatus::Ok => None,
         };
 
-        let policy = self.service.network_policy();
-        let network_policy = NetworkPolicyDto {
-            kill_switch_enabled: policy.kill_switch_enabled,
-            required_interface: policy.required_interface.clone(),
-            proxy_url_redacted: policy.proxy_url.as_deref().map(redact_proxy_url),
-            disable_dht_on_proxy: policy.disable_dht_on_proxy,
-        };
+        let network_policy = make_network_policy_dto(self.service.network_policy());
 
         UiStateSnapshot {
             theme: match self.theme {
@@ -548,118 +552,131 @@ impl<S: DownloadStore> UiBridge<S> {
             }
         }
     }
+}
 
-    fn build_download_card(&self, dl: &Download) -> DownloadCardDto {
-        let id = dl.id();
-        let (peers, upload_bps) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
-        let file_prog = self.torrent_file_progress.get(&id);
-        let summary = self
-            .torrent_files
-            .get(&id)
-            .map(|entries| summarize_torrent_files(entries));
-
-        let files: Vec<TorrentFileDto> = self
-            .torrent_files
-            .get(&id)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| {
-                        let done_bytes = file_prog
-                            .and_then(|v| v.get(entry.index).copied())
-                            .unwrap_or(0)
-                            .min(entry.length_bytes);
-                        let progress_percent = if entry.length_bytes > 0 {
-                            (done_bytes as f32 / entry.length_bytes as f32 * 100.0)
-                                .clamp(0.0, 100.0)
-                        } else {
-                            0.0
-                        };
-                        let state = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
-                            "completed"
-                        } else if entry.selected {
-                            "selected"
-                        } else {
-                            "skipped"
-                        };
-                        TorrentFileDto {
-                            index: entry.index,
-                            relative_path: entry.relative_path.clone(),
-                            length_bytes: entry.length_bytes,
-                            done_bytes,
-                            selected: entry.selected,
-                            progress_percent,
-                            state: String::from(state),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let (selected_bytes, full_bytes) = match summary {
-            Some(s) => (Some(s.selected_bytes), Some(s.full_bytes)),
-            None => (None, dl.bytes_total()),
-        };
-        let target_total = selected_bytes
-            .filter(|&b| b > 0)
-            .or_else(|| dl.bytes_total());
-        let progress_percent = target_total.filter(|&t| t > 0).map_or(0.0, |t| {
-            (dl.bytes_done() as f32 / t as f32 * 100.0).clamp(0.0, 100.0)
-        });
-        let size_label = match summary {
-            Some(s) if s.full_bytes > 0 && s.selected_bytes < s.full_bytes => format!(
-                "{} / {} selected ({} total)",
-                format_bytes(dl.bytes_done()),
-                format_bytes(s.selected_bytes),
-                format_bytes(s.full_bytes)
-            ),
-            Some(s) if s.full_bytes > 0 => format!(
-                "{} / {}",
-                format_bytes(dl.bytes_done()),
-                format_bytes(s.full_bytes)
-            ),
-            _ => format!(
-                "{} / {}",
-                format_bytes(dl.bytes_done()),
-                dl.bytes_total()
-                    .map_or_else(|| String::from("unknown"), format_bytes)
-            ),
-        };
-        let eta_label = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
-        let category = parse_media_title(dl.name()).category;
-
-        DownloadCardDto {
-            id: id.as_u64(),
-            name: dl.name().to_owned(),
-            kind: dl.kind().to_string(),
-            status: dl.status().to_string(),
-            bytes_done: dl.bytes_done(),
-            bytes_total: dl.bytes_total(),
-            selected_bytes,
-            full_bytes,
-            progress_percent,
-            speed_bps: dl.speed_bytes_per_sec(),
-            upload_bps,
-            peers,
-            eta_label,
-            size_label,
-            priority: dl.priority().to_string(),
-            artwork_url: format!("biotorrent://artwork/{}", id.as_u64()),
-            category,
-            files,
-        }
+pub(crate) fn make_network_policy_dto(
+    policy: &crate::domain::network::NetworkPolicy,
+) -> NetworkPolicyDto {
+    NetworkPolicyDto {
+        kill_switch_enabled: policy.kill_switch_enabled,
+        required_interface: policy.required_interface.clone(),
+        proxy_url_redacted: policy.proxy_url.as_deref().map(redact_proxy_url),
+        disable_dht_on_proxy: policy.disable_dht_on_proxy,
     }
 }
 
-fn normalize_section(raw: &str) -> String {
+pub(crate) fn build_download_card_dto(
+    dl: &Download,
+    entries: Option<&[TorrentFileEntry]>,
+    telemetry: (usize, u64),
+    file_prog: Option<&[u64]>,
+    artwork_url: String,
+) -> DownloadCardDto {
+    let id = dl.id();
+    let (peers, upload_bps) = telemetry;
+    let summary = entries.map(summarize_torrent_files);
+
+    let files: Vec<TorrentFileDto> = entries
+        .map(|list| {
+            list.iter()
+                .map(|entry| {
+                    let done_bytes = file_prog
+                        .and_then(|v| v.get(entry.index).copied())
+                        .unwrap_or(0)
+                        .min(entry.length_bytes);
+                    let progress_percent = if entry.length_bytes > 0 {
+                        (done_bytes as f32 / entry.length_bytes as f32 * 100.0).clamp(0.0, 100.0)
+                    } else {
+                        0.0
+                    };
+                    let state = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
+                        "completed"
+                    } else if entry.selected {
+                        "selected"
+                    } else {
+                        "skipped"
+                    };
+                    TorrentFileDto {
+                        index: entry.index,
+                        relative_path: entry.relative_path.clone(),
+                        length_bytes: entry.length_bytes,
+                        done_bytes,
+                        selected: entry.selected,
+                        progress_percent,
+                        state: String::from(state),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (selected_bytes, full_bytes) = match summary {
+        Some(s) => (Some(s.selected_bytes), Some(s.full_bytes)),
+        None => (None, dl.bytes_total()),
+    };
+    let target_total = selected_bytes
+        .filter(|&b| b > 0)
+        .or_else(|| dl.bytes_total());
+    let progress_percent = if dl.status() == DownloadStatus::Checking {
+        dl.progress_fraction().unwrap_or(0.0) * 100.0
+    } else {
+        target_total.filter(|&t| t > 0).map_or(0.0, |t| {
+            (dl.bytes_done() as f32 / t as f32 * 100.0).clamp(0.0, 100.0)
+        })
+    };
+    let size_label = match summary {
+        Some(s) if s.full_bytes > 0 && s.selected_bytes < s.full_bytes => format!(
+            "{} / {} selected ({} total)",
+            format_bytes(dl.bytes_done()),
+            format_bytes(s.selected_bytes),
+            format_bytes(s.full_bytes)
+        ),
+        Some(s) if s.full_bytes > 0 => format!(
+            "{} / {}",
+            format_bytes(dl.bytes_done()),
+            format_bytes(s.full_bytes)
+        ),
+        _ => format!(
+            "{} / {}",
+            format_bytes(dl.bytes_done()),
+            dl.bytes_total()
+                .map_or_else(|| String::from("unknown"), format_bytes)
+        ),
+    };
+    let eta_label = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
+    let category = parse_media_title(dl.name()).category;
+
+    DownloadCardDto {
+        id: id.as_u64(),
+        name: dl.name().to_owned(),
+        kind: dl.kind().to_string(),
+        status: dl.status().to_string(),
+        bytes_done: dl.bytes_done(),
+        bytes_total: dl.bytes_total(),
+        selected_bytes,
+        full_bytes,
+        progress_percent,
+        speed_bps: dl.speed_bytes_per_sec(),
+        upload_bps,
+        peers,
+        eta_label,
+        size_label,
+        priority: dl.priority().to_string(),
+        artwork_url,
+        category,
+        files,
+    }
+}
+
+pub(crate) fn normalize_section(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "active" | "queued" | "paused" | "completed" | "seeding" | "settings" | "quota"
-        | "schedules" => raw.trim().to_ascii_lowercase(),
+        | "schedules" | "about" => raw.trim().to_ascii_lowercase(),
         _ => String::from("all"),
     }
 }
 
-fn section_matches(section: &str, status: DownloadStatus) -> bool {
+pub(crate) fn section_matches(section: &str, status: DownloadStatus) -> bool {
     match section {
         "active" => matches!(
             status,
@@ -672,7 +689,7 @@ fn section_matches(section: &str, status: DownloadStatus) -> bool {
     }
 }
 
-fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
+pub(crate) fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
     let mut counts = SectionCountsDto {
         all: downloads.len(),
         active: 0,

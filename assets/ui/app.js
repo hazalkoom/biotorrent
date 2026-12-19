@@ -17,11 +17,11 @@
 
   function esc(value) {
     return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
   }
 
   function formatBytes(bytes) {
@@ -90,7 +90,7 @@
   function renderSidebar() {
     const sec = state.active_section || "all";
     document.querySelectorAll("[data-section]").forEach((btn) => {
-      btn.classList.toggle("active", btn.getAttribute("data-section") === sec);
+      btn.classList.toggle("active", btn.dataset.section === sec);
     });
     setBadge("badge-all", state.counts.all, sec === "all");
     setBadge("badge-active", state.counts.active, sec === "active");
@@ -151,6 +151,10 @@
       .map((dl) => {
         const selected = state.selected_id === dl.id ? "selected" : "";
         const active = isActiveStatus(dl.status);
+    const toggleBtnHtml =
+      dl.status !== "Completed"
+        ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>`
+        : "";
         const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
         const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
         const speedStr = formatBytes(dl.speed_bps) + "/s";
@@ -187,7 +191,7 @@
     list.querySelectorAll("[data-select-id]").forEach((card) => {
       card.addEventListener("click", (ev) => {
         if (ev.target.closest("[data-toggle-id]")) return;
-        const id = Number(card.getAttribute("data-select-id"));
+        const id = Number(card.dataset.selectId);
         if (ev.target.closest("[data-expand-id]")) {
           detailsExpanded = true;
         }
@@ -198,8 +202,8 @@
     list.querySelectorAll("[data-toggle-id]").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        const id = Number(btn.getAttribute("data-toggle-id"));
-        const active = btn.getAttribute("data-active") === "true";
+        const id = Number(btn.dataset.toggleId);
+        const active = btn.dataset.active === "true";
         send({ cmd: active ? "pause" : "start", id });
       });
     });
@@ -219,8 +223,11 @@
 
     const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
     const active = isActiveStatus(dl.status);
-    const filesHtml =
-      dl.files && dl.files.length
+    const toggleBtnHtml =
+      dl.status !== "Completed"
+        ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>`
+        : "";
+    const filesHtml = dl.files?.length
         ? `<div class="file-summary-box">
              <div>Full Torrent: ${formatBytes(dl.full_bytes || 0)} (${dl.files.length} files)</div>
              <div class="accent-text">Selected to Download: ${formatBytes(dl.selected_bytes || 0)} (${dl.files.filter((f) => f.selected).length} files)</div>
@@ -280,7 +287,7 @@
               .join("")}
           </div>
           <div class="ctrl-row">
-            ${dl.status !== "Completed" ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>` : ""}
+            ${toggleBtnHtml}
             <button class="glass-pill" id="btn-insp-stop">Stop</button>
             <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
             <button class="danger-pill" id="btn-insp-remove">Remove</button>
@@ -300,7 +307,7 @@
     document.getElementById("btn-insp-remove").onclick = () => openRemoveModal(dl.id, dl.name);
 
     body.querySelectorAll("[data-prio]").forEach((btn) => {
-      btn.onclick = () => send({ cmd: "set_priority", id: dl.id, priority: btn.getAttribute("data-prio") });
+      btn.onclick = () => send({ cmd: "set_priority", id: dl.id, priority: btn.dataset.prio });
     });
     const allBtn = document.getElementById("btn-files-all");
     if (allBtn) allBtn.onclick = () => send({ cmd: "set_all_torrent_files", id: dl.id, download: true });
@@ -311,8 +318,8 @@
         send({
           cmd: "toggle_torrent_file",
           id: dl.id,
-          file_index: Number(btn.getAttribute("data-file-idx")),
-          download: btn.getAttribute("data-dl-next") === "true",
+          file_index: Number(btn.dataset.fileIdx),
+          download: btn.dataset.dlNext === "true",
         });
     });
   }
@@ -384,12 +391,12 @@
 
     el.querySelectorAll("[data-rate]").forEach((b) => {
       b.onclick = () => {
-        const raw = b.getAttribute("data-rate");
+        const raw = b.dataset.rate;
         send({ cmd: "set_rate_limit", bytes_per_sec: raw ? Number(raw) : null });
       };
     });
     el.querySelectorAll("[data-conc]").forEach((b) => {
-      b.onclick = () => send({ cmd: "set_max_concurrent", max: Number(b.getAttribute("data-conc")) });
+      b.onclick = () => send({ cmd: "set_max_concurrent", max: Number(b.dataset.conc) });
     });
     document.getElementById("btn-save-quota").onclick = () => {
       const raw = document.getElementById("quota-mb").value.trim();
@@ -403,13 +410,13 @@
     document.getElementById("btn-seed-stop").onclick = () =>
       send({ cmd: "set_seeding_policy", policy: "stop_on_completion" });
     el.querySelectorAll("[data-preset]").forEach((b) => {
-      b.onclick = () => send({ cmd: "add_schedule_preset", preset: b.getAttribute("data-preset") });
+      b.onclick = () => send({ cmd: "add_schedule_preset", preset: b.dataset.preset });
     });
     el.querySelectorAll("[data-sched-toggle]").forEach((b) => {
-      b.onclick = () => send({ cmd: "toggle_schedule", id: Number(b.getAttribute("data-sched-toggle")) });
+      b.onclick = () => send({ cmd: "toggle_schedule", id: Number(b.dataset.schedToggle) });
     });
     el.querySelectorAll("[data-sched-rm]").forEach((b) => {
-      b.onclick = () => send({ cmd: "remove_schedule", id: Number(b.getAttribute("data-sched-rm")) });
+      b.onclick = () => send({ cmd: "remove_schedule", id: Number(b.dataset.schedRm) });
     });
   }
 
@@ -464,7 +471,7 @@
     document.getElementById("btn-refresh-ifaces").onclick = () => send({ cmd: "refresh_interfaces" });
     el.querySelectorAll("[data-iface]").forEach((b) => {
       b.onclick = () => {
-        document.getElementById("ks-iface").value = b.getAttribute("data-iface");
+        document.getElementById("ks-iface").value = b.dataset.iface;
       };
     });
     document.getElementById("btn-save-net").onclick = () =>
@@ -516,7 +523,7 @@
       .join("");
     filesEl.querySelectorAll("[data-tfile]").forEach((cb) => {
       cb.onchange = () => {
-        const idx = Number(cb.getAttribute("data-tfile"));
+        const idx = Number(cb.dataset.tfile);
         if (cb.checked) pendingSelected.add(idx);
         else pendingSelected.delete(idx);
         updateSelectedSummary();
@@ -567,7 +574,7 @@
 
   window.__biotorrentUpdate = function (next) {
     state = next;
-    document.documentElement.setAttribute("data-theme", state.theme || "dark");
+    document.documentElement.dataset.theme = state.theme || "dark";
     const searchEl = document.getElementById("search-input");
     if (document.activeElement !== searchEl && searchEl.value !== state.search_query) {
       searchEl.value = state.search_query || "";
@@ -583,7 +590,7 @@
   function wireStaticControls() {
     document.querySelectorAll("[data-section]").forEach((btn) => {
       btn.addEventListener("click", () =>
-        send({ cmd: "set_section", section: btn.getAttribute("data-section") })
+        send({ cmd: "set_section", section: btn.dataset.section })
       );
     });
     document.getElementById("btn-focus-search").onclick = () => document.getElementById("search-input").focus();
@@ -599,7 +606,7 @@
     document.getElementById("btn-pause-all").onclick = () => send({ cmd: "pause_all" });
     document.getElementById("btn-resume-all").onclick = () => send({ cmd: "resume_all" });
     document.getElementById("btn-remove-selected").onclick = () => {
-      if (!state || !state.selected_id) return;
+      if (!state?.selected_id) return;
       const dl = state.downloads.find((d) => d.id === state.selected_id);
       if (dl) openRemoveModal(dl.id, dl.name);
     };
@@ -617,7 +624,7 @@
 
     document.querySelectorAll("[data-kind]").forEach((btn) => {
       btn.onclick = () => {
-        addKind = btn.getAttribute("data-kind");
+        addKind = btn.dataset.kind;
         document.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("active", b === btn));
       };
     });
@@ -635,7 +642,7 @@
     document.getElementById("btn-close-torrent").onclick = () => send({ cmd: "cancel_pending_torrent" });
     document.getElementById("btn-cancel-torrent").onclick = () => send({ cmd: "cancel_pending_torrent" });
     document.getElementById("btn-torrent-all").onclick = () => {
-      if (!state || !state.pending_torrent) return;
+      if (!state?.pending_torrent) return;
       pendingSelected = new Set(state.pending_torrent.files.map((f) => f.index));
       renderTorrentModal();
     };

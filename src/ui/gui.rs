@@ -28,19 +28,19 @@ use crate::adapters::os::{
 use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
-use crate::domain::network::{
-    KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy, redact_proxy_url,
-};
+use crate::domain::network::{KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy};
 use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
 };
 use crate::domain::{
     Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry, format_bytes,
-    format_eta, summarize_torrent_files,
+    summarize_torrent_files,
 };
 use crate::ui::bridge::{
     DownloadCardDto, NetworkPolicyDto, PendingTorrentDto, SectionCountsDto, TorrentFileDto,
+    build_download_card_dto, compute_counts, make_network_policy_dto, normalize_section,
+    section_matches,
 };
 pub use crate::ui::theme::ThemeMode;
 
@@ -784,12 +784,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 SeedingPolicy::StopOnCompletion => String::from("stop_on_completion"),
             },
             schedules,
-            network_policy: NetworkPolicyDto {
-                kill_switch_enabled: policy.kill_switch_enabled,
-                required_interface: policy.required_interface.clone(),
-                proxy_url_redacted: policy.proxy_url.as_deref().map(redact_proxy_url),
-                disable_dht_on_proxy: policy.disable_dht_on_proxy,
-            },
+            network_policy: make_network_policy_dto(policy),
             detected_interfaces: self
                 .detected_interfaces
                 .iter()
@@ -1327,108 +1322,14 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn build_card_dto(&self, dl: &Download) -> DownloadCardDto {
         let id = dl.id();
-        let (peers, upload_bps) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
-        let file_prog = self.torrent_file_progress.get(&id);
-        let summary = self
-            .torrent_files
-            .get(&id)
-            .map(|entries| summarize_torrent_files(entries));
-
-        let files: Vec<TorrentFileDto> = self
-            .torrent_files
-            .get(&id)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| {
-                        let done_bytes = file_prog
-                            .and_then(|v| v.get(entry.index).copied())
-                            .unwrap_or(0)
-                            .min(entry.length_bytes);
-                        let progress_percent = if entry.length_bytes > 0 {
-                            (done_bytes as f32 / entry.length_bytes as f32 * 100.0)
-                                .clamp(0.0, 100.0)
-                        } else {
-                            0.0
-                        };
-                        let state = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
-                            "completed"
-                        } else if entry.selected {
-                            "selected"
-                        } else {
-                            "skipped"
-                        };
-                        TorrentFileDto {
-                            index: entry.index,
-                            relative_path: entry.relative_path.clone(),
-                            length_bytes: entry.length_bytes,
-                            done_bytes,
-                            selected: entry.selected,
-                            progress_percent,
-                            state: String::from(state),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let (selected_bytes, full_bytes) = match summary {
-            Some(s) => (Some(s.selected_bytes), Some(s.full_bytes)),
-            None => (None, dl.bytes_total()),
-        };
-        let target_total = selected_bytes
-            .filter(|&b| b > 0)
-            .or_else(|| dl.bytes_total());
-        let progress_percent = if dl.status() == DownloadStatus::Checking {
-            dl.progress_fraction().unwrap_or(0.0) * 100.0
-        } else {
-            target_total.filter(|&t| t > 0).map_or(0.0, |t| {
-                (dl.bytes_done() as f32 / t as f32 * 100.0).clamp(0.0, 100.0)
-            })
-        };
-        let size_label = match summary {
-            Some(s) if s.full_bytes > 0 && s.selected_bytes < s.full_bytes => format!(
-                "{} / {} selected ({} total)",
-                format_bytes(dl.bytes_done()),
-                format_bytes(s.selected_bytes),
-                format_bytes(s.full_bytes)
-            ),
-            Some(s) if s.full_bytes > 0 => format!(
-                "{} / {}",
-                format_bytes(dl.bytes_done()),
-                format_bytes(s.full_bytes)
-            ),
-            _ => format!(
-                "{} / {}",
-                format_bytes(dl.bytes_done()),
-                dl.bytes_total()
-                    .map_or_else(|| String::from("unknown"), format_bytes)
-            ),
-        };
-        let eta_label = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
         let rev = self.artwork_revisions.get(&id).copied().unwrap_or(0);
-        let category = parse_media_title(dl.name()).category;
-
-        DownloadCardDto {
-            id: id.as_u64(),
-            name: dl.name().to_owned(),
-            kind: dl.kind().to_string(),
-            status: dl.status().to_string(),
-            bytes_done: dl.bytes_done(),
-            bytes_total: dl.bytes_total(),
-            selected_bytes,
-            full_bytes,
-            progress_percent,
-            speed_bps: dl.speed_bytes_per_sec(),
-            upload_bps,
-            peers,
-            eta_label,
-            size_label,
-            priority: dl.priority().to_string(),
-            artwork_url: format!("artwork/{}?v={rev}", id.as_u64()),
-            category,
-            files,
-        }
+        build_download_card_dto(
+            dl,
+            self.torrent_files.get(&id).map(Vec::as_slice),
+            self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0)),
+            self.torrent_file_progress.get(&id).map(Vec::as_slice),
+            format!("artwork/{}?v={rev}", id.as_u64()),
+        )
     }
 }
 
@@ -1546,51 +1447,6 @@ fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> Rest
         }
     }
     (torrent_files, resume_meta, titles)
-}
-
-fn normalize_section(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "active" | "queued" | "paused" | "completed" | "seeding" | "settings" | "quota"
-        | "schedules" | "about" => raw.trim().to_ascii_lowercase(),
-        _ => String::from("all"),
-    }
-}
-
-fn section_matches(section: &str, status: DownloadStatus) -> bool {
-    match section {
-        "active" => matches!(
-            status,
-            DownloadStatus::Downloading | DownloadStatus::Checking
-        ),
-        "queued" => status == DownloadStatus::Queued,
-        "paused" => status == DownloadStatus::Paused,
-        "completed" | "seeding" => status == DownloadStatus::Completed,
-        _ => true,
-    }
-}
-
-fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
-    let mut counts = SectionCountsDto {
-        all: downloads.len(),
-        active: 0,
-        queued: 0,
-        paused: 0,
-        completed: 0,
-        seeding: 0,
-    };
-    for dl in downloads {
-        match dl.status() {
-            DownloadStatus::Downloading | DownloadStatus::Checking => counts.active += 1,
-            DownloadStatus::Queued => counts.queued += 1,
-            DownloadStatus::Paused => counts.paused += 1,
-            DownloadStatus::Completed => {
-                counts.completed += 1;
-                counts.seeding += 1;
-            }
-            DownloadStatus::Stopped | DownloadStatus::Failed => {}
-        }
-    }
-    counts
 }
 
 fn serve_protocol_request(
