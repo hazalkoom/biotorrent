@@ -455,7 +455,49 @@
   function renderSettingsView() {
     const el = document.getElementById("view-settings");
     const np = state.network_policy;
+    const cc = state.connection_config || {
+      http_connections: 4,
+      listen_port: 51413,
+      enable_upnp: false,
+      enable_utp: true,
+      peer_limit: 100,
+      allow_upload_and_seeding: false,
+      active_listen_port: null,
+    };
     el.innerHTML = `
+      <div class="panel-card">
+        <h3>Speed &amp; Connection</h3>
+        <label class="field-label">Parallel HTTP Connections (for large normal downloads)</label>
+        <div class="ctrl-row" id="http-conn-row">
+          ${[1, 2, 4, 6, 8]
+            .map(
+              (n) =>
+                `<button class="glass-pill ${cc.http_connections === n ? "active" : ""}" data-http-conn="${n}">${n}</button>`
+            )
+            .join("")}
+        </div>
+        <label class="checkbox-row" style="margin-top:10px"><input type="checkbox" id="chk-allow-upload" ${cc.allow_upload_and_seeding ? "checked" : ""} /> Allow torrent uploading &amp; seeding</label>
+        <div class="muted small" style="margin-bottom:10px">Off by default to save metered internet quota. Turn on if you have unlimited internet.</div>
+        <label class="field-label" for="listen-port-input">Torrent Listening Port ${cc.active_listen_port ? `<span class="configured-pill">● Listening on ${cc.active_listen_port}</span>` : '<span class="muted small">(Listener idle)</span>'}</label>
+        <div class="ctrl-row" style="flex-wrap:nowrap">
+          <input id="listen-port-input" class="text-input" type="number" min="0" max="65535" value="${cc.listen_port}" />
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="chk-upnp" ${cc.enable_upnp ? "checked" : ""} /> Enable UPnP port forwarding (opt-in — helps find more peers)</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-utp" ${cc.enable_utp ? "checked" : ""} /> Enable uTP congestion control (TCP + uTP)</label>
+        <label class="field-label">Max Peers per Torrent</label>
+        <div class="ctrl-row" id="peer-limit-row">
+          ${[50, 100, 200]
+            .map(
+              (n) =>
+                `<button class="glass-pill ${cc.peer_limit === n ? "active" : ""}" data-peer-limit="${n}">${n}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="ctrl-row" style="margin-top:10px">
+          <button class="accent-pill" id="btn-save-conn">Save Connection Settings</button>
+        </div>
+        <div class="muted small" style="margin-top:6px">Torrent listener, uTP, UPnP, and upload changes take effect after restarting BioTorrent.</div>
+      </div>
       <div class="panel-card">
         <h3>Storage &amp; Cover Art</h3>
         <label class="field-label" for="save-dir-input">Default Downloads Folder</label>
@@ -503,6 +545,30 @@
         </div>
       </div>`;
 
+    let pendingHttpConns = cc.http_connections;
+    let pendingPeerLimit = cc.peer_limit;
+    el.querySelectorAll("[data-http-conn]").forEach((b) => {
+      b.onclick = () => {
+        pendingHttpConns = Number(b.dataset.httpConn);
+        el.querySelectorAll("[data-http-conn]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    el.querySelectorAll("[data-peer-limit]").forEach((b) => {
+      b.onclick = () => {
+        pendingPeerLimit = Number(b.dataset.peerLimit);
+        el.querySelectorAll("[data-peer-limit]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    document.getElementById("btn-save-conn").onclick = () =>
+      send({
+        cmd: "save_connection_config",
+        http_connections: pendingHttpConns,
+        listen_port: Math.max(0, Math.min(65535, Number(document.getElementById("listen-port-input").value) || 0)),
+        enable_upnp: document.getElementById("chk-upnp").checked,
+        enable_utp: document.getElementById("chk-utp").checked,
+        peer_limit: pendingPeerLimit,
+        allow_upload_and_seeding: document.getElementById("chk-allow-upload").checked,
+      });
     document.getElementById("btn-save-dir").onclick = () =>
       send({ cmd: "set_save_dir", path: document.getElementById("save-dir-input").value });
     document.getElementById("chk-autofetch").onchange = (e) =>

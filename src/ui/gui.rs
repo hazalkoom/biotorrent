@@ -20,7 +20,9 @@ use wry::http::{Response, StatusCode, header};
 use wry::{DragDropEvent, WebViewBuilder};
 
 use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
-use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
+use crate::adapters::http::{
+    HttpConfig, HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress,
+};
 use crate::adapters::os::{
     AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
     register_linux_mime_defaults, set_linux_autostart,
@@ -28,7 +30,9 @@ use crate::adapters::os::{
 use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use crate::application::{AppService, DownloadStore, RemoveMode};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
-use crate::domain::network::{KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy};
+use crate::domain::network::{
+    ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
+};
 use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
@@ -108,6 +112,18 @@ pub struct OsPathsViewDto {
     pub default_downloads_dir: String,
 }
 
+/// Serializable view of speed, connectivity, and quota-safety settings.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionConfigDto {
+    pub http_connections: u8,
+    pub listen_port: u16,
+    pub enable_upnp: bool,
+    pub enable_utp: bool,
+    pub peer_limit: usize,
+    pub allow_upload_and_seeding: bool,
+    pub active_listen_port: Option<u16>,
+}
+
 /// Complete JSON state snapshot pushed to `window.__biotorrentUpdate(state)`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DesktopSnapshot {
@@ -139,6 +155,7 @@ pub struct DesktopSnapshot {
     pub seeding_policy: String,
     pub schedules: Vec<ScheduleViewDto>,
     pub network_policy: NetworkPolicyDto,
+    pub connection_config: ConnectionConfigDto,
     pub detected_interfaces: Vec<InterfaceViewDto>,
     pub os_paths: OsPathsViewDto,
 }
@@ -232,6 +249,14 @@ enum DesktopCommand {
         required_interface: String,
         proxy_url: String,
         disable_dht_on_proxy: bool,
+    },
+    SaveConnectionConfig {
+        http_connections: u8,
+        listen_port: u16,
+        enable_upnp: bool,
+        enable_utp: bool,
+        peer_limit: usize,
+        allow_upload_and_seeding: bool,
     },
     RefreshInterfaces,
     InstallDesktopEntry,
@@ -461,6 +486,21 @@ impl<S: DownloadStore> DesktopApp<S> {
                 proxy_url,
                 disable_dht_on_proxy,
             ),
+            DesktopCommand::SaveConnectionConfig {
+                http_connections,
+                listen_port,
+                enable_upnp,
+                enable_utp,
+                peer_limit,
+                allow_upload_and_seeding,
+            } => self.apply_connection_config(ConnectionConfig {
+                http_connections,
+                listen_port,
+                enable_upnp,
+                enable_utp,
+                peer_limit,
+                allow_upload_and_seeding,
+            }),
             DesktopCommand::RefreshInterfaces => {
                 self.detected_interfaces = list_network_interfaces();
             }
@@ -865,6 +905,21 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
             schedules,
             network_policy: make_network_policy_dto(policy),
+            connection_config: {
+                let cc = self.service.connection_config();
+                ConnectionConfigDto {
+                    http_connections: cc.http_connections,
+                    listen_port: cc.listen_port,
+                    enable_upnp: cc.enable_upnp,
+                    enable_utp: cc.enable_utp,
+                    peer_limit: cc.peer_limit,
+                    allow_upload_and_seeding: cc.allow_upload_and_seeding,
+                    active_listen_port: self
+                        .torrent_adapter
+                        .get()
+                        .and_then(TorrentAdapter::listen_port),
+                }
+            },
             detected_interfaces: self
                 .detected_interfaces
                 .iter()
@@ -1268,11 +1323,17 @@ impl<S: DownloadStore> DesktopApp<S> {
         events_tx: mpsc::Sender<TransferEvent>,
         runtime: &tokio::runtime::Handle,
     ) {
+        let http_conns = self.service.connection_config().http_connections;
         let downloader = match &self.downloader {
             Some(dl) => dl.clone(),
             None => {
-                match HttpDownloader::with_proxy(self.service.network_policy().proxy_url.as_deref())
-                {
+                match HttpDownloader::with_proxy_and_config(
+                    self.service.network_policy().proxy_url.as_deref(),
+                    HttpConfig {
+                        connections: http_conns,
+                        ..HttpConfig::default()
+                    },
+                ) {
                     Ok(dl) => dl,
                     Err(err) => {
                         self.active_cancels.remove(&id);
@@ -1319,7 +1380,12 @@ impl<S: DownloadStore> DesktopApp<S> {
     ) {
         let cell = Arc::clone(&self.torrent_adapter);
         let telemetry_tx = self.telemetry_tx.clone();
-        let seeding_policy = self.service.seeding_policy();
+        let conn_config = self.service.connection_config();
+        let seeding_policy = if conn_config.allow_upload_and_seeding {
+            self.service.seeding_policy()
+        } else {
+            SeedingPolicy::StopOnCompletion
+        };
         let network_policy = self.service.network_policy().clone();
         let only_files: Option<Vec<usize>> = self.torrent_files.get(&id).map(|entries| {
             entries
@@ -1333,7 +1399,12 @@ impl<S: DownloadStore> DesktopApp<S> {
         runtime.spawn(async move {
             let adapter = match cell
                 .get_or_try_init(|| {
-                    TorrentAdapter::with_network_policy(save_dir.clone(), false, &network_policy)
+                    TorrentAdapter::with_policies(
+                        save_dir.clone(),
+                        false,
+                        &network_policy,
+                        &conn_config,
+                    )
                 })
                 .await
             {
@@ -1513,7 +1584,15 @@ impl<S: DownloadStore> DesktopApp<S> {
             return;
         }
         let saved = self.service.network_policy().clone();
-        self.downloader = HttpDownloader::with_proxy(saved.proxy_url.as_deref()).ok();
+        let conn = self.service.connection_config();
+        self.downloader = HttpDownloader::with_proxy_and_config(
+            saved.proxy_url.as_deref(),
+            HttpConfig {
+                connections: conn.http_connections,
+                ..HttpConfig::default()
+            },
+        )
+        .ok();
         let art_dir = self.os_paths.data_dir.join("artwork");
         self.artwork_resolver = ArtworkResolver::new(art_dir, saved.proxy_url.as_deref()).ok();
         if let Ok(mut guard) = self.artwork_shared.lock() {
@@ -1525,6 +1604,26 @@ impl<S: DownloadStore> DesktopApp<S> {
         } else {
             self.status_message = Some(String::from(
                 "Policy saved. Pause active torrents to apply new binding/proxy.",
+            ));
+        }
+    }
+
+    fn apply_connection_config(&mut self, config: ConnectionConfig) {
+        self.service.set_connection_config(config);
+        let saved = self.service.connection_config();
+        self.downloader = HttpDownloader::with_proxy_and_config(
+            self.service.network_policy().proxy_url.as_deref(),
+            HttpConfig {
+                connections: saved.http_connections,
+                ..HttpConfig::default()
+            },
+        )
+        .ok();
+        if self.torrent_adapter.get().is_none() {
+            self.status_message = Some(String::from("Speed & connection settings saved."));
+        } else {
+            self.status_message = Some(String::from(
+                "Settings saved. Restart BioTorrent to apply torrent listener/upload changes.",
             ));
         }
     }
@@ -2302,5 +2401,24 @@ mod tests {
         assert_eq!(dl.bytes_total(), Some(2000));
         let card = app.build_card_dto(dl);
         assert!((card.progress_percent - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn save_connection_config_updates_snapshot_with_safe_defaults() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let def = app.snapshot().connection_config;
+        assert_eq!(def.http_connections, 4);
+        assert!(!def.enable_upnp);
+        assert!(!def.allow_upload_and_seeding);
+
+        app.handle_ipc_json(
+            r#"{"cmd":"save_connection_config","http_connections":6,"listen_port":55000,"enable_upnp":true,"enable_utp":true,"peer_limit":200,"allow_upload_and_seeding":true}"#,
+        );
+        let updated = app.snapshot().connection_config;
+        assert_eq!(updated.http_connections, 6);
+        assert_eq!(updated.listen_port, 55000);
+        assert!(updated.enable_upnp);
+        assert!(updated.allow_upload_and_seeding);
+        assert_eq!(updated.peer_limit, 200);
     }
 }
