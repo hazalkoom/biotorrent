@@ -567,6 +567,7 @@ html, body {
 }
 .dl-metrics .size-hl { color: var(--accent-bright); font-weight: 600; }
 .dl-metrics .speed-hl { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dl-metrics .up-hl { color: var(--accent); font-weight: 500; font-variant-numeric: tabular-nums; }
 .dl-controls {
   display: flex;
   align-items: center;
@@ -988,6 +989,88 @@ html, body {
 .torrent-file-check span.path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .hidden { display: none !important; }
+
+/* Right-Click Context Menu */
+.context-menu {
+  position: fixed;
+  z-index: 60;
+  width: 268px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: rgba(18, 13, 10, 0.94);
+  backdrop-filter: blur(22px);
+  border: 1px solid var(--border-warm);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65), 0 0 22px rgba(249, 115, 22, 0.14);
+}
+[data-theme="light"] .context-menu {
+  background: rgba(255, 252, 248, 0.96);
+  box-shadow: 0 18px 40px rgba(28, 25, 23, 0.18);
+}
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.ctx-item:hover {
+  background: var(--surface-active);
+  color: var(--accent-bright);
+}
+.ctx-item.danger:hover {
+  background: rgba(185, 28, 28, 0.25);
+  color: #fca5a5;
+}
+.ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 4px;
+}
+.ctx-section {
+  padding: 4px 6px 6px;
+}
+.ctx-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.ctx-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ctx-pill {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.ctx-pill:hover {
+  border-color: var(--accent);
+}
+.ctx-pill.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b0908;
+}
 
 @media (max-width: 1080px) {
   .workspace { grid-template-columns: 190px minmax(0, 1fr) 310px; }

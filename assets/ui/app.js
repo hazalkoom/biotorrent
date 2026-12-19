@@ -158,6 +158,9 @@
         const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
         const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
         const speedStr = formatBytes(dl.speed_bps) + "/s";
+        const upStr = formatBytes(dl.upload_bps) + "/s";
+        const etaText =
+          dl.status === "Checking" ? "Verifying pieces..." : `${dl.eta_label} left`;
         const actionSym = active ? "⏸" : "▶";
         const actionTitle = active ? "Pause" : "Resume";
         const actionBtn =
@@ -175,9 +178,11 @@
             <div class="dl-metrics">
               <span class="size-hl">${esc(dl.size_label)}</span>
               <span>·</span>
-              <span class="speed-hl">${esc(speedStr)}</span>
+              <span class="speed-hl">↓ ${esc(speedStr)}</span>
               <span>·</span>
-              <span>${dl.status === "Checking" ? "Verifying pieces..." : esc(dl.eta_label) + " left"}</span>
+              <span class="up-hl">↑ ${esc(upStr)}</span>
+              <span>·</span>
+              <span>${esc(etaText)}</span>
             </div>
           </div>
           <div class="dl-controls">
@@ -196,6 +201,13 @@
           detailsExpanded = true;
         }
         send({ cmd: "select", id });
+      });
+      card.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        const id = Number(card.dataset.selectId);
+        send({ cmd: "select", id });
+        const dl = state.downloads.find((d) => d.id === id);
+        if (dl) openContextMenu(dl, ev.clientX, ev.clientY);
       });
     });
 
@@ -328,6 +340,7 @@
     const el = document.getElementById("view-quota");
     const limitMb = state.monthly_limit_bytes ? Math.round(state.monthly_limit_bytes / (1024 * 1024)) : "";
     const curRate = state.rate_limit_bps;
+    const curUp = state.upload_limit_bps;
     el.innerHTML = `
       <div class="panel-card">
         <h3>Bandwidth &amp; Monthly Quota</h3>
@@ -343,6 +356,20 @@
             .map(
               ([lbl, val]) =>
                 `<button class="glass-pill ${curRate === val ? "active" : ""}" data-rate="${val === null ? "" : val}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
+        <label class="field-label">Global Upload Speed Limit</label>
+        <div class="ctrl-row">
+          ${[
+            ["Unlimited", null],
+            ["100 KB/s", 100 * 1024],
+            ["500 KB/s", 500 * 1024],
+            ["1 MB/s", 1024 * 1024],
+          ]
+            .map(
+              ([lbl, val]) =>
+                `<button class="glass-pill ${curUp === val ? "active" : ""}" data-uprate="${val === null ? "" : val}">${lbl}</button>`
             )
             .join("")}
         </div>
@@ -393,6 +420,12 @@
       b.onclick = () => {
         const raw = b.dataset.rate;
         send({ cmd: "set_rate_limit", bytes_per_sec: raw ? Number(raw) : null });
+      };
+    });
+    el.querySelectorAll("[data-uprate]").forEach((b) => {
+      b.onclick = () => {
+        const raw = b.dataset.uprate;
+        send({ cmd: "set_upload_limit", bytes_per_sec: raw ? Number(raw) : null });
       };
     });
     el.querySelectorAll("[data-conc]").forEach((b) => {
@@ -572,6 +605,160 @@
     document.getElementById("modal-remove").classList.add("hidden");
   }
 
+  function closeContextMenu() {
+    const menu = document.getElementById("context-menu");
+    if (menu) menu.classList.add("hidden");
+  }
+
+  function promptCustomSpeed(label, cmdName) {
+    const raw = globalThis.prompt(`${label} limit in KB/s (0 or empty = unlimited):`, "");
+    if (raw === null) return;
+    const kbps = Number(raw.trim());
+    if (!Number.isFinite(kbps) || kbps < 0) return;
+    send({ cmd: cmdName, bytes_per_sec: kbps === 0 ? null : Math.round(kbps * 1024) });
+  }
+
+  function openContextMenu(dl, x, y) {
+    const menu = document.getElementById("context-menu");
+    if (!menu) return;
+    const active = isActiveStatus(dl.status);
+    const curDown = state.rate_limit_bps;
+    const curUp = state.upload_limit_bps;
+    const toggleItem =
+      dl.status !== "Completed"
+        ? `<button class="ctx-item" role="menuitem" id="ctx-toggle">${active ? "⏸ Pause" : "▶ Resume"}</button>`
+        : "";
+    const copyItem = dl.source_url
+      ? `<button class="ctx-item" role="menuitem" id="ctx-copy">Copy Source Link</button>`
+      : "";
+
+    const downPills = [
+      ["∞", null],
+      ["500K", 500 * 1024],
+      ["1M", 1024 * 1024],
+      ["3M", 3 * 1024 * 1024],
+      ["10M", 10 * 1024 * 1024],
+    ]
+      .map(
+        ([lbl, val]) =>
+          `<button class="ctx-pill ${curDown === val ? "active" : ""}" data-ctx-down="${val === null ? "" : val}">${lbl}</button>`
+      )
+      .join("");
+    const upPills = [
+      ["∞", null],
+      ["100K", 100 * 1024],
+      ["500K", 500 * 1024],
+      ["1M", 1024 * 1024],
+    ]
+      .map(
+        ([lbl, val]) =>
+          `<button class="ctx-pill ${curUp === val ? "active" : ""}" data-ctx-up="${val === null ? "" : val}">${lbl}</button>`
+      )
+      .join("");
+    const prioPills = ["High", "Normal", "Low"]
+      .map(
+        (p) =>
+          `<button class="ctx-pill ${dl.priority === p ? "active" : ""}" data-ctx-prio="${p}">${p}</button>`
+      )
+      .join("");
+
+    menu.innerHTML = `
+      ${toggleItem}
+      <button class="ctx-item" role="menuitem" id="ctx-details">Show Details &amp; Files</button>
+      <div class="ctx-sep"></div>
+      <div class="ctx-section">
+        <div class="ctx-label">Download Speed Limit</div>
+        <div class="ctx-pills">${downPills}<button class="ctx-pill" id="ctx-down-custom">Custom</button></div>
+      </div>
+      <div class="ctx-section">
+        <div class="ctx-label">Upload Speed Limit</div>
+        <div class="ctx-pills">${upPills}<button class="ctx-pill" id="ctx-up-custom">Custom</button></div>
+      </div>
+      <div class="ctx-section">
+        <div class="ctx-label">Priority</div>
+        <div class="ctx-pills">${prioPills}</div>
+      </div>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" role="menuitem" id="ctx-art">Refresh Cover Art</button>
+      <button class="ctx-item" role="menuitem" id="ctx-folder">Open Download Folder</button>
+      ${copyItem}
+      <button class="ctx-item" role="menuitem" id="ctx-stop">Stop</button>
+      <button class="ctx-item danger" role="menuitem" id="ctx-remove">Remove...</button>`;
+
+    menu.classList.remove("hidden");
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    const toggleEl = document.getElementById("ctx-toggle");
+    if (toggleEl) {
+      toggleEl.onclick = () => {
+        send({ cmd: active ? "pause" : "start", id: dl.id });
+        closeContextMenu();
+      };
+    }
+    document.getElementById("ctx-details").onclick = () => {
+      detailsExpanded = true;
+      renderInspector();
+      closeContextMenu();
+    };
+    document.getElementById("ctx-art").onclick = () => {
+      send({ cmd: "refresh_artwork", id: dl.id });
+      closeContextMenu();
+    };
+    document.getElementById("ctx-folder").onclick = () => {
+      send({ cmd: "open_folder" });
+      closeContextMenu();
+    };
+    const copyEl = document.getElementById("ctx-copy");
+    if (copyEl) {
+      copyEl.onclick = () => {
+        if (navigator.clipboard?.writeText && dl.source_url) {
+          navigator.clipboard.writeText(dl.source_url).catch(() => {});
+        }
+        closeContextMenu();
+      };
+    }
+    document.getElementById("ctx-stop").onclick = () => {
+      send({ cmd: "stop", id: dl.id });
+      closeContextMenu();
+    };
+    document.getElementById("ctx-remove").onclick = () => {
+      closeContextMenu();
+      openRemoveModal(dl.id, dl.name);
+    };
+    menu.querySelectorAll("[data-ctx-down]").forEach((b) => {
+      b.onclick = () => {
+        const raw = b.dataset.ctxDown;
+        send({ cmd: "set_rate_limit", bytes_per_sec: raw ? Number(raw) : null });
+        closeContextMenu();
+      };
+    });
+    menu.querySelectorAll("[data-ctx-up]").forEach((b) => {
+      b.onclick = () => {
+        const raw = b.dataset.ctxUp;
+        send({ cmd: "set_upload_limit", bytes_per_sec: raw ? Number(raw) : null });
+        closeContextMenu();
+      };
+    });
+    menu.querySelectorAll("[data-ctx-prio]").forEach((b) => {
+      b.onclick = () => {
+        send({ cmd: "set_priority", id: dl.id, priority: b.dataset.ctxPrio });
+        closeContextMenu();
+      };
+    });
+    document.getElementById("ctx-down-custom").onclick = () => {
+      closeContextMenu();
+      promptCustomSpeed("Download", "set_rate_limit");
+    };
+    document.getElementById("ctx-up-custom").onclick = () => {
+      closeContextMenu();
+      promptCustomSpeed("Upload", "set_upload_limit");
+    };
+  }
+
   window.__biotorrentUpdate = function (next) {
     state = next;
     document.documentElement.dataset.theme = state.theme || "dark";
@@ -664,6 +851,12 @@
       if (removeTargetId !== null) send({ cmd: "remove", id: removeTargetId, delete_files: true });
       closeRemoveModal();
     };
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#context-menu")) closeContextMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeContextMenu();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
