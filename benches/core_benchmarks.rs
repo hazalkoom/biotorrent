@@ -13,6 +13,7 @@ use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, w
 use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
+use rustorrent::domain::media_title::parse_media_title;
 use rustorrent::domain::network::{
     NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch, is_vpn_interface_name,
 };
@@ -253,6 +254,11 @@ fn main() {
     results.push(bench_case("summarize_torrent_files", 100_000, || {
         let summary = summarize_torrent_files(black_box(&torrent_entries));
         black_box(summary);
+    }));
+
+    results.push(bench_case("parse_media_title", 20_000, || {
+        let parsed = parse_media_title(black_box("Elden.Ring.Shadow.of.the.Erdtree.v1.12-RUNE"));
+        black_box(parsed);
     }));
 
     if json_mode {
