@@ -1,1 +1,666 @@
-window.__biotorrentUpdate = function (_state) {};
+(function () {
+  "use strict";
+
+  let state = null;
+  let addKind = "http";
+  let detailsExpanded = false;
+  let heroHidden = false;
+  let removeTargetId = null;
+  let pendingSelected = new Set();
+  let lastPendingHash = null;
+
+  function send(cmd) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(cmd));
+    }
+  }
+
+  function esc(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let val = n / 1024;
+    let i = 0;
+    while (val >= 1024 && i < units.length - 1) {
+      val /= 1024;
+      i += 1;
+    }
+    return val.toFixed(1) + " " + units[i];
+  }
+
+  function sparklineSvg(samples, gradId) {
+    const w = 240;
+    const h = 58;
+    const data = Array.isArray(samples) && samples.length >= 2 ? samples : [0, 0, 0, 0];
+    const max = Math.max(1, ...data);
+    const pts = data.map((v, idx) => {
+      const x = (idx / (data.length - 1)) * w;
+      const y = h - 6 - (Math.max(0, v) / max) * (h - 14);
+      return [x, y];
+    });
+    let lineD = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length; i += 1) {
+      const prev = pts[i - 1];
+      const cur = pts[i];
+      const mx = ((prev[0] + cur[0]) / 2).toFixed(1);
+      lineD += ` C ${mx} ${prev[1].toFixed(1)}, ${mx} ${cur[1].toFixed(1)}, ${cur[0].toFixed(1)} ${cur[1].toFixed(1)}`;
+    }
+    const areaD = `${lineD} L ${w} ${h} L 0 ${h} Z`;
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f97316" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaD}" fill="url(#${gradId})"/>
+      <path d="${lineD}" fill="none" stroke="#f97316" stroke-width="2" stroke-linecap="round"/>
+    </svg>`;
+  }
+
+  function isActiveStatus(status) {
+    return status === "Downloading" || status === "Checking";
+  }
+
+  function statusClass(status) {
+    const s = String(status || "").toLowerCase();
+    if (s === "completed") return "completed";
+    if (s === "paused") return "paused";
+    if (s === "queued") return "queued";
+    if (s === "failed") return "failed";
+    return "downloading";
+  }
+
+  function setBadge(id, value, active) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = String(value ?? 0);
+    el.classList.toggle("muted", !active && (value ?? 0) === 0);
+  }
+
+  function renderSidebar() {
+    const sec = state.active_section || "all";
+    document.querySelectorAll("[data-section]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-section") === sec);
+    });
+    setBadge("badge-all", state.counts.all, sec === "all");
+    setBadge("badge-active", state.counts.active, sec === "active");
+    setBadge("badge-seeding", state.counts.seeding, sec === "seeding");
+    setBadge("badge-completed", state.counts.completed, sec === "completed");
+
+    document.getElementById("sidebar-sparkline").innerHTML = sparklineSvg(
+      state.speed_history,
+      "sideSparkGrad"
+    );
+    document.getElementById("sidebar-up").textContent = "↑ " + formatBytes(state.total_upload_bps) + "/s";
+    document.getElementById("sidebar-down").textContent = "↓ " + formatBytes(state.total_download_bps) + "/s";
+    document.getElementById("sidebar-quota").textContent = state.quota_warning
+      ? "Quota: " + state.quota_warning
+      : "Month: " + formatBytes(state.month_downloaded_bytes);
+  }
+
+  function renderViews() {
+    const sec = state.active_section || "all";
+    const isDownloads = ["all", "active", "queued", "paused", "completed", "seeding"].includes(sec);
+    document.getElementById("view-downloads").classList.toggle("hidden", !isDownloads);
+    document.getElementById("view-quota").classList.toggle("hidden", sec !== "quota");
+    document.getElementById("view-settings").classList.toggle("hidden", sec !== "settings");
+    document.getElementById("view-about").classList.toggle("hidden", sec !== "about");
+
+    const hero = document.getElementById("hero-card");
+    if (hero) hero.classList.toggle("hidden", heroHidden || sec !== "all");
+
+    if (isDownloads) renderDownloadsList(sec);
+    if (sec === "quota") renderQuotaView();
+    if (sec === "settings") renderSettingsView();
+  }
+
+  function renderDownloadsList(sec) {
+    const titles = {
+      all: "Active Downloads",
+      active: "Active Downloads",
+      queued: "Queued Downloads",
+      paused: "Paused Downloads",
+      completed: "Completed",
+      seeding: "Seeding",
+    };
+    document.getElementById("section-heading").textContent =
+      `${titles[sec] || "Downloads"} (${state.downloads.length})`;
+
+    const list = document.getElementById("downloads-list");
+    if (!state.downloads.length) {
+      list.innerHTML = `<div class="empty-state">
+        <p>No downloads here yet. Paste an HTTP/HTTPS URL, magnet link, or drop a <strong>.torrent</strong> file anywhere in this window.</p>
+        <button class="accent-pill" id="btn-empty-add">Add Download</button>
+      </div>`;
+      const btn = document.getElementById("btn-empty-add");
+      if (btn) btn.onclick = openAddModal;
+      return;
+    }
+
+    list.innerHTML = state.downloads
+      .map((dl) => {
+        const selected = state.selected_id === dl.id ? "selected" : "";
+        const active = isActiveStatus(dl.status);
+        const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
+        const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
+        const speedStr = formatBytes(dl.speed_bps) + "/s";
+        const actionSym = active ? "⏸" : "▶";
+        const actionTitle = active ? "Pause" : "Resume";
+        const actionBtn =
+          dl.status === "Completed"
+            ? ""
+            : `<button class="circle-btn" data-toggle-id="${dl.id}" data-active="${active}" title="${actionTitle}">${actionSym}</button>`;
+        return `<div class="dl-card ${selected}" data-select-id="${dl.id}">
+          <img class="dl-thumb" src="${esc(dl.artwork_url)}" alt="" />
+          <div class="dl-main">
+            <div class="dl-title">${esc(dl.name)}</div>
+            <div class="dl-progress-row">
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <div class="dl-pct">${pctLabel}</div>
+            </div>
+            <div class="dl-metrics">
+              <span class="size-hl">${esc(dl.size_label)}</span>
+              <span>·</span>
+              <span class="speed-hl">${esc(speedStr)}</span>
+              <span>·</span>
+              <span>${dl.status === "Checking" ? "Verifying pieces..." : esc(dl.eta_label) + " left"}</span>
+            </div>
+          </div>
+          <div class="dl-controls">
+            ${actionBtn}
+            <button class="chevron-btn" data-expand-id="${dl.id}" title="Toggle details">⌄</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-select-id]").forEach((card) => {
+      card.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-toggle-id]")) return;
+        const id = Number(card.getAttribute("data-select-id"));
+        if (ev.target.closest("[data-expand-id]")) {
+          detailsExpanded = true;
+        }
+        send({ cmd: "select", id });
+      });
+    });
+
+    list.querySelectorAll("[data-toggle-id]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const id = Number(btn.getAttribute("data-toggle-id"));
+        const active = btn.getAttribute("data-active") === "true";
+        send({ cmd: active ? "pause" : "start", id });
+      });
+    });
+  }
+
+  function renderInspector() {
+    const empty = document.getElementById("inspector-empty");
+    const body = document.getElementById("inspector-body");
+    const dl = state.downloads.find((d) => d.id === state.selected_id) || state.downloads[0];
+    if (!dl) {
+      empty.classList.remove("hidden");
+      body.classList.add("hidden");
+      return;
+    }
+    empty.classList.add("hidden");
+    body.classList.remove("hidden");
+
+    const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
+    const active = isActiveStatus(dl.status);
+    const filesHtml =
+      dl.files && dl.files.length
+        ? `<div class="file-summary-box">
+             <div>Full Torrent: ${formatBytes(dl.full_bytes || 0)} (${dl.files.length} files)</div>
+             <div class="accent-text">Selected to Download: ${formatBytes(dl.selected_bytes || 0)} (${dl.files.filter((f) => f.selected).length} files)</div>
+             <div class="ctrl-row" style="margin-top:8px">
+               <button class="accent-pill" id="btn-files-all">Download All</button>
+               <button class="glass-pill" id="btn-files-none">Skip All</button>
+             </div>
+           </div>
+           <div>${dl.files
+             .map((f) => {
+               const fp = Math.min(100, Math.max(0, Number(f.progress_percent) || 0)).toFixed(0);
+               return `<div class="file-row">
+                 <div class="file-row-info">
+                   <div class="file-row-name">${esc(f.relative_path)}</div>
+                   <div class="file-row-meta">${formatBytes(f.done_bytes)} / ${formatBytes(f.length_bytes)} (${fp}%) · ${esc(f.state)}</div>
+                   <div class="mini-bar"><div class="mini-bar-fill" style="width:${fp}%"></div></div>
+                 </div>
+                 <button class="file-action ${f.selected ? "" : "dl"}" data-file-idx="${f.index}" data-dl-next="${!f.selected}">
+                   ${f.selected ? "Skip" : "Download"}
+                 </button>
+               </div>`;
+             })
+             .join("")}</div>`
+        : "";
+
+    body.innerHTML = `
+      <div class="insp-hero">
+        <img src="${esc(dl.artwork_url)}" alt="" />
+        <div class="insp-hero-fade"></div>
+        <div class="status-pill ${statusClass(dl.status)}"><span class="dot"></span>${esc(dl.status)}</div>
+      </div>
+      <div class="insp-content">
+        <div class="insp-title">${esc(dl.name)}</div>
+        <div class="insp-progress-row">
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <div class="dl-pct">${pct}%</div>
+        </div>
+        <div class="insp-grid">
+          <div class="metric-item"><span class="metric-icon">↓</span><div><div class="metric-val">${formatBytes(dl.speed_bps)}/s</div><div class="metric-lbl">Download</div></div></div>
+          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
+          <div class="metric-item"><span class="metric-icon">◷</span><div><div class="metric-val">${esc(dl.eta_label)}</div><div class="metric-lbl">Left</div></div></div>
+          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
+        </div>
+        <div class="insp-spark">${sparklineSvg(state.speed_history, "inspSparkGrad")}</div>
+        <div class="insp-stats">
+          <div class="insp-stat-row"><span>Peers</span><strong>${dl.peers}</strong></div>
+          <div class="insp-stat-row"><span>Priority</span><strong>${esc(dl.priority)}</strong></div>
+        </div>
+        <button class="insp-details-btn" id="btn-toggle-details">${detailsExpanded ? "Hide Details ⌃" : "Show Details ⌄"}</button>
+        <div class="insp-expanded ${detailsExpanded ? "" : "hidden"}">
+          <div class="ctrl-row">
+            ${["Low", "Normal", "High"]
+              .map(
+                (p) =>
+                  `<button class="glass-pill ${dl.priority === p ? "active" : ""}" data-prio="${p}">${p}</button>`
+              )
+              .join("")}
+          </div>
+          <div class="ctrl-row">
+            ${dl.status !== "Completed" ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>` : ""}
+            <button class="glass-pill" id="btn-insp-stop">Stop</button>
+            <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
+            <button class="danger-pill" id="btn-insp-remove">Remove</button>
+          </div>
+          ${filesHtml}
+        </div>
+      </div>`;
+
+    document.getElementById("btn-toggle-details").onclick = () => {
+      detailsExpanded = !detailsExpanded;
+      renderInspector();
+    };
+    const tBtn = document.getElementById("btn-insp-toggle");
+    if (tBtn) tBtn.onclick = () => send({ cmd: active ? "pause" : "start", id: dl.id });
+    document.getElementById("btn-insp-stop").onclick = () => send({ cmd: "stop", id: dl.id });
+    document.getElementById("btn-insp-art").onclick = () => send({ cmd: "refresh_artwork", id: dl.id });
+    document.getElementById("btn-insp-remove").onclick = () => openRemoveModal(dl.id, dl.name);
+
+    body.querySelectorAll("[data-prio]").forEach((btn) => {
+      btn.onclick = () => send({ cmd: "set_priority", id: dl.id, priority: btn.getAttribute("data-prio") });
+    });
+    const allBtn = document.getElementById("btn-files-all");
+    if (allBtn) allBtn.onclick = () => send({ cmd: "set_all_torrent_files", id: dl.id, download: true });
+    const noneBtn = document.getElementById("btn-files-none");
+    if (noneBtn) noneBtn.onclick = () => send({ cmd: "set_all_torrent_files", id: dl.id, download: false });
+    body.querySelectorAll("[data-file-idx]").forEach((btn) => {
+      btn.onclick = () =>
+        send({
+          cmd: "toggle_torrent_file",
+          id: dl.id,
+          file_index: Number(btn.getAttribute("data-file-idx")),
+          download: btn.getAttribute("data-dl-next") === "true",
+        });
+    });
+  }
+
+  function renderQuotaView() {
+    const el = document.getElementById("view-quota");
+    const limitMb = state.monthly_limit_bytes ? Math.round(state.monthly_limit_bytes / (1024 * 1024)) : "";
+    const curRate = state.rate_limit_bps;
+    el.innerHTML = `
+      <div class="panel-card">
+        <h3>Bandwidth &amp; Monthly Quota</h3>
+        <div class="muted small">Month Downloaded: <strong>${formatBytes(state.month_downloaded_bytes)}</strong></div>
+        <label class="field-label">Global Download Speed Limit</label>
+        <div class="ctrl-row">
+          ${[
+            ["Unlimited", null],
+            ["500 KB/s", 500 * 1024],
+            ["1 MB/s", 1024 * 1024],
+            ["3.5 MB/s", 3584 * 1024],
+          ]
+            .map(
+              ([lbl, val]) =>
+                `<button class="glass-pill ${curRate === val ? "active" : ""}" data-rate="${val === null ? "" : val}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
+        <label class="field-label">Max Concurrent Downloads</label>
+        <div class="ctrl-row">
+          ${[1, 2, 3, 5, 8]
+            .map(
+              (n) =>
+                `<button class="glass-pill ${state.max_concurrent === n ? "active" : ""}" data-conc="${n}">${n}</button>`
+            )
+            .join("")}
+        </div>
+        <label class="field-label" for="quota-mb">Monthly Limit (MB, empty = unlimited)</label>
+        <input id="quota-mb" class="text-input" type="number" min="0" value="${limitMb}" />
+        <label class="checkbox-row"><input type="checkbox" id="quota-autopause" ${state.auto_pause_on_limit ? "checked" : ""} /> Auto-pause active transfers when quota is exceeded</label>
+        <div class="ctrl-row">
+          <button class="accent-pill" id="btn-save-quota">Apply Quota</button>
+          <button class="glass-pill" id="btn-reset-quota">Reset Counters</button>
+        </div>
+      </div>
+      <div class="panel-card">
+        <h3>Schedules &amp; Seeding Policy</h3>
+        <div class="ctrl-row" style="margin-bottom:10px">
+          <button class="glass-pill ${state.seeding_policy === "seed_until_stopped" ? "active" : ""}" id="btn-seed-always">Seed Until Stopped</button>
+          <button class="glass-pill ${state.seeding_policy === "stop_on_completion" ? "active" : ""}" id="btn-seed-stop">Stop On Completion</button>
+        </div>
+        <div class="ctrl-row" style="margin-bottom:10px">
+          <button class="glass-pill" data-preset="night_owl">+ Night Owl (23:00–06:00)</button>
+          <button class="glass-pill" data-preset="work_hours">+ Work Hours (500 KB/s)</button>
+          <button class="glass-pill" data-preset="evening_peak">+ Evening Peak (Pause)</button>
+        </div>
+        ${
+          state.schedules.length
+            ? state.schedules
+                .map(
+                  (r) => `<div class="file-row">
+                    <div class="file-row-info"><div class="file-row-name">${esc(r.name)} [${esc(r.start)}–${esc(r.end)}]</div><div class="file-row-meta">${r.enabled ? "Enabled" : "Disabled"} · ${esc(r.action)}</div></div>
+                    <button class="file-action" data-sched-toggle="${r.id}">Toggle</button>
+                    <button class="file-action" data-sched-rm="${r.id}">Remove</button>
+                  </div>`
+                )
+                .join("")
+            : `<div class="muted small">No schedules configured.</div>`
+        }
+      </div>`;
+
+    el.querySelectorAll("[data-rate]").forEach((b) => {
+      b.onclick = () => {
+        const raw = b.getAttribute("data-rate");
+        send({ cmd: "set_rate_limit", bytes_per_sec: raw ? Number(raw) : null });
+      };
+    });
+    el.querySelectorAll("[data-conc]").forEach((b) => {
+      b.onclick = () => send({ cmd: "set_max_concurrent", max: Number(b.getAttribute("data-conc")) });
+    });
+    document.getElementById("btn-save-quota").onclick = () => {
+      const raw = document.getElementById("quota-mb").value.trim();
+      const mb = raw ? Number(raw) * 1024 * 1024 : null;
+      const auto = document.getElementById("quota-autopause").checked;
+      send({ cmd: "set_quota_policy", monthly_limit_bytes: mb, auto_pause_on_limit: auto });
+    };
+    document.getElementById("btn-reset-quota").onclick = () => send({ cmd: "reset_quota" });
+    document.getElementById("btn-seed-always").onclick = () =>
+      send({ cmd: "set_seeding_policy", policy: "seed_until_stopped" });
+    document.getElementById("btn-seed-stop").onclick = () =>
+      send({ cmd: "set_seeding_policy", policy: "stop_on_completion" });
+    el.querySelectorAll("[data-preset]").forEach((b) => {
+      b.onclick = () => send({ cmd: "add_schedule_preset", preset: b.getAttribute("data-preset") });
+    });
+    el.querySelectorAll("[data-sched-toggle]").forEach((b) => {
+      b.onclick = () => send({ cmd: "toggle_schedule", id: Number(b.getAttribute("data-sched-toggle")) });
+    });
+    el.querySelectorAll("[data-sched-rm]").forEach((b) => {
+      b.onclick = () => send({ cmd: "remove_schedule", id: Number(b.getAttribute("data-sched-rm")) });
+    });
+  }
+
+  function renderSettingsView() {
+    const el = document.getElementById("view-settings");
+    const np = state.network_policy;
+    el.innerHTML = `
+      <div class="panel-card">
+        <h3>Storage &amp; Cover Art</h3>
+        <label class="field-label" for="save-dir-input">Default Downloads Folder</label>
+        <div class="ctrl-row" style="flex-wrap:nowrap">
+          <input id="save-dir-input" class="text-input" type="text" value="${esc(state.save_dir)}" />
+          <button class="accent-pill" id="btn-save-dir">Save</button>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="chk-autofetch" ${state.auto_fetch_artwork ? "checked" : ""} /> Auto-fetch cover artwork for games, shows, anime &amp; movies (Steam, TVmaze, Jikan, Wikipedia)</label>
+        <div class="muted small">Database: ${esc(state.os_paths.db_path)}</div>
+      </div>
+      <div class="panel-card">
+        <h3>VPN Kill-Switch &amp; Proxy Privacy</h3>
+        <label class="checkbox-row"><input type="checkbox" id="chk-ks" ${np.kill_switch_enabled ? "checked" : ""} /> Enable VPN Kill-Switch (pause/block transfers if VPN drops)</label>
+        <label class="field-label" for="ks-iface">Required Interface (empty = any VPN)</label>
+        <div class="ctrl-row" style="flex-wrap:nowrap">
+          <input id="ks-iface" class="text-input" type="text" value="${esc(np.required_interface || "")}" />
+          <button class="glass-pill" id="btn-refresh-ifaces">Refresh</button>
+        </div>
+        <div class="ctrl-row" style="margin-top:8px">
+          ${state.detected_interfaces
+            .map(
+              (i) =>
+                `<button class="glass-pill" data-iface="${esc(i.name)}">${esc(i.name)} (${i.is_up ? "UP" : "DOWN"}${i.is_vpn_like ? " VPN" : ""})</button>`
+            )
+            .join("")}
+        </div>
+        <label class="field-label" for="ks-proxy">Proxy URL (http://, https://, socks5://)</label>
+        <input id="ks-proxy" class="text-input" type="text" placeholder="http://127.0.0.1:8080" value="${esc(np.proxy_url_redacted || "")}" />
+        <label class="checkbox-row"><input type="checkbox" id="chk-dht" ${np.disable_dht_on_proxy ? "checked" : ""} /> Disable BitTorrent DHT when proxy is configured</label>
+        <button class="accent-pill" id="btn-save-net">Save Network Policy</button>
+      </div>
+      <div class="panel-card">
+        <h3>OS Integration (Opt-in)</h3>
+        <div class="ctrl-row">
+          <button class="glass-pill" id="btn-xdg-install">Install .torrent &amp; magnet Handler</button>
+          <button class="glass-pill" id="btn-autostart-on">Enable Start with OS</button>
+          <button class="glass-pill" id="btn-autostart-off">Disable Start with OS</button>
+        </div>
+      </div>`;
+
+    document.getElementById("btn-save-dir").onclick = () =>
+      send({ cmd: "set_save_dir", path: document.getElementById("save-dir-input").value });
+    document.getElementById("chk-autofetch").onchange = (e) =>
+      send({ cmd: "set_auto_fetch_artwork", enabled: e.target.checked });
+    document.getElementById("btn-refresh-ifaces").onclick = () => send({ cmd: "refresh_interfaces" });
+    el.querySelectorAll("[data-iface]").forEach((b) => {
+      b.onclick = () => {
+        document.getElementById("ks-iface").value = b.getAttribute("data-iface");
+      };
+    });
+    document.getElementById("btn-save-net").onclick = () =>
+      send({
+        cmd: "save_network_policy",
+        kill_switch_enabled: document.getElementById("chk-ks").checked,
+        required_interface: document.getElementById("ks-iface").value,
+        proxy_url: document.getElementById("ks-proxy").value,
+        disable_dht_on_proxy: document.getElementById("chk-dht").checked,
+      });
+    document.getElementById("btn-xdg-install").onclick = () => send({ cmd: "install_desktop_entry" });
+    document.getElementById("btn-autostart-on").onclick = () => send({ cmd: "set_autostart", enabled: true });
+    document.getElementById("btn-autostart-off").onclick = () => send({ cmd: "set_autostart", enabled: false });
+  }
+
+  function renderTorrentModal() {
+    const modal = document.getElementById("modal-torrent");
+    const p = state.pending_torrent;
+    if (!p) {
+      modal.classList.add("hidden");
+      lastPendingHash = null;
+      return;
+    }
+    if (lastPendingHash !== p.info_hash) {
+      lastPendingHash = p.info_hash;
+      pendingSelected = new Set(p.files.filter((f) => f.selected).map((f) => f.index));
+    }
+    modal.classList.remove("hidden");
+    document.getElementById("torrent-modal-title").textContent = p.name;
+    document.getElementById("torrent-modal-meta").textContent = `Info Hash: ${p.info_hash} · Full size: ${formatBytes(p.total_bytes)}`;
+
+    const updateSelectedSummary = () => {
+      const selBytes = p.files
+        .filter((f) => pendingSelected.has(f.index))
+        .reduce((acc, f) => acc + f.length_bytes, 0);
+      document.getElementById("torrent-modal-selected").textContent =
+        `Selected: ${pendingSelected.size} / ${p.files.length} files (${formatBytes(selBytes)} / ${formatBytes(p.total_bytes)})`;
+    };
+    updateSelectedSummary();
+
+    const filesEl = document.getElementById("torrent-modal-files");
+    filesEl.innerHTML = p.files
+      .map(
+        (f) => `<div class="torrent-file-check">
+          <label><input type="checkbox" data-tfile="${f.index}" ${pendingSelected.has(f.index) ? "checked" : ""} /><span class="path">${esc(f.relative_path)}</span></label>
+          <span class="muted small">${formatBytes(f.length_bytes)}</span>
+        </div>`
+      )
+      .join("");
+    filesEl.querySelectorAll("[data-tfile]").forEach((cb) => {
+      cb.onchange = () => {
+        const idx = Number(cb.getAttribute("data-tfile"));
+        if (cb.checked) pendingSelected.add(idx);
+        else pendingSelected.delete(idx);
+        updateSelectedSummary();
+      };
+    });
+  }
+
+  function renderStatusBar() {
+    document.getElementById("status-summary").textContent =
+      `${state.counts.active} active downloads · ${state.counts.seeding} seeding · Month: ${formatBytes(state.month_downloaded_bytes)}`;
+    const peerDot = document.getElementById("peer-dot");
+    const online = state.counts.active > 0 || state.total_peers > 0;
+    peerDot.classList.toggle("online", online);
+    document.getElementById("status-peers").textContent = online
+      ? `Connected to ${state.total_peers} peers`
+      : "Idle";
+
+    const toast = document.getElementById("banner-toast");
+    if (state.last_error) {
+      toast.textContent = state.last_error;
+      toast.className = "toast error";
+    } else if (state.status_message) {
+      toast.textContent = state.status_message;
+      toast.className = "toast";
+    } else {
+      toast.className = "toast hidden";
+    }
+  }
+
+  function openAddModal() {
+    document.getElementById("modal-add").classList.remove("hidden");
+    const input = document.getElementById("add-input");
+    input.focus();
+  }
+  function closeAddModal() {
+    document.getElementById("modal-add").classList.add("hidden");
+  }
+  function openRemoveModal(id, name) {
+    removeTargetId = id;
+    document.getElementById("remove-modal-text").textContent =
+      `Remove "${name}"? Choose what to do with downloaded files on disk:`;
+    document.getElementById("modal-remove").classList.remove("hidden");
+  }
+  function closeRemoveModal() {
+    removeTargetId = null;
+    document.getElementById("modal-remove").classList.add("hidden");
+  }
+
+  window.__biotorrentUpdate = function (next) {
+    state = next;
+    document.documentElement.setAttribute("data-theme", state.theme || "dark");
+    const searchEl = document.getElementById("search-input");
+    if (document.activeElement !== searchEl && searchEl.value !== state.search_query) {
+      searchEl.value = state.search_query || "";
+    }
+    document.getElementById("search-clear").classList.toggle("hidden", !(state.search_query || "").length);
+    renderSidebar();
+    renderViews();
+    renderInspector();
+    renderTorrentModal();
+    renderStatusBar();
+  };
+
+  function wireStaticControls() {
+    document.querySelectorAll("[data-section]").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        send({ cmd: "set_section", section: btn.getAttribute("data-section") })
+      );
+    });
+    document.getElementById("btn-focus-search").onclick = () => document.getElementById("search-input").focus();
+    document.getElementById("btn-open-add").onclick = openAddModal;
+    document.getElementById("btn-hero-add").onclick = openAddModal;
+    document.getElementById("btn-close-add").onclick = closeAddModal;
+    document.getElementById("btn-cancel-add").onclick = closeAddModal;
+    document.getElementById("btn-hide-hero").onclick = () => {
+      heroHidden = true;
+      document.getElementById("hero-card").classList.add("hidden");
+    };
+    document.getElementById("btn-theme-toggle").onclick = () => send({ cmd: "toggle_theme" });
+    document.getElementById("btn-pause-all").onclick = () => send({ cmd: "pause_all" });
+    document.getElementById("btn-resume-all").onclick = () => send({ cmd: "resume_all" });
+    document.getElementById("btn-remove-selected").onclick = () => {
+      if (!state || !state.selected_id) return;
+      const dl = state.downloads.find((d) => d.id === state.selected_id);
+      if (dl) openRemoveModal(dl.id, dl.name);
+    };
+    document.getElementById("btn-browse-top").onclick = () => send({ cmd: "browse_torrent" });
+    document.getElementById("btn-browse-modal").onclick = () => {
+      closeAddModal();
+      send({ cmd: "browse_torrent" });
+    };
+    document.getElementById("btn-open-folder").onclick = () => send({ cmd: "open_folder" });
+
+    document.getElementById("search-input").addEventListener("input", (e) => {
+      send({ cmd: "set_search", query: e.target.value });
+    });
+    document.getElementById("search-clear").onclick = () => send({ cmd: "set_search", query: "" });
+
+    document.querySelectorAll("[data-kind]").forEach((btn) => {
+      btn.onclick = () => {
+        addKind = btn.getAttribute("data-kind");
+        document.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("active", b === btn));
+      };
+    });
+    document.getElementById("btn-submit-add").onclick = () => {
+      const input = document.getElementById("add-input").value.trim();
+      if (!input) return;
+      send({ cmd: "add_download", input, kind: addKind });
+      document.getElementById("add-input").value = "";
+      closeAddModal();
+    };
+    document.getElementById("add-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("btn-submit-add").click();
+    });
+
+    document.getElementById("btn-close-torrent").onclick = () => send({ cmd: "cancel_pending_torrent" });
+    document.getElementById("btn-cancel-torrent").onclick = () => send({ cmd: "cancel_pending_torrent" });
+    document.getElementById("btn-torrent-all").onclick = () => {
+      if (!state || !state.pending_torrent) return;
+      pendingSelected = new Set(state.pending_torrent.files.map((f) => f.index));
+      renderTorrentModal();
+    };
+    document.getElementById("btn-torrent-none").onclick = () => {
+      pendingSelected.clear();
+      renderTorrentModal();
+    };
+    document.getElementById("btn-confirm-torrent").onclick = () => {
+      send({ cmd: "confirm_pending_torrent", selected_indices: Array.from(pendingSelected) });
+    };
+
+    document.getElementById("btn-close-remove").onclick = closeRemoveModal;
+    document.getElementById("btn-cancel-remove").onclick = closeRemoveModal;
+    document.getElementById("btn-remove-keep").onclick = () => {
+      if (removeTargetId !== null) send({ cmd: "remove", id: removeTargetId, delete_files: false });
+      closeRemoveModal();
+    };
+    document.getElementById("btn-remove-delete").onclick = () => {
+      if (removeTargetId !== null) send({ cmd: "remove", id: removeTargetId, delete_files: true });
+      closeRemoveModal();
+    };
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    wireStaticControls();
+    send({ cmd: "get_state" });
+  });
+})();

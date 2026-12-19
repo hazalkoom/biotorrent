@@ -1,0 +1,107 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3223 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 75: Ember Dark Glassmorphism WebView) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Frontend) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Visual Architecture \(assets/ui/\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (index.html: Three-column shell \(sidebar + main-col + inspector\) + bottom status bar + clean modals) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (for Add Download, Torrent File Selection, and Remove Confirmation.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.6 Td (styles.css: True glassmorphism using CSS backdrop-filter: blur\(22px\), warm obsidian radial ember) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.6 Td (glows \(#090706 + #f97316\), glowing selected-card border \(box-shadow: 0 0 26px) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 505.6 Td (rgba\(249,115,22,0.22\)\), full-bleed inspector artwork with smooth bottom gradient fade, and warm) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 491.6 Td (alabaster Light Mode \(data-theme="light"\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 475.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 475.6 Td (hero.jpg: Dark-fantasy solar eclipse banner \(900x260 JPEG, only 15.9 KB\) cropped so the headline) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 461.6 Td (reads cleanly on the left while the eclipse warrior sits on the right.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 445.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 445.6 Td (app.js: Zero-build vanilla JS communicating solely via window.ipc.postMessage\(...\) and receiving) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 431.6 Td (window.__biotorrentUpdate\(state\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 400.6 Td (2. Readability & Security Details) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 387.8 m 558.0 387.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 378.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 378.8 Td (Crisp Progress Readouts: Percentages \(6.7%, 53.3%, or Checking 42.3%\) sit beside a sleek 6px) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 364.8 Td (glowing orange bar in bold tabular numerals.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 348.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 348.8 Td (Smooth SVG Wave Sparklines: Rendered via cubic-bezier paths with vertical orange linear gradients) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 334.8 Td (-- zero charting library bloat.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 318.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 318.8 Td (XSS Prevention: Every dynamic title, file path, error string, and interface name passes through) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 304.8 Td (esc\(\) before HTML rendering.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003560 00000 n 
+0000003706 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3755
+%%EOF
