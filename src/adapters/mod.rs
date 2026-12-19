@@ -3,6 +3,7 @@
 //! Adapters translate between external technologies (memory, SQLite, HTTP, BitTorrent, OS)
 //! and the traits defined in [`crate::application`].
 
+pub mod artwork;
 pub mod browser;
 pub mod http;
 pub mod os;
