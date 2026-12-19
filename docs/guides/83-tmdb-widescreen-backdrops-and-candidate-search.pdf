@@ -1,0 +1,107 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3043 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 83: TMDB Widescreen Backdrops & Candidate) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Search) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Local-Only TMDB Secret Storage) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (BioTorrent stores an optional TMDB key or v4 Read Access Token strictly in the local SQLite) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (app_settings table \(artwork.tmdb_token\) -- never in Git, logs, or UI snapshots.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 533.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 533.6 Td (ArtworkResolver::with_tmdb_token supports both:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 517.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 517.6 Td (TMDB v4 Read Access Token \(JWT starting with eyJ -> Authorization: Bearer <token>\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 501.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 501.6 Td (TMDB v3 API Key \(?api_key=<key> query param\)) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 470.6 Td (2. File-List + Year Disambiguation + Widescreen Backdrops) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 457.8 m 558.0 457.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 448.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 448.8 Td (fetch_and_cache_with_files passes internal torrent file paths into parse_media_title_with_files so) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 434.8 Td ("Lost" with .mkv episode files resolves as Show and queries TMDB /3/search/tv.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 418.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 418.8 Td (Scoring favors exact title matches, widescreen backdrop_path \(w780 16:9 images\), matching release) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 404.8 Td (year \(+120\), and popularity.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 373.8 Td (3. Interactive Candidate Search) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 360.9 m 558.0 360.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 351.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 351.9 Td (search_candidates\(query, category, year\) returns up to 8 deduplicated ArtworkCandidate entries for) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 337.9 Td (the glassmorphism Change Cover Art... picker modal.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 321.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 321.9 Td (fetch_from_url_and_cache\(id, image_url\) downloads the user's chosen cover with the same 2 MiB cap,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 307.9 Td (magic-byte check, and atomic disk write.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003380 00000 n 
+0000003526 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3575
+%%EOF

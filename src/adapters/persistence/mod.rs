@@ -450,6 +450,16 @@ impl DownloadStore for SqliteStore {
             disable_dht_on_proxy,
         }
     }
+
+    fn save_tmdb_token(&mut self, token: Option<&str>) {
+        let _ = self.set_setting("artwork.tmdb_token", token.unwrap_or(""));
+    }
+
+    fn load_tmdb_token(&self) -> Option<String> {
+        self.get_setting("artwork.tmdb_token")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), String> {

@@ -120,6 +120,14 @@ pub trait DownloadStore {
     fn load_network_policy(&self) -> NetworkPolicy {
         NetworkPolicy::default()
     }
+
+    /// Persists an optional local TMDB API key or v4 read token (no-op for memory stores).
+    fn save_tmdb_token(&mut self, _token: Option<&str>) {}
+
+    /// Loads an optional local TMDB API key or v4 read token (defaults to `None`).
+    fn load_tmdb_token(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Coordinates user-facing download operations using a [`DownloadStore`] implementation.
@@ -133,6 +141,7 @@ pub struct AppService<S: DownloadStore> {
     queue_policy: QueuePolicy,
     seeding_policy: SeedingPolicy,
     network_policy: NetworkPolicy,
+    tmdb_token: Option<String>,
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
 }
@@ -142,6 +151,7 @@ impl<S: DownloadStore> AppService<S> {
     pub fn new(store: S) -> Self {
         let quota = store.load_quota();
         let network_policy = store.load_network_policy();
+        let tmdb_token = store.load_tmdb_token();
         Self {
             store,
             quota,
@@ -149,9 +159,22 @@ impl<S: DownloadStore> AppService<S> {
             queue_policy: QueuePolicy::default(),
             seeding_policy: SeedingPolicy::default(),
             network_policy,
+            tmdb_token,
             schedules: Vec::new(),
             next_schedule_id: 1,
         }
+    }
+
+    /// Returns the locally configured TMDB API key or v4 Read Access Token, if any.
+    pub fn tmdb_token(&self) -> Option<&str> {
+        self.tmdb_token.as_deref()
+    }
+
+    /// Persists or clears the local TMDB API key / Read Access Token.
+    pub fn set_tmdb_token(&mut self, token: Option<String>) {
+        let normalized = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self.store.save_tmdb_token(normalized.as_deref());
+        self.tmdb_token = normalized;
     }
 
     /// Returns the active [`NetworkPolicy`].

@@ -1,6 +1,6 @@
 //! Integration tests for [`ArtworkResolver`] using a local `axum` mock HTTP server.
 //!
-//! Zero external internet calls are made.
+//! Zero external internet calls are made and no real API credentials are stored in tests.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +28,19 @@ struct MockState {
     steam_hits: Arc<AtomicUsize>,
     tvmaze_hits: Arc<AtomicUsize>,
     tvmaze_images_hits: Arc<AtomicUsize>,
+    tmdb_hits: Arc<AtomicUsize>,
+}
+
+fn mock_endpoints(base_url: &str) -> ArtworkEndpoints {
+    ArtworkEndpoints {
+        steam_base: base_url.to_owned(),
+        steam_cdn_base: base_url.to_owned(),
+        tvmaze_base: base_url.to_owned(),
+        jikan_base: base_url.to_owned(),
+        wikipedia_base: base_url.to_owned(),
+        tmdb_base: base_url.to_owned(),
+        tmdb_image_base: format!("{base_url}/t/p/w780"),
+    }
 }
 
 async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
@@ -37,10 +50,11 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
     let addr = listener.local_addr().expect("local addr");
     let base_url = format!("http://{addr}");
     let state = MockState {
-        base_url: base_url.clone(),
+        base_url,
         steam_hits: Arc::new(AtomicUsize::new(0)),
         tvmaze_hits: Arc::new(AtomicUsize::new(0)),
         tvmaze_images_hits: Arc::new(AtomicUsize::new(0)),
+        tmdb_hits: Arc::new(AtomicUsize::new(0)),
     };
 
     let app = Router::new()
@@ -115,6 +129,30 @@ async fn start_mock_server() -> (MockState, tokio::task::JoinHandle<()>) {
             }),
         )
         .route(
+            "/3/search/tv",
+            get(|State(s): State<MockState>| async move {
+                s.tmdb_hits.fetch_add(1, Ordering::SeqCst);
+                let body = json!({
+                    "results": [
+                        { "name": "Lost in Space", "first_air_date": "2018-04-13", "popularity": 80.0, "backdrop_path": "/wrong_backdrop.jpg" },
+                        { "name": "Lost", "first_air_date": "2004-09-22", "popularity": 98.0, "backdrop_path": "/lost_backdrop.jpg" }
+                    ]
+                });
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    body.to_string(),
+                )
+            }),
+        )
+        .route(
+            "/t/p/w780/lost_backdrop.jpg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], TINY_JPEG).into_response() }),
+        )
+        .route(
+            "/t/p/w780/wrong_backdrop.jpg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], TINY_PNG).into_response() }),
+        )
+        .route(
             "/img/backdrop.jpg",
             get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], TINY_JPEG).into_response() }),
         )
@@ -148,15 +186,9 @@ async fn steam_lookup_caches_image_and_skips_repeat_network_calls() {
         std::env::temp_dir().join(format!("biotorrent-artwork-steam-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache_dir);
 
-    let endpoints = ArtworkEndpoints {
-        steam_base: state.base_url.clone(),
-        steam_cdn_base: state.base_url.clone(),
-        tvmaze_base: state.base_url.clone(),
-        jikan_base: state.base_url.clone(),
-        wikipedia_base: state.base_url.clone(),
-    };
-    let resolver = ArtworkResolver::with_endpoints(cache_dir.clone(), None, endpoints)
-        .expect("build resolver");
+    let resolver =
+        ArtworkResolver::with_endpoints(cache_dir.clone(), None, mock_endpoints(&state.base_url))
+            .expect("build resolver");
 
     let (bytes, mime) = resolver
         .fetch_and_cache(
@@ -169,7 +201,6 @@ async fn steam_lookup_caches_image_and_skips_repeat_network_calls() {
     assert_eq!(bytes, TINY_JPEG);
     assert_eq!(state.steam_hits.load(Ordering::SeqCst), 1);
 
-    // Second call must hit disk cache with zero upstream requests.
     let (cached_bytes, cached_mime) = resolver
         .fetch_and_cache(
             DownloadId::new(7),
@@ -181,7 +212,6 @@ async fn steam_lookup_caches_image_and_skips_repeat_network_calls() {
     assert_eq!(cached_bytes, TINY_JPEG);
     assert_eq!(state.steam_hits.load(Ordering::SeqCst), 1);
 
-    // Force refresh must bypass cache and hit upstream again.
     let (refreshed, _) = resolver
         .fetch_and_cache_with_options(
             DownloadId::new(7),
@@ -204,15 +234,9 @@ async fn tvmaze_lookup_picks_exact_show_and_widescreen_background() {
         std::env::temp_dir().join(format!("biotorrent-artwork-tv-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache_dir);
 
-    let endpoints = ArtworkEndpoints {
-        steam_base: state.base_url.clone(),
-        steam_cdn_base: state.base_url.clone(),
-        tvmaze_base: state.base_url.clone(),
-        jikan_base: state.base_url.clone(),
-        wikipedia_base: state.base_url.clone(),
-    };
-    let resolver = ArtworkResolver::with_endpoints(cache_dir.clone(), None, endpoints)
-        .expect("build resolver");
+    let resolver =
+        ArtworkResolver::with_endpoints(cache_dir.clone(), None, mock_endpoints(&state.base_url))
+            .expect("build resolver");
 
     let (bytes, mime) = resolver
         .fetch_and_cache(DownloadId::new(9), "Lost.S01.1080p.BluRay.x265")
@@ -222,6 +246,50 @@ async fn tvmaze_lookup_picks_exact_show_and_widescreen_background() {
     assert_eq!(bytes, TINY_JPEG);
     assert_eq!(state.tvmaze_hits.load(Ordering::SeqCst), 1);
     assert_eq!(state.tvmaze_images_hits.load(Ordering::SeqCst), 1);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[tokio::test]
+async fn tmdb_tv_lookup_disambiguates_lost_via_file_list_and_returns_candidates() {
+    let (state, server) = start_mock_server().await;
+    let cache_dir =
+        std::env::temp_dir().join(format!("biotorrent-artwork-tmdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    let resolver =
+        ArtworkResolver::with_endpoints(cache_dir.clone(), None, mock_endpoints(&state.base_url))
+            .expect("build resolver")
+            .with_tmdb_token(Some(String::from("eyJ-synthetic-test-token")));
+
+    let (bytes, mime) = resolver
+        .fetch_and_cache_with_files(
+            DownloadId::new(42),
+            "Lost",
+            &["Lost.S01E01.mkv", "Lost.S01E02.mkv"],
+            true,
+        )
+        .await
+        .expect("fetch tmdb backdrop");
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(bytes, TINY_JPEG);
+    assert_eq!(state.tmdb_hits.load(Ordering::SeqCst), 1);
+
+    let candidates = resolver
+        .search_candidates("Lost", Some(MediaCategory::Show), Some(2004))
+        .await;
+    assert!(!candidates.is_empty());
+    assert_eq!(candidates[0].title, "Lost");
+    assert_eq!(candidates[0].year.as_deref(), Some("2004"));
+    assert_eq!(candidates[0].source, "TMDB TV");
+
+    let (picked, picked_mime) = resolver
+        .fetch_from_url_and_cache(DownloadId::new(43), &candidates[0].image_url)
+        .await
+        .expect("fetch chosen candidate");
+    assert_eq!(picked_mime, "image/jpeg");
+    assert_eq!(picked, TINY_JPEG);
 
     server.abort();
     let _ = std::fs::remove_dir_all(&cache_dir);
