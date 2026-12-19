@@ -1,0 +1,149 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4674 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 76: WebView Shell Verification & -44.5%) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Binary Size Drop) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Huge Binary Size Win \(Linux Release Build\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (Previous eframe/egui release binary: 18.10 MiB \(ceiling <= 18.50 MiB\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 547.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 547.6 Td (New wry + tao WebView release binary: 10.04 MiB \(-8.06 MiB / -44.5% smaller!\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 531.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 531.6 Td (Why? Dropping eframe, egui, glow, accesskit, and bundled fonts removed ~8 MiB of compiled) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 517.6 Td (Rust/font data, while wry + tao reuse the operating system's built-in WebKit2GTK / WebView2 /) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 503.6 Td (WKWebView engine and the entire glassmorphism UI + hero.jpg banner embed in under 50 KB.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 472.6 Td (2. Full Local Verification Results) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 459.8 m 558.0 459.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 450.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 450.8 Td (Formatting & Linting: cargo fmt --all -- --check and cargo clippy --all-targets -- -D warnings) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 436.8 Td (passed with 0 warnings.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 420.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 420.8 Td (Test Suite: All unit tests, integration tests \(HTTP, BitTorrent, SQLite, Remote API, Native) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 406.8 Td (Messaging, Network Policy, Artwork Resolver, OS Integration\), and doc tests passed.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 390.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 390.8 Td (Static Architecture Budgets: 0 violations across runtime src/ \(zero unsafe, zero) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 376.8 Td (.unwrap\(\)/.expect\(\), zero engine/network crates leaked into src/ui/ or src/domain/\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 360.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 360.8 Td (Performance Benchmarks \(10/10 PASS\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 344.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 344.8 Td (sanitize_filename: 588.5 ns/op \(<= 1000.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 328.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 328.8 Td (inspect_torrent_bytes: 7637.2 ns/op \(<= 10000.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 312.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 312.8 Td (evaluate_schedules: 13.8 ns/op \(<= 30.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 296.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 296.8 Td (quota_tracker_record_and_eval: 5.2 ns/op \(<= 20.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 280.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 280.8 Td (native_messaging_frame_roundtrip: 2841.5 ns/op \(<= 4500.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 264.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 264.8 Td (parse_content_range: 132.8 ns/op \(<= 250.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 248.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 248.8 Td (render_summary: 2384.5 ns/op \(<= 4500.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 232.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 232.8 Td (evaluate_kill_switch: 35.8 ns/op \(<= 150.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 216.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 216.8 Td (summarize_torrent_files: 18.6 ns/op \(<= 150.0\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 200.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 200.8 Td (parse_media_title: 2224.7 ns/op \(<= 2500.0\)) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 169.8 Td (3. Launch BioTorrent) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 156.9 m 558.0 156.9 l S
+0.95 0.96 0.98 rg
+54.0 128.7 504.0 23.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 128.7 504.0 23.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 138.9 Td (cargo run --bin biotorrent) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000005011 00000 n 
+0000005157 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5206
+%%EOF
