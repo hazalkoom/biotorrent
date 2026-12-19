@@ -1555,7 +1555,7 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     #[cfg(not(target_os = "windows"))]
     let entry_url = "biotorrent://localhost/";
 
-    let webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_custom_protocol(String::from("biotorrent"), move |_id, request| {
             serve_protocol_request(request.uri().path(), &artwork_shared)
         })
@@ -1574,7 +1574,22 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             }
             false
         })
-        .with_url(entry_url)
+        .with_url(entry_url);
+
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| String::from("GTK window container is unavailable"))?;
+        builder
+            .build_gtk(vbox)
+            .map_err(|err| format!("failed to build WebView: {err}"))?
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder
         .build(&window)
         .map_err(|err| format!("failed to build WebView: {err}"))?;
 

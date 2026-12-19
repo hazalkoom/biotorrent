@@ -1,0 +1,89 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 2257 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 78: Fixing wry WebView Window Handle on) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Linux \(Wayland & GTK\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Root Cause of the Error) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 563.6 Td (When running on Fedora/Linux Wayland, cargo run --bin biotorrent returned:) Tj ET
+0.95 0.96 0.98 rg
+54.0 526.4 504.0 23.2 re f
+0.84 0.87 0.91 RG 0.6 w
+54.0 526.4 504.0 23.2 re S
+0.14 0.16 0.22 rg
+BT /F3 8.5 Tf 62.0 536.6 Td (rustorrent error: failed to build WebView: the window handle kind is not supported) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 518.4 Td (Why? wry's cross-platform .build\(&window\) relies on raw X11, Win32, or AppKit handles. On Linux) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 504.4 Td (Wayland \(GTK3\), tao creates a GTK window whose WebKit2GTK widget must be attached directly into its) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 490.4 Td (GTK container box \(gtk::Box\) instead.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 457.4 Td (2. The Fix \(src/ui/gui.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 444.5 m 558.0 444.5 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 435.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 435.5 Td (On #[cfg\(target_os = "linux"\)]: import tao::platform::unix::WindowExtUnix and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 421.5 Td (wry::WebViewBuilderExtUnix, fetch window.default_vbox\(\), and call builder.build_gtk\(vbox\). This) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 407.5 Td (works seamlessly on both Wayland and X11 Linux desktops!) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 391.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 391.5 Td (On #[cfg\(not\(target_os = "linux"\)\)] \(Windows WebView2 & macOS WKWebView\): keep) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 377.5 Td (builder.build\(&window\).) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000002594 00000 n 
+0000002740 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+2789
+%%EOF
