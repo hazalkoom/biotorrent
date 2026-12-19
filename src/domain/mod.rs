@@ -185,6 +185,37 @@ pub struct TorrentSizeSummary {
     pub total_count: usize,
 }
 
+/// Computes inclusive byte ranges `(start, end)` for parallel HTTP `Range` downloads.
+///
+/// Guarantees zero gaps, zero overlaps, and exact coverage of `0..total_bytes`.
+/// Returns an empty vector when `total_bytes == 0`, or a single range `(0, total_bytes - 1)`
+/// when `connections <= 1` or `total_bytes < min_segment_bytes`.
+pub fn plan_http_segments(
+    total_bytes: u64,
+    connections: u8,
+    min_segment_bytes: u64,
+) -> Vec<(u64, u64)> {
+    if total_bytes == 0 {
+        return Vec::new();
+    }
+    let count = u64::from(connections.clamp(1, 8));
+    if count <= 1 || total_bytes < min_segment_bytes {
+        return vec![(0, total_bytes - 1)];
+    }
+    let parts = count.min(total_bytes);
+    let base = total_bytes / parts;
+    let remainder = total_bytes % parts;
+    let mut ranges = Vec::with_capacity(parts as usize);
+    let mut cursor = 0u64;
+    for i in 0..parts {
+        let len = base + u64::from(i < remainder);
+        let end = cursor + len - 1;
+        ranges.push((cursor, end));
+        cursor = end + 1;
+    }
+    ranges
+}
+
 /// Computes total torrent size alongside the selected-files byte size and file counts.
 pub fn summarize_torrent_files(files: &[TorrentFileEntry]) -> TorrentSizeSummary {
     let mut summary = TorrentSizeSummary {
@@ -1112,5 +1143,26 @@ mod tests {
         assert!(!reopened_after_skip);
         assert_eq!(dl.bytes_done(), 300);
         assert_eq!(dl.bytes_total(), Some(300));
+    }
+
+    #[test]
+    fn plan_http_segments_covers_total_with_no_gaps_or_overlaps() {
+        assert!(plan_http_segments(0, 4, 1024).is_empty());
+        assert_eq!(plan_http_segments(1, 4, 1024), vec![(0, 0)]);
+        assert_eq!(plan_http_segments(500, 4, 1024), vec![(0, 499)]);
+        assert_eq!(plan_http_segments(10_000, 1, 1024), vec![(0, 9_999)]);
+
+        for total in [7u64, 100, 1023, 8 * 1024 * 1024, 10_000_019] {
+            for conns in [2u8, 4, 6, 8, 16] {
+                let segs = plan_http_segments(total, conns, 1);
+                assert!(!segs.is_empty());
+                assert!(segs.len() <= 8);
+                assert_eq!(segs[0].0, 0);
+                assert_eq!(segs.last().expect("non-empty").1, total - 1);
+                for pair in segs.windows(2) {
+                    assert_eq!(pair[0].1 + 1, pair[1].0);
+                }
+            }
+        }
     }
 }

@@ -22,7 +22,7 @@ use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
 };
 use rustorrent::domain::{
-    DownloadKind, TorrentFileEntry, sanitize_filename, summarize_torrent_files,
+    DownloadKind, TorrentFileEntry, plan_http_segments, sanitize_filename, summarize_torrent_files,
 };
 use rustorrent::ui::render_summary;
 
@@ -259,6 +259,15 @@ fn main() {
     results.push(bench_case("parse_media_title", 20_000, || {
         let parsed = parse_media_title(black_box("Elden.Ring.Shadow.of.the.Erdtree.v1.12-RUNE"));
         black_box(parsed);
+    }));
+
+    results.push(bench_case("plan_http_segments", 100_000, || {
+        let ranges = plan_http_segments(
+            black_box(128 * 1024 * 1024),
+            black_box(4),
+            black_box(8 * 1024 * 1024),
+        );
+        black_box(ranges);
     }));
 
     if json_mode {
