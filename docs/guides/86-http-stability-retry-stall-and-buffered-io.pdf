@@ -1,0 +1,117 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3589 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 86: HTTP Stability \(Retry, Stall Timeout & Buffered I/O\)) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Speed & Stability - Phase 1) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Overview) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (Phase 1 hardens BioTorrent's HTTP/HTTPS downloader against real-world network drops, stalled) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (connections, and disk I/O overhead without adding any new dependencies.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 566.8 Td (Changes \(src/adapters/http/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 550.5 m 558.0 550.5 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 537.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 537.5 Td (HttpConfig: Centralizes tuning knobs \(connections: 4, stall_timeout: 30s, max_retries: 5,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 523.5 Td (retry_base_delay: 1s, min_segment_bytes: 8 MiB\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 507.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.5 Td (Socket tuning: Enabled tcp_nodelay\(true\), tcp_keepalive\(30s\), and pool_idle_timeout\(90s\) on) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 493.5 Td (reqwest::Client.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 477.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 477.5 Td (Buffered disk writes: Wrapped the .part file in a 512 KiB tokio::io::BufWriter, flushing every ~1) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 463.5 Td (second and on pause/error/completion to cut blocking-pool hops while keeping resume offsets) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 449.5 Td (accurate.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 433.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 433.5 Td (Stall timeout: Each response.chunk\(\) read is wrapped in) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 419.5 Td (tokio::time::timeout\(self.config.stall_timeout, ...\), so silently dead connections trigger a retry) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 405.5 Td (instead of hanging at 0 B/s forever.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 389.5 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 389.5 Td (Exponential backoff retry: Retries transient connect, stream, stall, truncated body, HTTP 408,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 375.5 Td (429, and 5xx errors with delays 1s, 2s, 4s, 8s, 16s \(honoring numeric Retry-After headers\).) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 361.5 Td (Pause/cancel wakes instantly during backoff sleep via sleep_cancelable.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 327.5 Td (Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 311.2 m 558.0 311.2 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 298.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 298.2 Td (Added deterministic offline tests in tests/http_download.rs:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 282.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 282.2 Td (retries_and_resumes_after_mid_stream_drop) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 266.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 266.2 Td (stall_timeout_triggers_retry_and_completes) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 250.2 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 250.2 Td (All existing HTTP tests remain green with zero regressions.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003926 00000 n 
+0000004072 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4121
+%%EOF

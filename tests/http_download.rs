@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
+use rustorrent::adapters::http::{HttpConfig, HttpDownloader, HttpResumeMeta, TransferEvent};
 use rustorrent::domain::DownloadId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -345,6 +345,152 @@ async fn throttled_download_respects_configured_rate_limit() {
                 elapsed >= std::time::Duration::from_millis(250),
                 "expected throttled transfer >= 250ms, got {elapsed:?}"
             );
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn retries_and_resumes_after_mid_stream_drop() {
+    let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".to_vec();
+    let expected = payload.clone();
+    let split = 20usize;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        // First connection drops halfway through the response body.
+        let (mut s1, _) = listener.accept().await.expect("accept 1");
+        let _ = read_http_request(&mut s1).await;
+        let hdr1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"drop-v1\"\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        s1.write_all(hdr1.as_bytes()).await.expect("hdr1");
+        s1.write_all(&payload[..split]).await.expect("part1");
+        drop(s1);
+
+        // Second connection should receive Range: bytes=20- and send the remainder.
+        let (mut s2, _) = listener.accept().await.expect("accept 2");
+        let req2 = read_http_request(&mut s2).await;
+        assert!(
+            req2.to_ascii_lowercase().contains("range: bytes=20-"),
+            "expected Range resume header, got: {req2}"
+        );
+        let remaining = &payload[split..];
+        let hdr2 = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nETag: \"drop-v1\"\r\nConnection: close\r\n\r\n",
+            split,
+            payload.len() - 1,
+            payload.len(),
+            remaining.len()
+        );
+        s2.write_all(hdr2.as_bytes()).await.expect("hdr2");
+        s2.write_all(remaining).await.expect("part2");
+    });
+
+    let dir = temp_test_dir("retry_drop");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 1,
+            retry_base_delay: std::time::Duration::from_millis(20),
+            max_retries: 3,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+
+    let event = downloader
+        .download(
+            DownloadId::new(7),
+            &format!("http://{addr}/drop.bin"),
+            &dir,
+            "drop.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+
+    server.await.expect("server");
+    match event {
+        TransferEvent::Completed { final_path, .. } => {
+            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stall_timeout_triggers_retry_and_completes() {
+    let payload = b"recovered-after-stall".to_vec();
+    let expected = payload.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        // First connection sends headers then stalls past the client timeout.
+        let (mut s1, _) = listener.accept().await.expect("accept 1");
+        let _ = read_http_request(&mut s1).await;
+        let hdr1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"stall-v1\"\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        s1.write_all(hdr1.as_bytes()).await.expect("hdr1");
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        drop(s1);
+
+        // Second connection succeeds cleanly.
+        let (mut s2, _) = listener.accept().await.expect("accept 2");
+        let _ = read_http_request(&mut s2).await;
+        let hdr2 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"stall-v1\"\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        s2.write_all(hdr2.as_bytes()).await.expect("hdr2");
+        s2.write_all(&payload).await.expect("body");
+    });
+
+    let dir = temp_test_dir("stall_retry");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 1,
+            stall_timeout: std::time::Duration::from_millis(120),
+            retry_base_delay: std::time::Duration::from_millis(20),
+            max_retries: 3,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+
+    let event = downloader
+        .download(
+            DownloadId::new(8),
+            &format!("http://{addr}/stall.bin"),
+            &dir,
+            "stall.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+
+    server.await.expect("server");
+    match event {
+        TransferEvent::Completed { final_path, .. } => {
+            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
         }
         other => panic!("expected Completed, got {other:?}"),
     }
