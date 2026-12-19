@@ -151,10 +151,6 @@
       .map((dl) => {
         const selected = state.selected_id === dl.id ? "selected" : "";
         const active = isActiveStatus(dl.status);
-    const toggleBtnHtml =
-      dl.status !== "Completed"
-        ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>`
-        : "";
         const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
         const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
         const speedStr = formatBytes(dl.speed_bps) + "/s";
@@ -300,7 +296,7 @@
           </div>
           <div class="ctrl-row">
             ${toggleBtnHtml}
-            <button class="glass-pill" id="btn-insp-stop">Stop</button>
+            <button class="glass-pill" id="btn-insp-stop" ${dl.status === "Stopped" || dl.status === "Completed" || dl.status === "Failed" ? "disabled" : ""}>Stop</button>
             <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
             <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
             <button class="danger-pill" id="btn-insp-remove">Remove</button>
@@ -639,13 +635,22 @@
   function openContextMenu(dl, x, y) {
     const menu = document.getElementById("context-menu");
     if (!menu) return;
-    const active = isActiveStatus(dl.status);
+    const canResume =
+      dl.status === "Paused" ||
+      dl.status === "Stopped" ||
+      dl.status === "Queued" ||
+      dl.status === "Failed";
+    const canPause =
+      dl.status === "Downloading" ||
+      dl.status === "Checking" ||
+      dl.status === "Queued";
+    const canStop =
+      dl.status === "Downloading" ||
+      dl.status === "Checking" ||
+      dl.status === "Paused" ||
+      dl.status === "Queued";
     const curDown = state.rate_limit_bps;
     const curUp = state.upload_limit_bps;
-    const toggleItem =
-      dl.status !== "Completed"
-        ? `<button class="ctx-item" role="menuitem" id="ctx-toggle">${active ? "⏸ Pause" : "▶ Resume"}</button>`
-        : "";
     const copyItem = dl.source_url
       ? `<button class="ctx-item" role="menuitem" id="ctx-copy">Copy Source Link</button>`
       : "";
@@ -681,7 +686,10 @@
       .join("");
 
     menu.innerHTML = `
-      ${toggleItem}
+      <button class="ctx-item" role="menuitem" id="ctx-resume" ${canResume ? "" : "disabled"}>▶ Resume</button>
+      <button class="ctx-item" role="menuitem" id="ctx-pause" ${canPause ? "" : "disabled"}>⏸ Pause</button>
+      <button class="ctx-item" role="menuitem" id="ctx-stop" ${canStop ? "" : "disabled"}>⏹ Stop</button>
+      <div class="ctx-sep"></div>
       <button class="ctx-item" role="menuitem" id="ctx-details">Show Details &amp; Files</button>
       <div class="ctx-sep"></div>
       <div class="ctx-section">
@@ -701,7 +709,6 @@
       <button class="ctx-item" role="menuitem" id="ctx-art">Refresh Cover Art</button>
       <button class="ctx-item" role="menuitem" id="ctx-folder">Open Download Folder</button>
       ${copyItem}
-      <button class="ctx-item" role="menuitem" id="ctx-stop">Stop</button>
       <button class="ctx-item danger" role="menuitem" id="ctx-remove">Remove...</button>`;
 
     menu.classList.remove("hidden");
@@ -711,13 +718,21 @@
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
 
-    const toggleEl = document.getElementById("ctx-toggle");
-    if (toggleEl) {
-      toggleEl.onclick = () => {
-        send({ cmd: active ? "pause" : "start", id: dl.id });
-        closeContextMenu();
-      };
-    }
+    document.getElementById("ctx-resume").onclick = () => {
+      if (!canResume) return;
+      send({ cmd: "start", id: dl.id });
+      closeContextMenu();
+    };
+    document.getElementById("ctx-pause").onclick = () => {
+      if (!canPause) return;
+      send({ cmd: "pause", id: dl.id });
+      closeContextMenu();
+    };
+    document.getElementById("ctx-stop").onclick = () => {
+      if (!canStop) return;
+      send({ cmd: "stop", id: dl.id });
+      closeContextMenu();
+    };
     document.getElementById("ctx-details").onclick = () => {
       detailsExpanded = true;
       renderInspector();
@@ -744,10 +759,6 @@
         closeContextMenu();
       };
     }
-    document.getElementById("ctx-stop").onclick = () => {
-      send({ cmd: "stop", id: dl.id });
-      closeContextMenu();
-    };
     document.getElementById("ctx-remove").onclick = () => {
       closeContextMenu();
       openRemoveModal(dl.id, dl.name);

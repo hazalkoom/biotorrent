@@ -1145,11 +1145,36 @@ impl<S: DownloadStore> DesktopApp<S> {
             .map(|e| e.index)
             .collect();
         let summary = summarize_torrent_files(entries);
+        let selected_done: Option<u64> = self
+            .torrent_file_progress
+            .get(&id)
+            .filter(|progress| !progress.is_empty())
+            .map(|progress| {
+                entries
+                    .iter()
+                    .filter(|e| e.selected)
+                    .map(|e| {
+                        progress
+                            .get(e.index)
+                            .copied()
+                            .unwrap_or(0)
+                            .min(e.length_bytes)
+                    })
+                    .fold(0u64, u64::saturating_add)
+            });
         self.service.save_torrent_selection(id, &selected_indices);
-        self.service
-            .update_download_total(id, Some(summary.selected_bytes));
+        let reopened = self.service.update_download_selection_progress(
+            id,
+            selected_done,
+            summary.selected_bytes,
+        );
 
-        if let (Some(adapter), Some(runtime)) = (self.torrent_adapter.get().cloned(), &self.runtime)
+        if reopened && !selected_indices.is_empty() {
+            // `spawn_torrent_worker` applies `only_files` sequentially before calling `resume`,
+            // avoiding a race where `unpause` runs before `update_only_files`.
+            self.start_task(id);
+        } else if let (Some(adapter), Some(runtime)) =
+            (self.torrent_adapter.get().cloned(), &self.runtime)
             && adapter.is_managed(id)
         {
             runtime.spawn(async move {
@@ -1322,7 +1347,15 @@ impl<S: DownloadStore> DesktopApp<S> {
             };
             adapter.set_rate_limits(down_limit, up_limit);
             let add_res = if adapter.is_managed(id) {
-                adapter.resume(id).await
+                let sel_res = if let Some(ref selected) = only_files {
+                    adapter.update_selected_files(id, selected).await
+                } else {
+                    Ok(())
+                };
+                match sel_res {
+                    Ok(()) => adapter.resume(id).await,
+                    Err(err) => Err(err),
+                }
             } else if source.starts_with("magnet:?") {
                 adapter
                     .add_magnet(id, &source, only_files)
@@ -1579,7 +1612,7 @@ async fn poll_torrent_loop(
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
     events_tx: mpsc::Sender<TransferEvent>,
 ) {
-    let mut last_fetched: u64 = 0;
+    let mut last_fetched: u64 = adapter.stats_snapshot(id).map_or(0, |s| s.fetched_bytes);
     let mut live_base_verified: Option<u64> = None;
     loop {
         if *cancel_rx.borrow() {
@@ -1640,7 +1673,7 @@ async fn poll_torrent_loop(
                 downloaded_delta: delta,
                 is_checking: snap.is_checking,
             }));
-            if snap.finished {
+            if snap.finished && !snap.is_checking {
                 if seeding_policy == SeedingPolicy::StopOnCompletion {
                     let _ = adapter.pause(id).await;
                 }
@@ -2222,5 +2255,52 @@ mod tests {
 
         app.handle_ipc_json(r#"{"cmd":"save_tmdb_token","token":""}"#);
         assert!(!app.snapshot().tmdb_configured);
+    }
+
+    #[test]
+    fn unskipping_file_on_completed_torrent_reopens_and_recalculates_progress() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_torrent_file_download(Path::new("season.torrent"))
+            .expect("add torrent");
+        app.service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: PathBuf::from("/tmp/Lost"),
+            bytes_total: 1000,
+            downloaded_delta: 0,
+        });
+        app.torrent_files.insert(
+            id,
+            vec![
+                TorrentFileEntry {
+                    index: 0,
+                    relative_path: String::from("ep1.mkv"),
+                    length_bytes: 1000,
+                    selected: true,
+                },
+                TorrentFileEntry {
+                    index: 1,
+                    relative_path: String::from("ep2.mkv"),
+                    length_bytes: 1000,
+                    selected: false,
+                },
+            ],
+        );
+        app.torrent_file_progress.insert(id, vec![1000, 0]);
+
+        app.toggle_torrent_file(id, 1, true);
+
+        let dl = app
+            .service
+            .list_downloads()
+            .iter()
+            .find(|d| d.id() == id)
+            .expect("download exists");
+        assert_ne!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.bytes_done(), 1000);
+        assert_eq!(dl.bytes_total(), Some(2000));
+        let card = app.build_card_dto(dl);
+        assert!((card.progress_percent - 50.0).abs() < 0.1);
     }
 }

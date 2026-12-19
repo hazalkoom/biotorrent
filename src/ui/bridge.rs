@@ -493,8 +493,9 @@ impl<S: DownloadStore> UiBridge<S> {
                 .collect();
             let summary = summarize_torrent_files(entries);
             self.service.save_torrent_selection(id, &selected_indices);
-            self.service
-                .update_download_total(id, Some(summary.selected_bytes));
+            let _ =
+                self.service
+                    .update_download_selection_progress(id, None, summary.selected_bytes);
         }
     }
 
@@ -512,8 +513,9 @@ impl<S: DownloadStore> UiBridge<S> {
             .collect();
         let summary = summarize_torrent_files(entries);
         self.service.save_torrent_selection(id, &selected_indices);
-        self.service
-            .update_download_total(id, Some(summary.selected_bytes));
+        let _ = self
+            .service
+            .update_download_selection_progress(id, None, summary.selected_bytes);
     }
 
     fn confirm_pending_torrent(&mut self, selected_indices: &[usize]) {

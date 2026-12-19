@@ -456,10 +456,30 @@ impl<S: DownloadStore> AppService<S> {
     /// Updates and persists the expected total byte count for `id` (for example after changing
     /// selected files inside a multi-file torrent).
     pub fn update_download_total(&mut self, id: DownloadId, bytes_total: Option<u64>) {
-        if let Some(dl) = self.store.get_mut(id) {
-            dl.update_progress(dl.bytes_done(), bytes_total, dl.speed_bytes_per_sec());
+        if let Some(total) = bytes_total {
+            let _ = self.update_download_selection_progress(id, None, total);
+        } else if let Some(dl) = self.store.get_mut(id) {
+            dl.update_progress(dl.bytes_done(), None, dl.speed_bytes_per_sec());
             self.store.persist(id);
         }
+    }
+
+    /// Updates byte counters after changing selected files inside a multi-file torrent and
+    /// reopens a completed download back to `Paused` when remaining bytes exist.
+    ///
+    /// Returns `true` when the download transitioned from `Completed` to `Paused`.
+    pub fn update_download_selection_progress(
+        &mut self,
+        id: DownloadId,
+        selected_done: Option<u64>,
+        selected_total: u64,
+    ) -> bool {
+        if let Some(dl) = self.store.get_mut(id) {
+            let reopened = dl.update_selected_progress(selected_done, selected_total);
+            self.store.persist(id);
+            return reopened;
+        }
+        false
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].

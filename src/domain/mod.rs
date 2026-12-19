@@ -533,6 +533,28 @@ impl Download {
         self.speed_bytes_per_sec = speed_bytes_per_sec;
     }
 
+    /// Updates byte counters after changing selected files inside a multi-file torrent.
+    ///
+    /// If the task was previously [`DownloadStatus::Completed`] and the new selection has
+    /// remaining bytes to download (`selected_total > bytes_done`), transitions it back to
+    /// [`DownloadStatus::Paused`] so it can be resumed immediately. Returns `true` when the
+    /// task was reopened from `Completed`.
+    pub fn update_selected_progress(
+        &mut self,
+        selected_done: Option<u64>,
+        selected_total: u64,
+    ) -> bool {
+        self.bytes_done = selected_done.unwrap_or(self.bytes_done).min(selected_total);
+        self.bytes_total = Some(selected_total);
+        if self.status == DownloadStatus::Completed && selected_total > self.bytes_done {
+            self.status = DownloadStatus::Paused;
+            self.speed_bytes_per_sec = 0;
+            self.last_error = None;
+            return true;
+        }
+        false
+    }
+
     /// Updates whether the task is verifying existing pieces on disk before transferring.
     pub fn set_checking(&mut self, checking: bool) {
         if checking {
@@ -1068,5 +1090,27 @@ mod tests {
         assert_eq!(none.full_bytes, 5_000_000);
         assert_eq!(none.selected_bytes, 0);
         assert_eq!(none.selected_count, 0);
+    }
+
+    #[test]
+    fn update_selected_progress_reopens_completed_download_and_recalculates_fraction() {
+        let mut dl = Download::new(DownloadId::new(9), "Show", DownloadKind::Torrent)
+            .expect("valid download");
+        dl.mark_completed(500);
+        assert_eq!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.progress_fraction(), Some(1.0));
+
+        let reopened = dl.update_selected_progress(Some(500), 1000);
+        assert!(reopened);
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), 500);
+        assert_eq!(dl.bytes_total(), Some(1000));
+        assert_eq!(dl.progress_fraction(), Some(0.5));
+        assert!(dl.start().is_ok());
+
+        let reopened_after_skip = dl.update_selected_progress(None, 300);
+        assert!(!reopened_after_skip);
+        assert_eq!(dl.bytes_done(), 300);
+        assert_eq!(dl.bytes_total(), Some(300));
     }
 }

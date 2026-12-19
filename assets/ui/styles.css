@@ -1031,6 +1031,18 @@ html, body {
   background: rgba(185, 28, 28, 0.25);
   color: #fca5a5;
 }
+.ctx-item:disabled,
+.ctx-item:disabled:hover {
+  opacity: 0.38;
+  cursor: not-allowed;
+  background: transparent;
+  color: var(--text);
+}
+.glass-pill:disabled,
+.glass-pill:disabled:hover {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
 .ctx-sep {
   height: 1px;
   background: var(--border);
