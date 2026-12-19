@@ -255,6 +255,33 @@
     </div>
   </div>
 
+  <div id="modal-artwork" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Change Cover Art</h3>
+        <button class="icon-btn" id="btn-close-artwork" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="artwork-search-row">
+          <input id="artwork-query" class="text-input" type="text" aria-label="Search cover art" placeholder="e.g. Lost 2004 or Resident Evil 4" />
+          <select id="artwork-category" class="select-input" aria-label="Media category">
+            <option value="auto">Auto</option>
+            <option value="show">TV Show</option>
+            <option value="movie">Movie</option>
+            <option value="game">Game</option>
+            <option value="anime">Anime</option>
+          </select>
+          <button class="accent-pill" id="btn-search-artwork">Search</button>
+        </div>
+        <div id="artwork-grid" class="artwork-grid"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="glass-pill" id="btn-local-artwork">Choose Local Image...</button>
+        <button class="glass-pill" id="btn-cancel-artwork">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="context-menu" class="context-menu hidden" role="menu" aria-label="Download actions"></div>
 
   <script src="app.js"></script>

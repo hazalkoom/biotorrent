@@ -1072,6 +1072,78 @@ html, body {
   color: #0b0908;
 }
 
+/* Cover Art Picker Modal */
+.artwork-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.select-input {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-solid);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.select-input:focus { border-color: var(--accent); }
+.artwork-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.artwork-option {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.artwork-option:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.24);
+}
+.artwork-option img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+  background: #140f0c;
+}
+.artwork-option-meta {
+  padding: 7px 9px;
+}
+.artwork-option-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artwork-option-sub {
+  font-size: 11px;
+  color: var(--accent-bright);
+  margin-top: 2px;
+}
+.configured-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--success);
+  margin-left: 8px;
+}
+
 @media (max-width: 1080px) {
   .workspace { grid-template-columns: 190px minmax(0, 1fr) 310px; }
   .dl-thumb { width: 92px; height: 56px; }

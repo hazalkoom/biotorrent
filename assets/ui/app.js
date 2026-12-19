@@ -301,6 +301,7 @@
           <div class="ctrl-row">
             ${toggleBtnHtml}
             <button class="glass-pill" id="btn-insp-stop">Stop</button>
+            <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
             <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
             <button class="danger-pill" id="btn-insp-remove">Remove</button>
           </div>
@@ -315,6 +316,8 @@
     const tBtn = document.getElementById("btn-insp-toggle");
     if (tBtn) tBtn.onclick = () => send({ cmd: active ? "pause" : "start", id: dl.id });
     document.getElementById("btn-insp-stop").onclick = () => send({ cmd: "stop", id: dl.id });
+    document.getElementById("btn-insp-pick-art").onclick = () =>
+      send({ cmd: "search_artwork", id: dl.id, query: dl.name, category: "auto" });
     document.getElementById("btn-insp-art").onclick = () => send({ cmd: "refresh_artwork", id: dl.id });
     document.getElementById("btn-insp-remove").onclick = () => openRemoveModal(dl.id, dl.name);
 
@@ -464,8 +467,15 @@
           <input id="save-dir-input" class="text-input" type="text" value="${esc(state.save_dir)}" />
           <button class="accent-pill" id="btn-save-dir">Save</button>
         </div>
-        <label class="checkbox-row"><input type="checkbox" id="chk-autofetch" ${state.auto_fetch_artwork ? "checked" : ""} /> Auto-fetch cover artwork for games, shows, anime &amp; movies (Steam, TVmaze, Jikan, Wikipedia)</label>
-        <div class="muted small">Database: ${esc(state.os_paths.db_path)}</div>
+        <label class="checkbox-row"><input type="checkbox" id="chk-autofetch" ${state.auto_fetch_artwork ? "checked" : ""} /> Auto-fetch cover artwork for games, shows, anime &amp; movies</label>
+        <label class="field-label" for="tmdb-token-input">TMDB API Key or Read Access Token ${state.tmdb_configured ? '<span class="configured-pill">● Configured</span>' : ""}</label>
+        <div class="ctrl-row" style="flex-wrap:nowrap">
+          <input id="tmdb-token-input" class="text-input" type="password" autocomplete="off" placeholder="${state.tmdb_configured ? "Saved locally — paste to replace" : "Paste TMDB Read Access Token or v3 API Key..."}" />
+          <button class="accent-pill" id="btn-save-tmdb">Save</button>
+          ${state.tmdb_configured ? '<button class="glass-pill" id="btn-clear-tmdb">Clear</button>' : ""}
+        </div>
+        <div class="muted small" style="margin-top:6px">Stored locally in SQLite only — never logged or uploaded anywhere except api.themoviedb.org.</div>
+        <div class="muted small" style="margin-top:6px">Database: ${esc(state.os_paths.db_path)}</div>
       </div>
       <div class="panel-card">
         <h3>VPN Kill-Switch &amp; Proxy Privacy</h3>
@@ -501,6 +511,14 @@
       send({ cmd: "set_save_dir", path: document.getElementById("save-dir-input").value });
     document.getElementById("chk-autofetch").onchange = (e) =>
       send({ cmd: "set_auto_fetch_artwork", enabled: e.target.checked });
+    document.getElementById("btn-save-tmdb").onclick = () => {
+      const val = document.getElementById("tmdb-token-input").value.trim();
+      if (!val) return;
+      send({ cmd: "save_tmdb_token", token: val });
+      document.getElementById("tmdb-token-input").value = "";
+    };
+    const clearTmdb = document.getElementById("btn-clear-tmdb");
+    if (clearTmdb) clearTmdb.onclick = () => send({ cmd: "save_tmdb_token", token: "" });
     document.getElementById("btn-refresh-ifaces").onclick = () => send({ cmd: "refresh_interfaces" });
     el.querySelectorAll("[data-iface]").forEach((b) => {
       b.onclick = () => {
@@ -679,6 +697,7 @@
         <div class="ctx-pills">${prioPills}</div>
       </div>
       <div class="ctx-sep"></div>
+      <button class="ctx-item" role="menuitem" id="ctx-pick-art">Change Cover Art...</button>
       <button class="ctx-item" role="menuitem" id="ctx-art">Refresh Cover Art</button>
       <button class="ctx-item" role="menuitem" id="ctx-folder">Open Download Folder</button>
       ${copyItem}
@@ -703,6 +722,10 @@
       detailsExpanded = true;
       renderInspector();
       closeContextMenu();
+    };
+    document.getElementById("ctx-pick-art").onclick = () => {
+      closeContextMenu();
+      send({ cmd: "search_artwork", id: dl.id, query: dl.name, category: "auto" });
     };
     document.getElementById("ctx-art").onclick = () => {
       send({ cmd: "refresh_artwork", id: dl.id });
@@ -759,6 +782,49 @@
     };
   }
 
+  function renderArtworkPicker() {
+    const modal = document.getElementById("modal-artwork");
+    const picker = state?.artwork_picker;
+    if (!picker) {
+      modal.classList.add("hidden");
+      return;
+    }
+    modal.classList.remove("hidden");
+    const qInput = document.getElementById("artwork-query");
+    if (document.activeElement !== qInput) qInput.value = picker.query || "";
+    const catSelect = document.getElementById("artwork-category");
+    catSelect.value = picker.category || "auto";
+
+    const grid = document.getElementById("artwork-grid");
+    if (picker.loading) {
+      grid.innerHTML = `<div class="muted small">Searching TMDB, TVmaze, Steam &amp; Jikan...</div>`;
+      return;
+    }
+    if (!picker.candidates?.length) {
+      grid.innerHTML = `<div class="muted small">No matches found. Try a shorter title, add a year (e.g. "Lost 2004"), or choose a local image.</div>`;
+      return;
+    }
+    grid.innerHTML = picker.candidates
+      .map(
+        (c) => `<button class="artwork-option" data-art-url="${esc(c.image_url)}">
+          <img src="${esc(c.image_url)}" alt="" loading="lazy" />
+          <div class="artwork-option-meta">
+            <div class="artwork-option-title">${esc(c.title)}</div>
+            <div class="artwork-option-sub">${esc(c.source)}${c.year ? " · " + esc(c.year) : ""}</div>
+          </div>
+        </button>`
+      )
+      .join("");
+    grid.querySelectorAll("[data-art-url]").forEach((btn) => {
+      btn.onclick = () =>
+        send({
+          cmd: "apply_artwork_url",
+          id: picker.download_id,
+          image_url: btn.dataset.artUrl,
+        });
+    });
+  }
+
   window.__biotorrentUpdate = function (next) {
     state = next;
     document.documentElement.dataset.theme = state.theme || "dark";
@@ -771,6 +837,7 @@
     renderViews();
     renderInspector();
     renderTorrentModal();
+    renderArtworkPicker();
     renderStatusBar();
   };
 
@@ -851,6 +918,23 @@
       if (removeTargetId !== null) send({ cmd: "remove", id: removeTargetId, delete_files: true });
       closeRemoveModal();
     };
+    document.getElementById("btn-close-artwork").onclick = () => send({ cmd: "close_artwork_picker" });
+    document.getElementById("btn-cancel-artwork").onclick = () => send({ cmd: "close_artwork_picker" });
+    document.getElementById("btn-search-artwork").onclick = () => {
+      const picker = state?.artwork_picker;
+      if (!picker) return;
+      const query = document.getElementById("artwork-query").value.trim();
+      const category = document.getElementById("artwork-category").value;
+      send({ cmd: "search_artwork", id: picker.download_id, query, category });
+    };
+    document.getElementById("artwork-query").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("btn-search-artwork").click();
+    });
+    document.getElementById("btn-local-artwork").onclick = () => {
+      const picker = state?.artwork_picker;
+      if (picker) send({ cmd: "pick_local_artwork", id: picker.download_id });
+    };
+
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#context-menu")) closeContextMenu();
     });

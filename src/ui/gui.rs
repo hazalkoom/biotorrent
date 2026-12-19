@@ -19,7 +19,7 @@ use tokio::sync::{OnceCell, mpsc, watch};
 use wry::http::{Response, StatusCode, header};
 use wry::{DragDropEvent, WebViewBuilder};
 
-use crate::adapters::artwork::{ArtworkResolver, fallback_svg};
+use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
 use crate::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress};
 use crate::adapters::os::{
     AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
@@ -58,6 +58,26 @@ enum UserEvent {
     FileDrop(PathBuf),
     BrowseResult(PathBuf),
     ArtworkReady(DownloadId),
+    ArtworkCandidatesReady {
+        id: DownloadId,
+        query: String,
+        category: String,
+        candidates: Vec<ArtworkCandidate>,
+    },
+    LocalArtworkPicked {
+        id: DownloadId,
+        path: PathBuf,
+    },
+}
+
+/// Interactive cover art picker modal state sent to the WebView frontend.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtworkPickerStateDto {
+    pub download_id: u64,
+    pub query: String,
+    pub category: String,
+    pub loading: bool,
+    pub candidates: Vec<ArtworkCandidate>,
 }
 
 /// Schedule item sent to the WebView Settings / Schedules view.
@@ -109,6 +129,8 @@ pub struct DesktopSnapshot {
     pub downloads: Vec<DownloadCardDto>,
     pub pending_torrent: Option<PendingTorrentDto>,
     pub artwork_revisions: HashMap<u64, u64>,
+    pub tmdb_configured: bool,
+    pub artwork_picker: Option<ArtworkPickerStateDto>,
     pub rate_limit_bps: Option<u64>,
     pub upload_limit_bps: Option<u64>,
     pub max_concurrent: usize,
@@ -219,6 +241,22 @@ enum DesktopCommand {
     RefreshArtwork {
         id: u64,
     },
+    SaveTmdbToken {
+        token: String,
+    },
+    SearchArtwork {
+        id: u64,
+        query: String,
+        category: String,
+    },
+    ApplyArtworkUrl {
+        id: u64,
+        image_url: String,
+    },
+    PickLocalArtwork {
+        id: u64,
+    },
+    CloseArtworkPicker,
     OpenFolder,
 }
 
@@ -243,6 +281,7 @@ pub struct DesktopApp<S: DownloadStore> {
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
     artwork_revisions: HashMap<DownloadId, u64>,
+    artwork_picker: Option<ArtworkPickerStateDto>,
     last_error: Option<String>,
     status_message: Option<String>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -281,8 +320,10 @@ impl<S: DownloadStore> DesktopApp<S> {
             .to_string_lossy()
             .into_owned();
         let artwork_dir = os_paths.data_dir.join("artwork");
-        let artwork_resolver =
-            ArtworkResolver::new(artwork_dir, net_policy.proxy_url.as_deref()).ok();
+        let tmdb_token = service.tmdb_token().map(ToOwned::to_owned);
+        let artwork_resolver = ArtworkResolver::new(artwork_dir, net_policy.proxy_url.as_deref())
+            .ok()
+            .map(|r| r.with_tmdb_token(tmdb_token));
 
         let (torrent_files, resume_meta, titles) = restore_persisted_metadata(&service);
         let selected_id = service.list_downloads().first().map(Download::id);
@@ -305,6 +346,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             torrent_telemetry: HashMap::new(),
             torrent_file_progress: HashMap::new(),
             artwork_revisions: HashMap::new(),
+            artwork_picker: None,
             last_error: None,
             status_message: None,
             runtime,
@@ -427,6 +469,19 @@ impl<S: DownloadStore> DesktopApp<S> {
             DesktopCommand::RefreshArtwork { id } => {
                 self.spawn_artwork_fetch(DownloadId::new(id), true);
             }
+            DesktopCommand::SaveTmdbToken { token } => self.save_tmdb_token(token),
+            DesktopCommand::SearchArtwork {
+                id,
+                query,
+                category,
+            } => self.spawn_artwork_search(DownloadId::new(id), query, category),
+            DesktopCommand::ApplyArtworkUrl { id, image_url } => {
+                self.spawn_apply_artwork_url(DownloadId::new(id), image_url);
+            }
+            DesktopCommand::PickLocalArtwork { id } => {
+                self.spawn_local_artwork_picker(DownloadId::new(id));
+            }
+            DesktopCommand::CloseArtworkPicker => self.artwork_picker = None,
             DesktopCommand::OpenFolder => {
                 if let Err(err) = open_folder_in_file_manager(Path::new(&self.save_dir)) {
                     self.last_error = Some(err);
@@ -797,6 +852,8 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .iter()
                 .map(|(k, v)| (k.as_u64(), *v))
                 .collect(),
+            tmdb_configured: self.service.tmdb_token().is_some(),
+            artwork_picker: self.artwork_picker.clone(),
             rate_limit_bps: *self.rate_limit_tx.borrow(),
             upload_limit_bps: self.upload_limit_bps,
             max_concurrent: self.service.queue_policy().max_concurrent(),
@@ -870,13 +927,19 @@ impl<S: DownloadStore> DesktopApp<S> {
         else {
             return;
         };
+        let file_paths: Vec<String> = self
+            .torrent_files
+            .get(&id)
+            .map(|entries| entries.iter().map(|e| e.relative_path.clone()).collect())
+            .unwrap_or_default();
         let Some(runtime) = &self.runtime else {
             return;
         };
         let proxy = self.event_proxy.clone();
         runtime.spawn(async move {
+            let path_refs: Vec<&str> = file_paths.iter().map(String::as_str).collect();
             if resolver
-                .fetch_and_cache_with_options(id, &title, force)
+                .fetch_and_cache_with_files(id, &title, &path_refs, force)
                 .await
                 .is_ok()
                 && let Some(p) = proxy
@@ -884,6 +947,120 @@ impl<S: DownloadStore> DesktopApp<S> {
                 let _ = p.send_event(UserEvent::ArtworkReady(id));
             }
         });
+    }
+
+    fn save_tmdb_token(&mut self, token: String) {
+        let trimmed = token.trim().to_owned();
+        let next = (!trimmed.is_empty()).then_some(trimmed);
+        let configured = next.is_some();
+        self.service.set_tmdb_token(next.clone());
+        let art_dir = self.os_paths.data_dir.join("artwork");
+        let proxy_url = self.service.network_policy().proxy_url.clone();
+        self.artwork_resolver = ArtworkResolver::new(art_dir, proxy_url.as_deref())
+            .ok()
+            .map(|r| r.with_tmdb_token(next));
+        if let Ok(mut guard) = self.artwork_shared.lock() {
+            guard.resolver = self.artwork_resolver.clone();
+        }
+        self.status_message = Some(String::from(if configured {
+            "TMDB token saved locally."
+        } else {
+            "TMDB token cleared."
+        }));
+    }
+
+    fn spawn_artwork_search(&mut self, id: DownloadId, query: String, category: String) {
+        let parsed_cat = parse_category_param(&category);
+        let raw_title = self
+            .service
+            .list_downloads()
+            .iter()
+            .find(|d| d.id() == id)
+            .map(|d| d.name().to_owned())
+            .unwrap_or_default();
+        let year = crate::domain::media_title::extract_release_year(&query.to_ascii_lowercase())
+            .or_else(|| {
+                crate::domain::media_title::extract_release_year(&raw_title.to_ascii_lowercase())
+            });
+        let q = if query.trim().is_empty() {
+            parse_media_title(&raw_title).query
+        } else {
+            query.trim().to_owned()
+        };
+        self.artwork_picker = Some(ArtworkPickerStateDto {
+            download_id: id.as_u64(),
+            query: q.clone(),
+            category: category.clone(),
+            loading: true,
+            candidates: Vec::new(),
+        });
+        let Some(resolver) = self.artwork_resolver.clone() else {
+            return;
+        };
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let proxy = self.event_proxy.clone();
+        runtime.spawn(async move {
+            let candidates = resolver.search_candidates(&q, parsed_cat, year).await;
+            if let Some(p) = proxy {
+                let _ = p.send_event(UserEvent::ArtworkCandidatesReady {
+                    id,
+                    query: q,
+                    category,
+                    candidates,
+                });
+            }
+        });
+    }
+
+    fn spawn_apply_artwork_url(&mut self, id: DownloadId, image_url: String) {
+        self.artwork_picker = None;
+        let Some(resolver) = self.artwork_resolver.clone() else {
+            return;
+        };
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let proxy = self.event_proxy.clone();
+        runtime.spawn(async move {
+            if resolver
+                .fetch_from_url_and_cache(id, &image_url)
+                .await
+                .is_ok()
+                && let Some(p) = proxy
+            {
+                let _ = p.send_event(UserEvent::ArtworkReady(id));
+            }
+        });
+    }
+
+    fn spawn_local_artwork_picker(&self, id: DownloadId) {
+        let Some(proxy) = self.event_proxy.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Some(path) = pick_image_file_dialog() {
+                let _ = proxy.send_event(UserEvent::LocalArtworkPicked { id, path });
+            }
+        });
+    }
+
+    fn apply_local_artwork(&mut self, id: DownloadId, path: &Path) {
+        let Some(resolver) = &self.artwork_resolver else {
+            return;
+        };
+        match std::fs::read(path) {
+            Ok(bytes) => match resolver.save_custom_artwork(id, &bytes) {
+                Ok(_) => {
+                    self.artwork_picker = None;
+                    self.bump_artwork_revision(id);
+                    self.status_message = Some(String::from("Custom cover artwork applied."));
+                }
+                Err(err) => self.last_error = Some(err),
+            },
+            Err(err) => self.last_error = Some(format!("Failed to read image: {err}")),
+        }
     }
 
     fn spawn_browse_dialog(&self) {
@@ -1694,6 +1871,25 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
                 app.bump_artwork_revision(id);
                 push_state(&app, &webview);
             }
+            Event::UserEvent(UserEvent::ArtworkCandidatesReady {
+                id,
+                query,
+                category,
+                candidates,
+            }) => {
+                app.artwork_picker = Some(ArtworkPickerStateDto {
+                    download_id: id.as_u64(),
+                    query,
+                    category,
+                    loading: false,
+                    candidates,
+                });
+                push_state(&app, &webview);
+            }
+            Event::UserEvent(UserEvent::LocalArtworkPicked { id, path }) => {
+                app.apply_local_artwork(id, &path);
+                push_state(&app, &webview);
+            }
             Event::MainEventsCleared if app.tick_background() => {
                 push_state(&app, &webview);
             }
@@ -1707,6 +1903,69 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             _ => {}
         }
     });
+}
+
+fn parse_category_param(raw: &str) -> Option<MediaCategory> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "show" | "tv" => Some(MediaCategory::Show),
+        "movie" => Some(MediaCategory::Movie),
+        "game" => Some(MediaCategory::Game),
+        "anime" => Some(MediaCategory::Anime),
+        _ => None,
+    }
+}
+
+fn pick_image_file_dialog() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select cover artwork image",
+                "--file-filter=Images (*.jpg *.jpeg *.png *.webp) | *.jpg *.jpeg *.png *.webp",
+            ])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Images (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file of type {\"public.image\"} with prompt \"Select cover artwork image\")",
+            ])
+            .output()
+            && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        None
+    }
 }
 
 fn pick_torrent_file_dialog() -> Option<PathBuf> {
@@ -1950,5 +2209,18 @@ mod tests {
 
         app.handle_ipc_json(r#"{"cmd":"set_upload_limit","bytes_per_sec":null}"#);
         assert_eq!(app.snapshot().upload_limit_bps, None);
+    }
+
+    #[test]
+    fn save_tmdb_token_marks_configured_without_leaking_secret_in_snapshot() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        assert!(!app.snapshot().tmdb_configured);
+
+        app.handle_ipc_json(r#"{"cmd":"save_tmdb_token","token":"synthetic-secret-value-123"}"#);
+        assert!(app.snapshot().tmdb_configured);
+        assert!(!app.snapshot_json().contains("synthetic-secret-value-123"));
+
+        app.handle_ipc_json(r#"{"cmd":"save_tmdb_token","token":""}"#);
+        assert!(!app.snapshot().tmdb_configured);
     }
 }

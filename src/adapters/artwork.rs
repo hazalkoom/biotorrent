@@ -1,7 +1,7 @@
 //! Keyless public cover art resolver with bounded local disk caching and procedural SVG fallback.
 //!
 //! Safety & privacy invariants:
-//! - Only the cleaned public title query from [`parse_media_title`] is transmitted (never magnet
+//! - Only the cleaned public title query from [`parse_media_title_with_files`] is transmitted (never magnet
 //!   hashes, tracker URLs, passkeys, or local filesystem paths).
 //! - Honors configured HTTP/HTTPS proxy URLs and fails closed if a proxy URL is invalid or SOCKS5.
 //! - Caps response bodies strictly at [`MAX_IMAGE_BYTES`] (2 MiB) while streaming chunks and
