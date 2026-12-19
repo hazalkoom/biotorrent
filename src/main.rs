@@ -1,7 +1,7 @@
 //! Binary entry point for Rustorrent.
 //!
 //! Supports three modes:
-//! - Default (no flags): opens the `eframe` desktop window.
+//! - Default (no flags): opens the native `wry`/`tao` WebView desktop window.
 //! - `--summary`: prints a headless tracer-bullet summary (no network, no GUI).
 //! - `--download <URL> [SAVE_DIR]`: downloads one HTTP/HTTPS URL from the terminal with live
 //!   progress output.
