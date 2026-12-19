@@ -2,6 +2,34 @@
 
 All notable user-facing changes to **BioTorrent** are documented in this file.
 
+## [v1.1.0] - 2026-12-19
+
+BioTorrent 1.1.0 is our biggest update yet—a completely redesigned look, faster and more reliable downloads, smarter cover art, and better control over your internet quota.
+
+### New Look & Smaller App
+- **Brand-new dark glass design:** A cleaner, modern layout with orange accents, clear progress bars, live speed graphs, and a detailed side panel for every download.
+- **Even lighter & faster:** Uses your computer's built-in display engine instead of a heavy extra browser, cutting app size down while staying snappy and quiet when idle.
+
+### Cover Art That Matches What You're Downloading
+- **Automatic widescreen artwork:** BioTorrent now finds artwork for games, TV shows, movies, and anime and saves it locally so it loads instantly.
+- **1-click "Change Cover Art..." picker:** Right-click any download to search and pick the exact image you want—or choose any image from your own computer.
+- **Optional TMDB support:** Add your free TMDB key in **Settings → Storage & Cover Art** for much more accurate movie and TV show covers (saved only on your own computer).
+
+### Faster & More Reliable Downloads
+- **Up to 4x faster normal downloads:** Large regular downloads can now use multiple connections at once (adjustable from 1 to 8 in Settings) to get the full speed of your internet connection.
+- **Automatic recovery from Wi-Fi drops:** If your connection drops or freezes, BioTorrent automatically waits a moment, reconnects, and picks up right where it left off instead of failing.
+- **Better torrent connections:** Uses a consistent port and optional UPnP port forwarding in Settings to help you find more peers and start downloading faster.
+
+### Save Your Internet Quota by Default
+- **No uploading or seeding by default:** BioTorrent no longer uploads data in the background after you finish downloading, so your monthly internet quota stays safe.
+- **Optional switch for unlimited internet:** If you have unlimited internet and want to share back, just turn on **Allow torrent uploading & seeding** inside **Settings → Speed & Connection**.
+
+### Better Controls & Fixes
+- **Smooth, real-time progress:** Download numbers now update continuously instead of jumping in big chunks, and upload speed is shown right on every download card.
+- **Download skipped episodes anytime:** When you finish a few episodes of a show and click **Download** on another episode later, the size updates, the progress bar adjusts, and it automatically resumes downloading.
+- **Right-click Resume, Pause & Stop:** Every download now has a full right-click menu with Resume, Pause, Stop (automatically greyed out when not available), priority, and quick speed limits.
+- **Clear total sizes:** Shows both the full size of a torrent and the exact size of only the files you picked.
+
 ## [v1.0.5] - 2026-12-18
 
 ### Fixed
