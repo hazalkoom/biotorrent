@@ -1,0 +1,131 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4763 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 69: Ember Dashboard Layout, Pause/Resume All) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (& Live Sparklines) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Matching the Reference Layout with Zero Idle CPU) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (The redesigned shell in src/ui/gui.rs follows the three-column obsidian + ember layout: 1. Left) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (Navigation Rail \(render_sidebar, 220px\): Displays paint_brand_mark, BioTorrent / Download. Seed.) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.6 Td (Share., active-bar navigation rows with ember count pills, a live ? Up / ? Down speed sparkline) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 521.6 Td (card, and the Light/Dark theme switch. 2. Center Downloads Stream \(render_downloads_view\):) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 507.6 Td (Features rounded search & save-path inputs, Add URL / .torrent + Browse .torrent..., a section) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 493.6 Td (header \(Active Downloads \(N\)\), global Pause All / Resume All pills, and ember-bordered download) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 479.6 Td (cards. 3. Right Details Inspector \(render_details_panel, 395px\): Displays status_pill, large) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 465.6 Td (orange progress bar + percentage, a 2x2 metrics grid \(Download, Upload, Left, Downloaded\), live) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 451.6 Td (speed sparkline, and BioTorrent's Full Torrent vs. Selected to Download per-file Download / Skip) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 437.6 Td (controls. 4. Bottom Status Bar: Displays active transfer count + monthly downloaded total on the) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 423.6 Td (left, live connected peer dot/count + Open Folder on the right.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 392.6 Td (2. Fixing Progress Bar Readability) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 379.8 m 558.0 379.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 370.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 370.8 Td (Putting percentage text inside a 6-8px bar made numbers hard to read against both dark tracks and) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 356.8 Td (bright fills.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 340.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 340.8 Td (Now render_row_progress paints the 7px orange bar via paint_progress_bar and places the percentage) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 326.8 Td (\(6.7%, 53.3%, or Checking 42.3%\) directly beside the bar in bold 15pt high-contrast text, followed) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 312.8 Td (by a circular ? / ? button.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 281.8 Td (3. Bounded Ring Buffer \(VecDeque<u64>\) & Zero Idle Polling) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 268.9 m 558.0 268.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 259.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 259.9 Td (RustorrentApp.speed_history stores up to MAX_SPEED_SAMPLES = 40 aggregate download speed samples) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 245.9 Td (\(bytes/sec\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 229.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 229.9 Td (record_speed_sample_if_due is ONLY called inside if !self.active_cancels.is_empty\(\) and samples at) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 215.9 Td (most once per second. When idle, zero background timers or repaints run.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 184.9 Td (4. Pause All and Resume All) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 172.0 m 558.0 172.0 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 163.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 163.0 Td (pause_all_active\(\) cancels active tasks cleanly via watch channels, transitions them to Paused,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 149.0 Td (and calls persist_all\(\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 133.0 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 133.0 Td (resume_all_paused\(\) restarts Paused and Queued transfers through start_task, so VPN Kill-Switch,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 119.0 Td (queue limits, and persisted .torrent file selections are always respected.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000005100 00000 n 
+0000005246 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+5295
+%%EOF

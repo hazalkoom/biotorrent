@@ -6,7 +6,7 @@
 //!   back over a bounded `mpsc` channel; the UI drains those events on each frame without ever
 //!   blocking on network or disk I/O.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,7 +31,12 @@ use crate::domain::{
     TorrentSizeSummary, format_bytes, format_eta, summarize_torrent_files,
 };
 pub use crate::ui::theme::ThemeMode;
-use crate::ui::theme::apply_ember_theme;
+use crate::ui::theme::{
+    ThemePalette, accent_button, apply_ember_theme, circle_action_button, paint_brand_mark,
+    paint_progress_bar, paint_speed_sparkline, palette, pill_button, status_pill,
+};
+
+const MAX_SPEED_SAMPLES: usize = 40;
 
 /// Left-sidebar navigation filter for the download list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,6 +115,8 @@ enum UiAction {
     ConfirmRemove(RemoveMode),
     CancelRemove,
     Select(DownloadId),
+    PauseAll,
+    ResumeAll,
     ToggleTorrentFile(DownloadId, usize, bool),
     SetAllTorrentFiles(DownloadId, bool),
     OpenFolder,
@@ -168,6 +175,8 @@ pub struct RustorrentApp<S: DownloadStore> {
     net_disable_dht_on_proxy: bool,
     last_kill_switch_check: Instant,
     kill_switch_status_msg: Option<String>,
+    speed_history: VecDeque<u64>,
+    last_speed_sample_at: Instant,
 }
 
 impl<S: DownloadStore> RustorrentApp<S> {
@@ -252,6 +261,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
             net_disable_dht_on_proxy: net_policy.disable_dht_on_proxy,
             last_kill_switch_check: Instant::now(),
             kill_switch_status_msg: None,
+            speed_history: VecDeque::with_capacity(MAX_SPEED_SAMPLES),
+            last_speed_sample_at: Instant::now(),
         }
     }
 
@@ -805,6 +816,62 @@ impl<S: DownloadStore> RustorrentApp<S> {
         }
     }
 
+    /// Pauses every active (`Downloading` or `Checking`) transfer and persists state.
+    pub fn pause_all_active(&mut self) {
+        let active_ids: Vec<DownloadId> = self
+            .service
+            .list_downloads()
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.status(),
+                    DownloadStatus::Downloading | DownloadStatus::Checking
+                )
+            })
+            .map(Download::id)
+            .collect();
+        for id in active_ids {
+            self.cancel_task(id);
+            let _ = self.service.pause_download(id);
+        }
+        self.service.persist_all();
+    }
+
+    /// Starts every paused or queued transfer in priority order when kill-switch/quota allow.
+    pub fn resume_all_paused(&mut self) {
+        let resume_ids: Vec<DownloadId> = self
+            .service
+            .list_downloads()
+            .iter()
+            .filter(|d| matches!(d.status(), DownloadStatus::Paused | DownloadStatus::Queued))
+            .map(Download::id)
+            .collect();
+        for id in resume_ids {
+            self.start_task(id);
+        }
+    }
+
+    /// Appends one aggregate speed sample (`bytes/sec`) to the sparkline ring buffer (max 40).
+    pub fn record_speed_sample(&mut self, speed_bps: u64) {
+        if self.speed_history.len() >= MAX_SPEED_SAMPLES {
+            self.speed_history.pop_front();
+        }
+        self.speed_history.push_back(speed_bps);
+    }
+
+    fn record_speed_sample_if_due(&mut self) {
+        if self.last_speed_sample_at.elapsed() >= Duration::from_secs(1) {
+            let total_bps: u64 = self
+                .service
+                .list_downloads()
+                .iter()
+                .map(Download::speed_bytes_per_sec)
+                .sum();
+            self.record_speed_sample(total_bps);
+            self.last_speed_sample_at = Instant::now();
+        }
+    }
+
     fn cancel_task(&mut self, id: DownloadId) {
         if let Some(cancel_tx) = self.active_cancels.remove(&id) {
             let _ = cancel_tx.send(true);
@@ -893,6 +960,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
             UiAction::Select(id) => {
                 self.selected_id = Some(id);
             }
+            UiAction::PauseAll => {
+                self.pause_all_active();
+            }
+            UiAction::ResumeAll => {
+                self.resume_all_paused();
+            }
             UiAction::ToggleTorrentFile(id, file_index, download) => {
                 self.toggle_torrent_file(id, file_index, download);
             }
@@ -915,6 +988,7 @@ impl<S: DownloadStore> eframe::App for RustorrentApp<S> {
 
         // Only wake the UI loop periodically while transfers are active (zero idle polling).
         if !self.active_cancels.is_empty() {
+            self.record_speed_sample_if_due();
             if self.service.network_policy().kill_switch_enabled
                 && self.last_kill_switch_check.elapsed() >= Duration::from_secs(3)
             {
@@ -989,43 +1063,61 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 
     fn render_bottom_status_bar(&self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
-            let downloads = self.service.list_downloads();
-            let active_count = downloads
-                .iter()
-                .filter(|d| {
-                    matches!(
-                        d.status(),
-                        DownloadStatus::Downloading | DownloadStatus::Checking
-                    )
-                })
-                .count();
-            let total_speed: u64 = downloads.iter().map(Download::speed_bytes_per_sec).sum();
-            let quota_used = format_bytes(self.service.quota().total_bytes());
-            let quota_text = match self.service.quota_status() {
-                QuotaStatus::Warning { limit_bytes, .. }
-                | QuotaStatus::Exceeded { limit_bytes, .. } => {
-                    format!("{quota_used} / {}", format_bytes(limit_bytes))
-                }
-                _ => quota_used,
-            };
+        let p = palette(self.theme);
+        egui::Panel::bottom("status_bar")
+            .frame(
+                egui::Frame::side_top_panel(ui.style())
+                    .fill(p.sidebar_bg)
+                    .stroke(egui::Stroke::new(1.0, p.card_border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ui, |ui| {
+                let downloads = self.service.list_downloads();
+                let active_count = downloads
+                    .iter()
+                    .filter(|d| {
+                        matches!(
+                            d.status(),
+                            DownloadStatus::Downloading | DownloadStatus::Checking
+                        )
+                    })
+                    .count();
+                let total_peers: usize = self
+                    .torrent_telemetry
+                    .values()
+                    .map(|(peers, _)| *peers)
+                    .sum();
+                let quota_used = format_bytes(self.service.quota().total_bytes());
+                let quota_text = match self.service.quota_status() {
+                    QuotaStatus::Warning { limit_bytes, .. }
+                    | QuotaStatus::Exceeded { limit_bytes, .. } => {
+                        format!("{quota_used} / {}", format_bytes(limit_bytes))
+                    }
+                    _ => quota_used,
+                };
 
-            ui.horizontal(|ui| {
-                ui.strong(format!("Speed: {}/s", format_bytes(total_speed)));
-                ui.separator();
-                ui.label(format!(
-                    "Active: {active_count}  ·  Tasks: {}  ·  Month Downloaded: {quota_text}",
-                    downloads.len(),
-                ));
-                ui.separator();
-                if ui.button("Open Folder").clicked() {
-                    *pending_action = Some(UiAction::OpenFolder);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak("Space: Pause/Resume  ·  Del: Remove");
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("●").small().color(p.accent));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{active_count} active downloads  ·  Month Downloaded: {quota_text}"
+                        ))
+                        .color(p.text_muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pill_button(ui, "Open Folder", &p).clicked() {
+                            *pending_action = Some(UiAction::OpenFolder);
+                        }
+                        let (peer_color, peer_label) = if active_count > 0 || total_peers > 0 {
+                            (p.success, format!("Connected to {total_peers} peers"))
+                        } else {
+                            (p.text_muted, String::from("Idle"))
+                        };
+                        ui.label(egui::RichText::new(peer_label).color(p.text_muted));
+                        ui.label(egui::RichText::new("●").small().color(peer_color));
+                    });
                 });
             });
-        });
     }
 
     fn handle_file_drops(&mut self, ui: &egui::Ui) {
@@ -1058,58 +1150,122 @@ impl<S: DownloadStore> RustorrentApp<S> {
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = palette(self.theme);
         egui::Panel::left("sidebar")
             .resizable(false)
-            .default_size(205.0)
+            .default_size(220.0)
+            .frame(
+                egui::Frame::side_top_panel(ui.style())
+                    .fill(p.sidebar_bg)
+                    .stroke(egui::Stroke::new(1.0, p.card_border))
+                    .inner_margin(egui::Margin::symmetric(14, 14)),
+            )
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.heading("BioTorrent");
-                ui.add_space(4.0);
-                ui.separator();
+                ui.horizontal(|ui| {
+                    paint_brand_mark(ui, 30.0, &p);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            egui::RichText::new("BioTorrent")
+                                .size(18.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.label(
+                            egui::RichText::new("Download. Seed. Share.")
+                                .small()
+                                .color(p.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
 
                 for section in NavSection::ALL_SECTIONS {
-                    let label = if matches!(
+                    let count = if matches!(
                         section,
                         NavSection::Quota | NavSection::Schedules | NavSection::Settings
                     ) {
-                        String::from(section.label())
+                        None
                     } else {
-                        let count = self.count_for(section);
-                        format!("{} ({count})", section.label())
+                        Some(self.count_for(section))
                     };
-                    if ui
-                        .selectable_label(self.active_section == section, label)
-                        .clicked()
-                    {
+                    if render_sidebar_nav_item(
+                        ui,
+                        section.label(),
+                        count,
+                        self.active_section == section,
+                        &p,
+                    ) {
                         self.active_section = section;
                     }
                 }
 
-                ui.separator();
+                ui.add_space(10.0);
+                self.render_sidebar_speed_card(ui, &p);
+                ui.add_space(8.0);
+                let theme_label = match self.theme {
+                    ThemeMode::Dark => "Theme: Dark  (Switch Light)",
+                    ThemeMode::Light => "Theme: Light  (Switch Dark)",
+                };
+                if pill_button(ui, theme_label, &p).clicked() {
+                    self.toggle_theme();
+                }
+            });
+    }
+
+    fn render_sidebar_speed_card(&self, ui: &mut egui::Ui, p: &ThemePalette) {
+        let down_bps: u64 = self
+            .service
+            .list_downloads()
+            .iter()
+            .map(Download::speed_bytes_per_sec)
+            .sum();
+        let up_bps: u64 = self.torrent_telemetry.values().map(|(_, up)| *up).sum();
+        let samples: Vec<u64> = self.speed_history.iter().copied().collect();
+
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(egui::Stroke::new(1.0, p.card_border))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("↑ {}/s", format_bytes(up_bps)))
+                            .small()
+                            .color(p.text_muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("↓ {}/s", format_bytes(down_bps)))
+                                .small()
+                                .strong()
+                                .color(p.accent),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                paint_speed_sparkline(ui, &samples, 50.0, p);
+                ui.add_space(4.0);
                 let used = format_bytes(self.service.quota().total_bytes());
-                ui.label(format!("Session/Month: {used}"));
+                ui.label(
+                    egui::RichText::new(format!("Month: {used}"))
+                        .small()
+                        .color(p.text_muted),
+                );
                 if let QuotaStatus::Warning {
                     used_bytes,
                     limit_bytes,
                 } = self.service.quota_status()
                 {
                     ui.colored_label(
-                        egui::Color32::YELLOW,
+                        p.accent_hover,
                         format!(
-                            "Quota warning: {} / {}",
+                            "Quota: {} / {}",
                             format_bytes(used_bytes),
                             format_bytes(limit_bytes)
                         ),
                     );
-                }
-
-                ui.separator();
-                let theme_label = match self.theme {
-                    ThemeMode::Dark => "Theme: Dark (switch)",
-                    ThemeMode::Light => "Theme: Light (switch)",
-                };
-                if ui.button(theme_label).clicked() {
-                    self.toggle_theme();
                 }
             });
     }
@@ -1126,41 +1282,123 @@ impl<S: DownloadStore> RustorrentApp<S> {
         else {
             return;
         };
+        let p = palette(self.theme);
 
         egui::Panel::right("details")
-            .default_size(390.0)
+            .default_size(395.0)
+            .frame(
+                egui::Frame::side_top_panel(ui.style())
+                    .fill(p.sidebar_bg)
+                    .stroke(egui::Stroke::new(1.0, p.card_border))
+                    .inner_margin(egui::Margin::symmetric(16, 14)),
+            )
             .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.heading("Details");
-                ui.separator();
-                ui.strong(selected.name());
+                status_pill(ui, selected.status(), &p);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(selected.name())
+                        .size(17.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
                 if let Some(url) = selected.source_url() {
-                    ui.small(url);
+                    ui.label(egui::RichText::new(url).small().color(p.text_muted));
                 }
-                ui.label(format!("{}  ·  {}", selected.kind(), selected.status()));
-                ui.label(format!(
-                    "Speed: {}/s",
-                    format_bytes(selected.speed_bytes_per_sec())
-                ));
-                if selected.kind() == DownloadKind::Torrent {
-                    self.render_torrent_details(ui, selected.id(), pending_action);
-                } else {
-                    let total_label = selected
-                        .bytes_total()
-                        .map_or_else(|| String::from("unknown"), format_bytes);
-                    ui.label(format!(
-                        "Size: {} / {total_label}",
-                        format_bytes(selected.bytes_done())
-                    ));
-                    if let Some(frac) = selected.progress_fraction() {
-                        ui.add(egui::ProgressBar::new(frac).show_percentage());
-                    }
-                }
-                if let Some(err) = selected.last_error() {
-                    ui.colored_label(egui::Color32::from_rgb(239, 68, 68), err);
+                ui.add_space(8.0);
+
+                let summary = self
+                    .torrent_files
+                    .get(&selected.id())
+                    .map(|entries| summarize_torrent_files(entries));
+                if let Some(frac) = effective_progress(selected, summary) {
+                    let pct_label = progress_percent_text(selected.status(), frac);
+                    ui.horizontal(|ui| {
+                        let bar_w = (ui.available_width() - 88.0).max(80.0);
+                        paint_progress_bar(ui, frac, bar_w, 7.0, &p);
+                        ui.label(
+                            egui::RichText::new(pct_label)
+                                .size(15.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                    });
+                    ui.add_space(8.0);
                 }
 
-                self.render_details_controls(ui, selected, pending_action);
+                self.render_details_metrics_grid(ui, selected, summary, &p);
+                ui.add_space(8.0);
+
+                let samples: Vec<u64> = self.speed_history.iter().copied().collect();
+                egui::Frame::NONE
+                    .fill(p.card_bg)
+                    .stroke(egui::Stroke::new(1.0, p.card_border))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        paint_speed_sparkline(ui, &samples, 54.0, &p);
+                    });
+
+                if selected.kind() == DownloadKind::Torrent {
+                    ui.add_space(8.0);
+                    self.render_torrent_details(ui, selected.id(), &p, pending_action);
+                }
+                if let Some(err) = selected.last_error() {
+                    ui.add_space(4.0);
+                    ui.colored_label(p.danger, err);
+                }
+
+                self.render_details_controls(ui, selected, &p, pending_action);
+            });
+    }
+
+    fn render_details_metrics_grid(
+        &self,
+        ui: &mut egui::Ui,
+        selected: &Download,
+        summary: Option<TorrentSizeSummary>,
+        p: &ThemePalette,
+    ) {
+        let up_bps = self
+            .torrent_telemetry
+            .get(&selected.id())
+            .map_or(0, |(_, up)| *up);
+        let target_total = summary
+            .filter(|s| s.selected_bytes > 0)
+            .map(|s| s.selected_bytes)
+            .or_else(|| selected.bytes_total());
+        let eta = format_eta(
+            selected.bytes_done(),
+            target_total,
+            selected.speed_bytes_per_sec(),
+        );
+
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(egui::Stroke::new(1.0, p.card_border))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                egui::Grid::new("details_metrics_grid")
+                    .num_columns(2)
+                    .spacing([28.0, 8.0])
+                    .show(ui, |ui| {
+                        render_metric_cell(
+                            ui,
+                            "Download",
+                            &format!("{}/s", format_bytes(selected.speed_bytes_per_sec())),
+                            p,
+                        );
+                        render_metric_cell(ui, "Upload", &format!("{}/s", format_bytes(up_bps)), p);
+                        ui.end_row();
+                        render_metric_cell(ui, "Left", &eta, p);
+                        render_metric_cell(
+                            ui,
+                            "Downloaded",
+                            &format_bytes(selected.bytes_done()),
+                            p,
+                        );
+                        ui.end_row();
+                    });
             });
     }
 
@@ -1168,50 +1406,61 @@ impl<S: DownloadStore> RustorrentApp<S> {
         &self,
         ui: &mut egui::Ui,
         id: DownloadId,
+        p: &ThemePalette,
         pending_action: &mut Option<UiAction>,
     ) {
-        let (peers, up_bps) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
-        ui.label(format!(
-            "Peers: {peers}  ·  Upload: {}/s",
-            format_bytes(up_bps)
-        ));
+        let (peers, _) = self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0));
+        ui.label(
+            egui::RichText::new(format!("Peers: {peers}"))
+                .small()
+                .color(p.text_muted),
+        );
         let Some(files) = self.torrent_files.get(&id) else {
             return;
         };
 
         let summary = summarize_torrent_files(files);
-        ui.separator();
-        ui.label(format!(
-            "Full Torrent: {} ({} files)",
-            format_bytes(summary.full_bytes),
-            summary.total_count
-        ));
-        ui.strong(format!(
-            "Selected to Download: {} ({} files)",
-            format_bytes(summary.selected_bytes),
-            summary.selected_count
-        ));
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Full Torrent: {} ({} files)",
+                format_bytes(summary.full_bytes),
+                summary.total_count
+            ))
+            .small()
+            .color(p.text_muted),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "Selected to Download: {} ({} files)",
+                format_bytes(summary.selected_bytes),
+                summary.selected_count
+            ))
+            .strong()
+            .color(p.accent),
+        );
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Download All").clicked() {
+            if accent_button(ui, "Download All", p).clicked() {
                 *pending_action = Some(UiAction::SetAllTorrentFiles(id, true));
             }
-            if ui.button("Skip All").clicked() {
+            if pill_button(ui, "Skip All", p).clicked() {
                 *pending_action = Some(UiAction::SetAllTorrentFiles(id, false));
             }
         });
-        ui.separator();
+        ui.add_space(6.0);
 
         let file_prog = self.torrent_file_progress.get(&id);
         egui::ScrollArea::vertical()
             .id_salt("details_torrent_files")
-            .max_height(320.0)
+            .max_height(250.0)
             .show(ui, |ui| {
                 for entry in files {
                     let done_bytes = file_prog
                         .and_then(|v| v.get(entry.index).copied())
                         .unwrap_or(0)
                         .min(entry.length_bytes);
-                    render_torrent_file_row(ui, id, entry, done_bytes, pending_action);
+                    render_torrent_file_row(ui, id, entry, done_bytes, p, pending_action);
                 }
             });
     }
@@ -1220,11 +1469,12 @@ impl<S: DownloadStore> RustorrentApp<S> {
         &self,
         ui: &mut egui::Ui,
         selected: &Download,
+        p: &ThemePalette,
         pending_action: &mut Option<UiAction>,
     ) {
-        ui.separator();
-        ui.label("Priority:");
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Priority:").small().color(p.text_muted));
             for prio in [Priority::Low, Priority::Normal, Priority::High] {
                 if ui
                     .selectable_label(selected.priority() == prio, prio.to_string())
@@ -1235,58 +1485,76 @@ impl<S: DownloadStore> RustorrentApp<S> {
             }
         });
 
-        ui.separator();
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            render_start_pause_button(ui, selected, pending_action);
+            render_start_pause_button(ui, selected, p, pending_action);
             if matches!(
                 selected.status(),
                 DownloadStatus::Queued
                     | DownloadStatus::Checking
                     | DownloadStatus::Downloading
                     | DownloadStatus::Paused
-            ) && ui.button("Stop").clicked()
+            ) && pill_button(ui, "Stop", p).clicked()
             {
                 *pending_action = Some(UiAction::Stop(selected.id()));
             }
-            if ui.button("Remove").clicked() {
+            if pill_button(ui, "Remove", p).clicked() {
                 *pending_action = Some(UiAction::RequestRemove(selected.id()));
             }
         });
     }
 
     fn render_central_panel(&mut self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
-        egui::CentralPanel::default().show(ui, |ui| match self.active_section {
-            NavSection::Quota => self.render_quota_panel(ui),
-            NavSection::Schedules => self.render_schedules_panel(ui),
-            NavSection::Settings => self.render_settings_panel(ui),
-            _ => self.render_downloads_view(ui, pending_action),
-        });
+        let p = palette(self.theme);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(ui.style())
+                    .fill(p.canvas_bg)
+                    .inner_margin(egui::Margin::symmetric(20, 16)),
+            )
+            .show(ui, |ui| match self.active_section {
+                NavSection::Quota => self.render_quota_panel(ui),
+                NavSection::Schedules => self.render_schedules_panel(ui),
+                NavSection::Settings => self.render_settings_panel(ui),
+                _ => self.render_downloads_view(ui, &p, pending_action),
+            });
     }
 
-    fn render_downloads_view(&mut self, ui: &mut egui::Ui, pending_action: &mut Option<UiAction>) {
+    fn render_downloads_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &ThemePalette,
+        pending_action: &mut Option<UiAction>,
+    ) {
         ui.horizontal(|ui| {
-            ui.label("Search:");
-            ui.text_edit_singleline(&mut self.search_query);
-            if !self.search_query.is_empty() && ui.button("Clear").clicked() {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .hint_text("Search torrents...")
+                    .desired_width(240.0),
+            );
+            if !self.search_query.is_empty() && pill_button(ui, "Clear", p).clicked() {
                 self.search_query.clear();
             }
-            ui.separator();
-            ui.label("Save to:");
-            ui.text_edit_singleline(&mut self.save_dir_input);
+            ui.label(egui::RichText::new("Save to:").small().color(p.text_muted));
+            ui.add(egui::TextEdit::singleline(&mut self.save_dir_input).desired_width(210.0));
         });
+        ui.add_space(6.0);
 
         ui.horizontal(|ui| {
-            ui.label("Add URL / .torrent:");
-            let response = ui.text_edit_singleline(&mut self.new_name);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.new_name)
+                    .hint_text("Paste http://, magnet:? or .torrent path...")
+                    .desired_width(280.0),
+            );
             ui.selectable_value(&mut self.new_kind, DownloadKind::Http, "HTTP");
             ui.selectable_value(&mut self.new_kind, DownloadKind::Torrent, "Torrent");
 
             let enter_pressed =
                 response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Add").clicked() || enter_pressed {
+            if accent_button(ui, "Add", p).clicked() || enter_pressed {
                 self.submit_new_download();
             }
-            if ui.button("Browse .torrent...").clicked() {
+            if pill_button(ui, "Browse .torrent...", p).clicked() {
                 let tx = self.browse_tx.clone();
                 std::thread::spawn(move || {
                     if let Some(path) = pick_torrent_file_dialog() {
@@ -1297,18 +1565,50 @@ impl<S: DownloadStore> RustorrentApp<S> {
         });
 
         if let Some(err) = &self.last_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, err);
+            ui.add_space(4.0);
+            ui.colored_label(p.danger, err);
         }
 
         if let Some(target_id) = self.pending_remove {
-            render_remove_confirmation(ui, target_id, pending_action);
+            render_remove_confirmation(ui, target_id, p, pending_action);
         }
 
-        ui.separator();
+        ui.add_space(12.0);
+        let downloads = self.filtered_downloads();
+        let section_heading = match self.active_section {
+            NavSection::All => "All Downloads",
+            NavSection::Active => "Active Downloads",
+            NavSection::Queued => "Queued Downloads",
+            NavSection::Paused => "Paused Downloads",
+            NavSection::Completed => "Completed Downloads",
+            _ => "Downloads",
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{section_heading} ({})", downloads.len()))
+                    .size(18.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if pill_button(ui, "Resume All", p).clicked() {
+                    *pending_action = Some(UiAction::ResumeAll);
+                }
+                if pill_button(ui, "Pause All", p).clicked() {
+                    *pending_action = Some(UiAction::PauseAll);
+                }
+            });
+        });
+
+        ui.add_space(10.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let downloads = self.filtered_downloads();
             if downloads.is_empty() {
-                ui.label("No matching downloads. Paste an http:// or https:// URL above to start.");
+                ui.label(
+                    egui::RichText::new(
+                        "No matching downloads. Paste a URL or drop a .torrent file to begin.",
+                    )
+                    .color(p.text_muted),
+                );
                 return;
             }
             for dl in downloads {
@@ -1317,8 +1617,8 @@ impl<S: DownloadStore> RustorrentApp<S> {
                     .torrent_files
                     .get(&dl.id())
                     .map(|entries| summarize_torrent_files(entries));
-                render_download_row(ui, dl, is_selected, summary, pending_action);
-                ui.add_space(8.0);
+                render_download_row(ui, dl, is_selected, summary, p, pending_action);
+                ui.add_space(10.0);
             }
         });
     }
@@ -1403,25 +1703,94 @@ fn render_modal_file_list(ui: &mut egui::Ui, preview: &mut PendingTorrentPreview
         });
 }
 
-fn status_indicator_style(status: DownloadStatus) -> (&'static str, egui::Color32) {
-    match status {
-        DownloadStatus::Checking => ("Checking", egui::Color32::from_rgb(59, 130, 246)),
-        DownloadStatus::Downloading => ("Downloading", egui::Color32::from_rgb(59, 130, 246)),
-        DownloadStatus::Completed => ("Completed", egui::Color32::from_rgb(34, 197, 94)),
-        DownloadStatus::Paused => ("Paused", egui::Color32::from_rgb(156, 163, 175)),
-        DownloadStatus::Failed => ("Failed", egui::Color32::from_rgb(239, 68, 68)),
-        DownloadStatus::Queued => ("Queued", egui::Color32::from_rgb(156, 163, 175)),
-        DownloadStatus::Stopped => ("Stopped", egui::Color32::from_rgb(113, 113, 122)),
+fn effective_progress(dl: &Download, summary: Option<TorrentSizeSummary>) -> Option<f32> {
+    if let Some(s) = summary
+        && s.selected_bytes > 0
+        && dl.status() != DownloadStatus::Checking
+    {
+        return Some((dl.bytes_done() as f32 / s.selected_bytes as f32).clamp(0.0, 1.0));
+    }
+    dl.progress_fraction()
+}
+
+fn progress_percent_text(status: DownloadStatus, frac: f32) -> String {
+    let pct = (frac * 100.0).clamp(0.0, 100.0);
+    if status == DownloadStatus::Checking {
+        format!("Checking {pct:.1}%")
+    } else {
+        format!("{pct:.1}%")
     }
 }
 
-fn render_status_indicator(ui: &mut egui::Ui, status: DownloadStatus) {
-    let (label, color) = status_indicator_style(status);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(egui::RichText::new("●").small().color(color));
-        ui.label(egui::RichText::new(label).strong().color(color));
+fn render_metric_cell(ui: &mut egui::Ui, label: &str, value: &str, p: &ThemePalette) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(egui::RichText::new(label).small().color(p.text_muted));
+        ui.label(
+            egui::RichText::new(value)
+                .size(15.0)
+                .strong()
+                .color(p.text_primary),
+        );
     });
+}
+
+fn render_sidebar_nav_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
+    p: &ThemePalette,
+) -> bool {
+    let fill = if active {
+        p.accent_soft
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let stroke = if active {
+        egui::Stroke::new(1.0, p.accent)
+    } else {
+        egui::Stroke::NONE
+    };
+    let text_color = if active { p.text_primary } else { p.text_muted };
+
+    let resp = egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (bar_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
+                if active {
+                    ui.painter()
+                        .rect_filled(bar_rect, egui::CornerRadius::same(2), p.accent);
+                }
+                ui.label(egui::RichText::new(label).color(text_color).strong());
+                if let Some(n) = count {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (badge_fill, badge_text) = if active || n > 0 {
+                            (p.accent, egui::Color32::WHITE)
+                        } else {
+                            (p.track_bg, p.text_muted)
+                        };
+                        egui::Frame::NONE
+                            .fill(badge_fill)
+                            .corner_radius(egui::CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(7, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(n.to_string()).small().color(badge_text),
+                                );
+                            });
+                    });
+                }
+            });
+        })
+        .response
+        .interact(egui::Sense::click());
+    resp.clicked()
 }
 
 fn render_row_context_menu(
@@ -1470,13 +1839,15 @@ fn render_torrent_file_row(
     id: DownloadId,
     entry: &TorrentFileEntry,
     done_bytes: u64,
+    p: &ThemePalette,
     pending_action: &mut Option<UiAction>,
 ) {
-    let pct = if entry.length_bytes > 0 {
-        ((done_bytes as f64 / entry.length_bytes as f64) * 100.0).min(100.0)
+    let frac = if entry.length_bytes > 0 {
+        (done_bytes as f32 / entry.length_bytes as f32).clamp(0.0, 1.0)
     } else {
         0.0
     };
+    let pct = frac * 100.0;
     let state_label = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
         "Completed"
     } else if entry.selected {
@@ -1485,52 +1856,60 @@ fn render_torrent_file_row(
         "Skipped"
     };
 
-    egui::Frame::group(ui.style())
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 6))
+    egui::Frame::NONE
+        .fill(p.card_bg)
+        .stroke(egui::Stroke::new(1.0, p.card_border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(&entry.relative_path);
-                    ui.small(format!(
-                        "{} / {} ({pct:.0}%)  ·  {state_label}",
-                        format_bytes(done_bytes),
-                        format_bytes(entry.length_bytes),
-                    ));
+                    ui.label(egui::RichText::new(&entry.relative_path).color(p.text_primary));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} / {} ({pct:.0}%)  ·  {state_label}",
+                            format_bytes(done_bytes),
+                            format_bytes(entry.length_bytes),
+                        ))
+                        .small()
+                        .color(p.text_muted),
+                    );
+                    paint_progress_bar(ui, frac, 190.0, 4.0, p);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if entry.selected {
-                        if ui.button("Skip").clicked() {
+                        if pill_button(ui, "Skip", p).clicked() {
                             *pending_action =
                                 Some(UiAction::ToggleTorrentFile(id, entry.index, false));
                         }
-                    } else if ui.button("Download").clicked() {
+                    } else if accent_button(ui, "Download", p).clicked() {
                         *pending_action = Some(UiAction::ToggleTorrentFile(id, entry.index, true));
                     }
                 });
             });
         });
-    ui.add_space(4.0);
+    ui.add_space(5.0);
 }
 
 fn render_start_pause_button(
     ui: &mut egui::Ui,
     dl: &Download,
+    p: &ThemePalette,
     pending_action: &mut Option<UiAction>,
 ) {
     match dl.status() {
         DownloadStatus::Queued => {
-            if ui.button("Start").clicked() {
+            if accent_button(ui, "Start", p).clicked() {
                 *pending_action = Some(UiAction::Start(dl.id()));
             }
         }
         DownloadStatus::Paused | DownloadStatus::Stopped | DownloadStatus::Failed => {
-            if ui.button("Resume").clicked() {
+            if accent_button(ui, "Resume", p).clicked() {
                 *pending_action = Some(UiAction::Start(dl.id()));
             }
         }
         DownloadStatus::Downloading | DownloadStatus::Checking => {
-            if ui.button("Pause").clicked() {
+            if pill_button(ui, "Pause", p).clicked() {
                 *pending_action = Some(UiAction::Pause(dl.id()));
             }
         }
@@ -1541,24 +1920,33 @@ fn render_start_pause_button(
 fn render_remove_confirmation(
     ui: &mut egui::Ui,
     target_id: DownloadId,
+    p: &ThemePalette,
     pending_action: &mut Option<UiAction>,
 ) {
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.colored_label(
-            egui::Color32::YELLOW,
-            format!("Remove {target_id}? Choose what to do with downloaded files:"),
-        );
-        if ui.button("Keep files").clicked() {
-            *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::KeepFiles));
-        }
-        if ui.button("Delete files").clicked() {
-            *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::DeleteFiles));
-        }
-        if ui.button("Cancel").clicked() {
-            *pending_action = Some(UiAction::CancelRemove);
-        }
-    });
+    ui.add_space(6.0);
+    egui::Frame::NONE
+        .fill(p.card_selected_bg)
+        .stroke(egui::Stroke::new(1.0, p.accent))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Remove {target_id}? Choose file handling:"))
+                        .strong()
+                        .color(p.accent_hover),
+                );
+                if pill_button(ui, "Keep files", p).clicked() {
+                    *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::KeepFiles));
+                }
+                if pill_button(ui, "Delete files", p).clicked() {
+                    *pending_action = Some(UiAction::ConfirmRemove(RemoveMode::DeleteFiles));
+                }
+                if pill_button(ui, "Cancel", p).clicked() {
+                    *pending_action = Some(UiAction::CancelRemove);
+                }
+            });
+        });
 }
 
 fn format_size_line(dl: &Download, torrent_summary: Option<TorrentSizeSummary>) -> String {
@@ -1584,30 +1972,37 @@ fn format_size_line(dl: &Download, torrent_summary: Option<TorrentSizeSummary>) 
 fn render_row_header(
     ui: &mut egui::Ui,
     dl: &Download,
-    is_selected: bool,
+    p: &ThemePalette,
     pending_action: &mut Option<UiAction>,
 ) {
     ui.horizontal(|ui| {
-        let title_resp = ui.selectable_label(
-            is_selected,
-            egui::RichText::new(dl.name()).size(16.0).strong(),
-        );
+        let title_resp = ui
+            .label(
+                egui::RichText::new(dl.name())
+                    .size(16.0)
+                    .strong()
+                    .color(p.text_primary),
+            )
+            .interact(egui::Sense::click());
         if title_resp.clicked() {
             *pending_action = Some(UiAction::Select(dl.id()));
         }
         title_resp.context_menu(|ui| render_row_context_menu(ui, dl, pending_action));
 
-        ui.weak(format!("[{}]", dl.kind()));
-        render_status_indicator(ui, dl.status());
+        ui.label(
+            egui::RichText::new(format!("[{}]", dl.kind()))
+                .small()
+                .color(p.text_muted),
+        );
+        status_pill(ui, dl.status(), p);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Remove").clicked() {
+            if pill_button(ui, "Remove", p).clicked() {
                 *pending_action = Some(UiAction::RequestRemove(dl.id()));
             }
-            if dl.kind() == DownloadKind::Torrent && ui.button("Files").clicked() {
+            if dl.kind() == DownloadKind::Torrent && pill_button(ui, "Files", p).clicked() {
                 *pending_action = Some(UiAction::Select(dl.id()));
             }
-            render_start_pause_button(ui, dl, pending_action);
         });
     });
 }
@@ -1616,13 +2011,14 @@ fn render_row_metrics(
     ui: &mut egui::Ui,
     dl: &Download,
     torrent_summary: Option<TorrentSizeSummary>,
+    p: &ThemePalette,
 ) {
     let size_line = format_size_line(dl, torrent_summary);
     ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(size_line).strong().color(p.accent));
+        ui.label(egui::RichText::new("·").color(p.text_muted));
         if dl.status() == DownloadStatus::Checking {
-            ui.label(size_line);
-            ui.separator();
-            ui.label("Verifying existing pieces...");
+            ui.label(egui::RichText::new("Verifying existing pieces...").color(p.text_muted));
             return;
         }
         let speed_text = if dl.speed_bytes_per_sec() > 0 {
@@ -1636,11 +2032,13 @@ fn render_row_metrics(
             .or_else(|| dl.bytes_total());
         let eta = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
 
-        ui.label(egui::RichText::new(speed_text).monospace().strong());
-        ui.separator();
-        ui.label(size_line);
-        ui.separator();
-        ui.weak(format!("ETA {eta}"));
+        ui.label(
+            egui::RichText::new(speed_text)
+                .strong()
+                .color(p.text_primary),
+        );
+        ui.label(egui::RichText::new("·").color(p.text_muted));
+        ui.label(egui::RichText::new(format!("{eta} left")).color(p.text_muted));
     });
 }
 
@@ -1648,28 +2046,50 @@ fn render_row_progress(
     ui: &mut egui::Ui,
     dl: &Download,
     torrent_summary: Option<TorrentSizeSummary>,
+    p: &ThemePalette,
+    pending_action: &mut Option<UiAction>,
 ) {
-    let frac = if let Some(summary) = torrent_summary
-        && summary.selected_bytes > 0
-        && dl.status() != DownloadStatus::Checking
-    {
-        Some((dl.bytes_done() as f32 / summary.selected_bytes as f32).clamp(0.0, 1.0))
-    } else {
-        dl.progress_fraction()
-    };
+    let frac = effective_progress(dl, torrent_summary).unwrap_or(0.0);
+    let pct_label = progress_percent_text(dl.status(), frac);
+    let is_active = matches!(
+        dl.status(),
+        DownloadStatus::Downloading | DownloadStatus::Checking
+    );
 
-    if let Some(frac) = frac {
-        ui.add_space(4.0);
-        let bar = egui::ProgressBar::new(frac)
-            .desired_width(ui.available_width())
-            .desired_height(8.0);
-        let bar = if dl.status() == DownloadStatus::Checking {
-            bar.text(format!("Checking {:.1}%", frac * 100.0))
+    ui.horizontal(|ui| {
+        let reserve = if dl.status() == DownloadStatus::Checking {
+            175.0
         } else {
-            bar.show_percentage()
+            125.0
         };
-        ui.add(bar);
-    }
+        let bar_w = (ui.available_width() - reserve).max(80.0);
+        paint_progress_bar(ui, frac, bar_w, 7.0, p);
+        ui.label(
+            egui::RichText::new(pct_label)
+                .size(15.0)
+                .strong()
+                .color(p.text_primary),
+        );
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| match dl.status() {
+                DownloadStatus::Downloading | DownloadStatus::Checking => {
+                    if circle_action_button(ui, "⏸", is_active, p).clicked() {
+                        *pending_action = Some(UiAction::Pause(dl.id()));
+                    }
+                }
+                DownloadStatus::Queued
+                | DownloadStatus::Paused
+                | DownloadStatus::Stopped
+                | DownloadStatus::Failed => {
+                    if circle_action_button(ui, "▶", false, p).clicked() {
+                        *pending_action = Some(UiAction::Start(dl.id()));
+                    }
+                }
+                DownloadStatus::Completed => {}
+            },
+        );
+    });
 }
 
 fn render_download_row(
@@ -1677,23 +2097,31 @@ fn render_download_row(
     dl: &Download,
     is_selected: bool,
     torrent_summary: Option<TorrentSizeSummary>,
+    p: &ThemePalette,
     pending_action: &mut Option<UiAction>,
 ) {
-    let mut frame = egui::Frame::group(ui.style())
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 12));
-    if is_selected {
-        frame = frame.stroke(egui::Stroke::new(
-            1.5,
-            egui::Color32::from_rgb(59, 130, 246),
-        ));
-    }
+    let fill = if is_selected {
+        p.card_selected_bg
+    } else {
+        p.card_bg
+    };
+    let stroke = if is_selected {
+        egui::Stroke::new(1.5, p.accent)
+    } else {
+        egui::Stroke::new(1.0, p.card_border)
+    };
+    let frame = egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(16, 14));
 
     let card_resp = frame.show(ui, |ui| {
-        render_row_header(ui, dl, is_selected, pending_action);
-        ui.add_space(4.0);
-        render_row_metrics(ui, dl, torrent_summary);
-        render_row_progress(ui, dl, torrent_summary);
+        render_row_header(ui, dl, p, pending_action);
+        ui.add_space(8.0);
+        render_row_progress(ui, dl, torrent_summary, p, pending_action);
+        ui.add_space(6.0);
+        render_row_metrics(ui, dl, torrent_summary, p);
     });
 
     let card_hit = card_resp.response.interact(egui::Sense::click());
@@ -2537,5 +2965,45 @@ mod tests {
         assert_eq!(app.downloads()[0].bytes_total(), Some(7168));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pause_all_and_resume_all_toggle_eligible_tasks() {
+        let mut service = AppService::new(InMemoryStore::new());
+        let id1 = service
+            .add_http_download("https://example.com/a.bin", None)
+            .expect("valid");
+        let id2 = service
+            .add_http_download("https://example.com/b.bin", None)
+            .expect("valid");
+        service.start_download(id1).expect("start 1");
+        service.start_download(id2).expect("start 2");
+
+        let mut app = RustorrentApp::new(service);
+        app.pause_all_active();
+        assert_eq!(app.downloads()[0].status(), DownloadStatus::Paused);
+        assert_eq!(app.downloads()[1].status(), DownloadStatus::Paused);
+
+        app.resume_all_paused();
+        assert!(matches!(
+            app.downloads()[0].status(),
+            DownloadStatus::Downloading | DownloadStatus::Queued
+        ));
+        assert!(matches!(
+            app.downloads()[1].status(),
+            DownloadStatus::Downloading | DownloadStatus::Queued
+        ));
+        app.pause_all_active();
+    }
+
+    #[test]
+    fn speed_history_caps_at_forty_samples() {
+        let mut app = RustorrentApp::new(AppService::new(InMemoryStore::new()));
+        for i in 1..=50_u64 {
+            app.record_speed_sample(i * 100);
+        }
+        assert_eq!(app.speed_history.len(), MAX_SPEED_SAMPLES);
+        assert_eq!(app.speed_history.front(), Some(&1100));
+        assert_eq!(app.speed_history.back(), Some(&5000));
     }
 }
