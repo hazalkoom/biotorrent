@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::adapters::http::HttpResumeMeta;
 use crate::application::DownloadStore;
-use crate::domain::network::{NetworkPolicy, validate_proxy_url};
+use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
 use crate::domain::quota::QuotaTracker;
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
@@ -459,6 +459,57 @@ impl DownloadStore for SqliteStore {
         self.get_setting("artwork.tmdb_token")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
+    }
+
+    fn save_connection_config(&mut self, config: &ConnectionConfig) {
+        let cfg = config.normalized();
+        let _ = self.set_setting("conn.http_connections", &cfg.http_connections.to_string());
+        let _ = self.set_setting("conn.listen_port", &cfg.listen_port.to_string());
+        let _ = self.set_setting("conn.enable_upnp", if cfg.enable_upnp { "1" } else { "0" });
+        let _ = self.set_setting("conn.enable_utp", if cfg.enable_utp { "1" } else { "0" });
+        let _ = self.set_setting("conn.peer_limit", &cfg.peer_limit.to_string());
+        let _ = self.set_setting(
+            "conn.allow_upload_and_seeding",
+            if cfg.allow_upload_and_seeding {
+                "1"
+            } else {
+                "0"
+            },
+        );
+    }
+
+    fn load_connection_config(&self) -> ConnectionConfig {
+        let def = ConnectionConfig::default();
+        let http_connections = self
+            .get_setting("conn.http_connections")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(def.http_connections);
+        let listen_port = self
+            .get_setting("conn.listen_port")
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(def.listen_port);
+        let enable_upnp = self
+            .get_setting("conn.enable_upnp")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_utp = self
+            .get_setting("conn.enable_utp")
+            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+        let peer_limit = self
+            .get_setting("conn.peer_limit")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(def.peer_limit);
+        let allow_upload_and_seeding = self
+            .get_setting("conn.allow_upload_and_seeding")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        ConnectionConfig {
+            http_connections,
+            listen_port,
+            enable_upnp,
+            enable_utp,
+            peer_limit,
+            allow_upload_and_seeding,
+        }
+        .normalized()
     }
 }
 

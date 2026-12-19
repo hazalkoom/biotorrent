@@ -57,6 +57,67 @@ impl Default for NetworkPolicy {
     }
 }
 
+/// User-configurable transfer speed, connectivity, and quota-safety settings.
+///
+/// Uploading/seeding is **disabled by default** to protect metered internet quotas. Users on
+/// unlimited connections can enable `allow_upload_and_seeding` in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionConfig {
+    /// Parallel HTTP `Range` connections for large files (`1..=8`, default `4`).
+    pub http_connections: u8,
+    /// Fixed TCP/uTP listening port for incoming BitTorrent peers (`0` disables fixed port).
+    pub listen_port: u16,
+    /// Opt-in UPnP/NAT-PMP router port forwarding (default `false`).
+    pub enable_upnp: bool,
+    /// Enables uTP alongside TCP when listening for incoming peers (default `true`).
+    pub enable_utp: bool,
+    /// Maximum peers per torrent (`10..=500`, default `100`).
+    pub peer_limit: usize,
+    /// Allows BitTorrent uploading and seeding (default `false` to save metered quota).
+    pub allow_upload_and_seeding: bool,
+}
+
+impl Default for ConnectionConfig {
+    fn default() -> Self {
+        Self {
+            http_connections: 4,
+            listen_port: 51413,
+            enable_upnp: false,
+            enable_utp: true,
+            peer_limit: 100,
+            allow_upload_and_seeding: false,
+        }
+    }
+}
+
+impl ConnectionConfig {
+    /// Clamps numeric bounds into safe operational ranges.
+    pub const fn normalized(self) -> Self {
+        let http_connections = if self.http_connections < 1 {
+            1
+        } else if self.http_connections > 8 {
+            8
+        } else {
+            self.http_connections
+        };
+        let peer_limit = if self.peer_limit < 10 {
+            10
+        } else if self.peer_limit > 500 {
+            500
+        } else {
+            self.peer_limit
+        };
+        Self {
+            http_connections,
+            listen_port: self.listen_port,
+            enable_upnp: self.enable_upnp,
+            enable_utp: self.enable_utp,
+            peer_limit,
+            allow_upload_and_seeding: self.allow_upload_and_seeding,
+        }
+    }
+}
+
 /// Result of evaluating a [`NetworkPolicy`] against the active OS interface list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KillSwitchDecision {
@@ -238,5 +299,24 @@ mod tests {
             evaluate_kill_switch(&pinned, &[iface("protonvpn", true)]),
             KillSwitchDecision::Allow
         );
+    }
+
+    #[test]
+    fn connection_config_defaults_are_safe_and_normalized() {
+        let def = ConnectionConfig::default();
+        assert_eq!(def.http_connections, 4);
+        assert!(!def.enable_upnp);
+        assert!(def.enable_utp);
+        assert!(!def.allow_upload_and_seeding);
+        assert_eq!(def.peer_limit, 100);
+
+        let clamped = ConnectionConfig {
+            http_connections: 99,
+            peer_limit: 2,
+            ..def
+        }
+        .normalized();
+        assert_eq!(clamped.http_connections, 8);
+        assert_eq!(clamped.peer_limit, 10);
     }
 }

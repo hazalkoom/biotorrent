@@ -1,0 +1,141 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 4452 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 88: Torrent Listener, UPnP, Peer Tuning & No-Upload Default) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent Speed & Stability - Phase 3) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Overview) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (Phase 3 configures librqbit for better incoming peer connectivity, router stability, and metered-) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (quota safety without adding any new crates \(only enabling librqbit's built-in disable-upload) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 588.8 Td (feature\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 552.8 Td (Changes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 536.5 m 558.0 536.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 512.5 Td (1. ConnectionConfig \(src/domain/network.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 499.6 m 558.0 499.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 490.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 490.6 Td (http_connections: default 4 \(clamped 1..=8\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 474.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 474.6 Td (listen_port: default 51413) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 458.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 458.6 Td (enable_upnp: default false \(opt-in router port forwarding\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 442.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 442.6 Td (enable_utp: default true \(TCP + uTP congestion control\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 426.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 426.6 Td (peer_limit: default 100 \(clamped 10..=500\)) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 410.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 410.6 Td (allow_upload_and_seeding: default false \(protects metered internet quotas\)) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 379.6 Td (2. Persistence \(src/application/mod.rs, src/adapters/persistence/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 366.8 m 558.0 366.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 357.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 357.8 Td (Persists all 6 fields inside the existing app_settings SQLite table under conn.* keys \(no schema) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 343.8 Td (migration required\).) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 312.8 Td (3. TorrentAdapter::with_policies \(src/adapters/torrent/mod.rs\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 299.9 m 558.0 299.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 290.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 290.9 Td (Sets opts.disable_upload = !cfg.allow_upload_and_seeding.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 274.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 274.9 Td (Tunes PeerConnectionOptions \(connect_timeout: 10s, read_write_timeout: 30s, keep_alive_interval:) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 260.9 Td (60s\), peer_limit, and concurrent_init_limit: 2.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 244.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 244.9 Td (Enables fixed-port ListenerOptions \(TcpAndUtp with automatic fallback to TcpOnly and port 0 if) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 230.9 Td (bind fails\) and opt-in UPnP only when DHT is enabled and no proxy is configured.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 214.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 214.9 Td (Privacy invariant: strictly disables listening sockets and UPnP whenever a proxy is active.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 180.9 Td (Verification) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 164.6 m 558.0 164.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 155.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 155.6 Td (Unit test: connection_config_defaults_are_safe_and_normalized.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 139.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 139.6 Td (Integration test: default_policy_disables_upload_and_proxy_disables_listener.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 123.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 123.6 Td (Clippy \(-D warnings\) and all existing torrent adapter tests green.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000004789 00000 n 
+0000004935 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4984
+%%EOF

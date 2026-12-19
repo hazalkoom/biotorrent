@@ -10,18 +10,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ManagedTorrentShared,
-    Session, SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState,
-    torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode,
+    ListenerOptions, ManagedTorrentShared, PeerConnectionOptions, Session, SessionOptions,
+    TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
 };
 
-use crate::domain::network::{NetworkPolicy, validate_proxy_url};
+use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
 use crate::domain::{DownloadId, TorrentFileEntry, sanitize_filename};
 
 /// Pure metadata extracted from a `.torrent` file or added magnet/torrent handle.
@@ -134,6 +136,7 @@ pub struct TorrentAdapter {
     output_dir: PathBuf,
     handles: Arc<Mutex<HashMap<DownloadId, usize>>>,
     selected_sets: Arc<Mutex<HashMap<DownloadId, SharedSelectedFiles>>>,
+    upload_disabled: bool,
 }
 
 fn to_nonzero_u32(bps: Option<u64>) -> Option<NonZeroU32> {
@@ -170,19 +173,40 @@ impl TorrentAdapter {
         disable_dht: bool,
         policy: &NetworkPolicy,
     ) -> Result<Self, String> {
-        let mut opts = SessionOptions::default();
-        if disable_dht {
-            opts.dht = None;
-            opts.disable_trackers = true;
-        }
-        opts.bind_device_name = policy
-            .required_interface
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        Self::with_policies(
+            output_dir,
+            disable_dht,
+            policy,
+            &ConnectionConfig::default(),
+        )
+        .await
+    }
 
-        if let Some(raw_proxy) = policy
+    /// Initializes a `librqbit` session applying network privacy rules (`policy`) and speed,
+    /// listener, peer-limit, and no-upload settings (`conn`).
+    ///
+    /// Privacy invariant: whenever a proxy is configured or `disable_dht` is `true`, incoming
+    /// listening sockets and UPnP port forwarding remain strictly disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `policy.proxy_url` is incompatible with BitTorrent SOCKS5
+    /// routing, `output_dir` cannot be created, or `librqbit` fails to bind/start.
+    pub async fn with_policies(
+        output_dir: PathBuf,
+        disable_dht: bool,
+        policy: &NetworkPolicy,
+        conn: &ConnectionConfig,
+    ) -> Result<Self, String> {
+        let cfg = conn.normalized();
+        let peer_opts = Some(PeerConnectionOptions {
+            connect_timeout: Some(Duration::from_secs(10)),
+            read_write_timeout: Some(Duration::from_secs(30)),
+            keep_alive_interval: Some(Duration::from_secs(60)),
+            max_request_window: None,
+        });
+
+        let proxy_normalized = if let Some(raw_proxy) = policy
             .proxy_url
             .as_deref()
             .map(str::trim)
@@ -194,33 +218,122 @@ impl TorrentAdapter {
                     "BitTorrent proxy requires a socks5:// URL; refusing to bypass proxy",
                 ));
             }
-            opts.connect = Some(ConnectionOptions {
-                proxy_url: Some(normalized),
-                enable_tcp: true,
-                peer_opts: None,
-            });
-            if policy.disable_dht_on_proxy {
-                opts.dht = None;
-            }
-        }
+            Some(normalized)
+        } else {
+            None
+        };
 
-        opts.fastresume = false;
-        opts.persistence = None;
+        let bind_device = policy
+            .required_interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         tokio::fs::create_dir_all(&output_dir)
             .await
             .map_err(|err| format!("failed to create torrent output dir: {err}"))?;
 
-        let session = Session::new_with_opts(output_dir.clone(), opts)
+        let can_listen = !disable_dht && proxy_normalized.is_none() && cfg.listen_port > 0;
+        let mode_primary = if cfg.enable_utp {
+            ListenerMode::TcpAndUtp
+        } else {
+            ListenerMode::TcpOnly
+        };
+
+        let build_opts = |listen: Option<ListenerOptions>| {
+            let mut opts = SessionOptions::default();
+            if disable_dht {
+                opts.dht = None;
+                opts.disable_trackers = true;
+            }
+            opts.bind_device_name.clone_from(&bind_device);
+            opts.connect = Some(ConnectionOptions {
+                proxy_url: proxy_normalized.clone(),
+                enable_tcp: true,
+                peer_opts,
+            });
+            if proxy_normalized.is_some() && policy.disable_dht_on_proxy {
+                opts.dht = None;
+            }
+            opts.listen = listen;
+            opts.peer_limit = Some(cfg.peer_limit);
+            opts.concurrent_init_limit = Some(2);
+            opts.disable_upload = !cfg.allow_upload_and_seeding;
+            opts.fastresume = false;
+            opts.persistence = None;
+            opts
+        };
+
+        let primary_listen = can_listen.then(|| ListenerOptions {
+            mode: mode_primary,
+            listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, cfg.listen_port)),
+            enable_upnp_port_forwarding: cfg.enable_upnp,
+            ..Default::default()
+        });
+
+        let session = match Session::new_with_opts(output_dir.clone(), build_opts(primary_listen))
             .await
-            .map_err(|err| format!("failed to initialize librqbit session: {err}"))?;
+        {
+            Ok(s) => s,
+            Err(_) if can_listen && cfg.enable_utp => {
+                // Fall back to TCP-only on the requested port if uTP binding fails on this host.
+                let tcp_fallback = Some(ListenerOptions {
+                    mode: ListenerMode::TcpOnly,
+                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, cfg.listen_port)),
+                    enable_upnp_port_forwarding: cfg.enable_upnp,
+                    ..Default::default()
+                });
+                match Session::new_with_opts(output_dir.clone(), build_opts(tcp_fallback)).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        let ephemeral = Some(ListenerOptions {
+                            mode: ListenerMode::TcpOnly,
+                            listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+                            enable_upnp_port_forwarding: false,
+                            ..Default::default()
+                        });
+                        Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
+                            .await
+                            .map_err(|err| {
+                                format!("failed to initialize librqbit session: {err}")
+                            })?
+                    }
+                }
+            }
+            Err(err) if can_listen => {
+                let ephemeral = Some(ListenerOptions {
+                    mode: ListenerMode::TcpOnly,
+                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+                    enable_upnp_port_forwarding: false,
+                    ..Default::default()
+                });
+                Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
+                    .await
+                    .map_err(|e| format!("failed to initialize librqbit session: {err} / {e}"))?
+            }
+            Err(err) => {
+                return Err(format!("failed to initialize librqbit session: {err}"));
+            }
+        };
 
         Ok(Self {
             session,
             output_dir,
             handles: Arc::new(Mutex::new(HashMap::new())),
             selected_sets: Arc::new(Mutex::new(HashMap::new())),
+            upload_disabled: !cfg.allow_upload_and_seeding,
         })
+    }
+
+    /// Returns the active listening port for incoming BitTorrent peers, if any.
+    pub fn listen_port(&self) -> Option<u16> {
+        self.session.listen_addr().map(|addr| addr.port())
+    }
+
+    /// Returns `true` when uploading and seeding are disabled to protect metered quota.
+    pub const fn is_upload_disabled(&self) -> bool {
+        self.upload_disabled
     }
 
     /// Adds a magnet URI to the session and associates it with `id`.

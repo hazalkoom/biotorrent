@@ -370,3 +370,37 @@ async fn unskipping_file_after_partial_completion_clears_finished_and_increases_
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn default_policy_disables_upload_and_proxy_disables_listener() {
+    use rustorrent::domain::network::{ConnectionConfig, NetworkPolicy};
+
+    let dir = temp_torrent_dir("no-upload-default");
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::with_policies(
+        out_dir.clone(),
+        true,
+        &NetworkPolicy::default(),
+        &ConnectionConfig::default(),
+    )
+    .await
+    .expect("default session");
+    assert!(adapter.is_upload_disabled());
+    assert!(adapter.listen_port().is_none());
+
+    let seeding_cfg = ConnectionConfig {
+        allow_upload_and_seeding: true,
+        ..ConnectionConfig::default()
+    };
+    let proxied = NetworkPolicy {
+        proxy_url: Some(String::from("socks5://127.0.0.1:1080")),
+        ..NetworkPolicy::default()
+    };
+    let adapter_seed = TorrentAdapter::with_policies(out_dir, true, &proxied, &seeding_cfg)
+        .await
+        .expect("proxied seeding session");
+    assert!(!adapter_seed.is_upload_disabled());
+    assert!(adapter_seed.listen_port().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
