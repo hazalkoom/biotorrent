@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -133,6 +134,15 @@ pub struct TorrentAdapter {
     output_dir: PathBuf,
     handles: Arc<Mutex<HashMap<DownloadId, usize>>>,
     selected_sets: Arc<Mutex<HashMap<DownloadId, SharedSelectedFiles>>>,
+}
+
+fn to_nonzero_u32(bps: Option<u64>) -> Option<NonZeroU32> {
+    let raw = bps?;
+    if raw == 0 {
+        return None;
+    }
+    let clamped = raw.min(u64::from(u32::MAX)) as u32;
+    NonZeroU32::new(clamped)
 }
 
 impl TorrentAdapter {
@@ -417,6 +427,24 @@ impl TorrentAdapter {
             .update_only_files(&handle, &selected_set)
             .await
             .map_err(|err| format!("failed to update torrent file selection: {err}"))
+    }
+
+    /// Updates the session-wide BitTorrent download rate cap (`bytes/sec`, `None` = unlimited).
+    pub fn set_download_limit(&self, bps: Option<u64>) {
+        self.session
+            .ratelimits
+            .set_download_bps(to_nonzero_u32(bps));
+    }
+
+    /// Updates the session-wide BitTorrent upload rate cap (`bytes/sec`, `None` = unlimited).
+    pub fn set_upload_limit(&self, bps: Option<u64>) {
+        self.session.ratelimits.set_upload_bps(to_nonzero_u32(bps));
+    }
+
+    /// Updates both BitTorrent download and upload rate caps together (`bytes/sec`).
+    pub fn set_rate_limits(&self, down_bps: Option<u64>, up_bps: Option<u64>) {
+        self.set_download_limit(down_bps);
+        self.set_upload_limit(up_bps);
     }
 
     /// Returns a point-in-time [`TorrentStatsSnapshot`] for `id`, if managed by the session.

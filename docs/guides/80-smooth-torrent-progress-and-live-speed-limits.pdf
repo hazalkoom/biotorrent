@@ -1,0 +1,113 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3507 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Rustorrent Study Guide) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (BioTorrent Study Guide 80: Smooth Real-Time Torrent Progress & Live) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 625.8 Td (Speed Limits) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 609.5 m 558.0 609.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 585.5 Td (1. Why Did Torrent Downloads Jump by 2 MB at a Time?) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 572.6 m 558.0 572.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 563.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 563.6 Td (BitTorrent verifies data in fixed pieces \(often 2 MiB or 4 MiB per piece\). librqbit's) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 549.6 Td (stats.progress_bytes only increments after an entire piece passes SHA-1 verification, which makes) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 535.6 Td (the UI look stuck and jump 2 MB -> 4 MB -> 6 MB.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 519.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 519.6 Td (compute_smooth_torrent_bytes \(src/ui/gui.rs\):) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 503.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 503.6 Td (While checking existing pieces: reports exact verified bytes \(is_checking == true\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 487.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 487.6 Td (While downloading live: adds cumulative fetched_bytes to the initial verified baseline) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 473.6 Td (\(live_base_verified\) and clamps strictly below bytes_total so progress ticks smoothly by KB/MB) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 459.6 Td (every 250ms without prematurely hitting 100%.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 443.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 443.6 Td (When finished: emits exact bytes_total. On pause: persists exact verified bytes_done so resume) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 429.6 Td (integrity stays 100% accurate.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 398.6 Td (2. Live Download & Upload Speed Limits) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 385.8 m 558.0 385.8 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 376.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 376.8 Td (src/adapters/torrent/mod.rs: Added set_download_limit, set_upload_limit, and set_rate_limits wired) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 362.8 Td (to librqbit's session.ratelimits using safe to_nonzero_u32 conversion \(zero panics, 0 =) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 348.8 Td (unlimited\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 332.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 332.8 Td (src/ui/gui.rs: Added upload_limit_bps state + SetUploadLimit IPC command, updated both HTTP) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 318.8 Td (\(rate_limit_tx\) and live BitTorrent \(TorrentAdapter\) immediately, and applied current limits right) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 304.8 Td (after lazy session initialization.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 288.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 288.8 Td (src/ui/bridge.rs: Added source_url to DownloadCardDto so right-click Copy Source Link works from) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 274.8 Td (the WebView context menu.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003844 00000 n 
+0000003990 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+4039
+%%EOF

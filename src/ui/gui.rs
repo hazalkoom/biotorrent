@@ -110,6 +110,7 @@ pub struct DesktopSnapshot {
     pub pending_torrent: Option<PendingTorrentDto>,
     pub artwork_revisions: HashMap<u64, u64>,
     pub rate_limit_bps: Option<u64>,
+    pub upload_limit_bps: Option<u64>,
     pub max_concurrent: usize,
     pub monthly_limit_bytes: Option<u64>,
     pub auto_pause_on_limit: bool,
@@ -179,6 +180,9 @@ enum DesktopCommand {
     },
     CancelPendingTorrent,
     SetRateLimit {
+        bytes_per_sec: Option<u64>,
+    },
+    SetUploadLimit {
         bytes_per_sec: Option<u64>,
     },
     SetMaxConcurrent {
@@ -251,6 +255,7 @@ pub struct DesktopApp<S: DownloadStore> {
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
     telemetry_rx: mpsc::Receiver<TorrentTelemetry>,
     rate_limit_tx: watch::Sender<Option<u64>>,
+    upload_limit_bps: Option<u64>,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
     resume_meta: HashMap<DownloadId, HttpResumeMeta>,
     last_persist_at: Instant,
@@ -312,6 +317,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             telemetry_tx,
             telemetry_rx,
             rate_limit_tx,
+            upload_limit_bps: None,
             active_cancels: HashMap::new(),
             resume_meta,
             last_persist_at: Instant::now(),
@@ -380,6 +386,9 @@ impl<S: DownloadStore> DesktopApp<S> {
             DesktopCommand::CancelPendingTorrent => self.pending_torrent = None,
             DesktopCommand::SetRateLimit { bytes_per_sec } => {
                 self.set_global_rate_limit(RateLimit::bytes_per_sec(bytes_per_sec.unwrap_or(0)));
+            }
+            DesktopCommand::SetUploadLimit { bytes_per_sec } => {
+                self.set_global_upload_limit(RateLimit::bytes_per_sec(bytes_per_sec.unwrap_or(0)));
             }
             DesktopCommand::SetMaxConcurrent { max } => {
                 self.service.set_max_concurrent(max.clamp(1, 16));
@@ -606,9 +615,22 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
-    /// Updates the global HTTP rate limit (`bytes/sec`, `0` = unlimited).
+    /// Updates the global HTTP + BitTorrent download rate limit (`bytes/sec`, `0` = unlimited).
     pub fn set_global_rate_limit(&mut self, limit: RateLimit) {
-        self.rate_limit_tx.send_replace(limit.as_option());
+        let opt = limit.as_option();
+        self.rate_limit_tx.send_replace(opt);
+        if let Some(adapter) = self.torrent_adapter.get() {
+            adapter.set_download_limit(opt);
+        }
+    }
+
+    /// Updates the global BitTorrent upload rate limit (`bytes/sec`, `0` = unlimited).
+    pub fn set_global_upload_limit(&mut self, limit: RateLimit) {
+        let opt = limit.as_option();
+        self.upload_limit_bps = opt;
+        if let Some(adapter) = self.torrent_adapter.get() {
+            adapter.set_upload_limit(opt);
+        }
     }
 
     /// Toggles between [`ThemeMode::Dark`] and [`ThemeMode::Light`].
@@ -776,6 +798,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .map(|(k, v)| (k.as_u64(), *v))
                 .collect(),
             rate_limit_bps: *self.rate_limit_tx.borrow(),
+            upload_limit_bps: self.upload_limit_bps,
             max_concurrent: self.service.queue_policy().max_concurrent(),
             monthly_limit_bytes: qpolicy.monthly_limit_bytes,
             auto_pause_on_limit: qpolicy.auto_pause_on_limit,
@@ -852,7 +875,10 @@ impl<S: DownloadStore> DesktopApp<S> {
         };
         let proxy = self.event_proxy.clone();
         runtime.spawn(async move {
-            if resolver.fetch_and_cache(id, &title).await.is_ok()
+            if resolver
+                .fetch_and_cache_with_options(id, &title, force)
+                .await
+                .is_ok()
                 && let Some(p) = proxy
             {
                 let _ = p.send_event(UserEvent::ArtworkReady(id));
@@ -1100,6 +1126,8 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .map(|entry| entry.index)
                 .collect()
         });
+        let down_limit = *self.rate_limit_tx.borrow();
+        let up_limit = self.upload_limit_bps;
         runtime.spawn(async move {
             let adapter = match cell
                 .get_or_try_init(|| {
@@ -1115,6 +1143,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                     return;
                 }
             };
+            adapter.set_rate_limits(down_limit, up_limit);
             let add_res = if adapter.is_managed(id) {
                 adapter.resume(id).await
             } else if source.starts_with("magnet:?") {
@@ -1333,6 +1362,35 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 }
 
+/// Computes continuous real-time byte progress between BitTorrent piece verification steps.
+///
+/// While checking existing pieces, returns exact verified bytes. While downloading live, adds
+/// session `fetched_bytes` to the initial verified baseline so counters advance smoothly by KB/MB
+/// instead of jumping in 2 MiB piece increments, clamped below `bytes_total` until `finished`.
+pub fn compute_smooth_torrent_bytes(
+    base_verified: u64,
+    fetched_bytes: u64,
+    verified_now: u64,
+    bytes_total: u64,
+    is_checking: bool,
+    finished: bool,
+) -> u64 {
+    if finished {
+        return bytes_total.max(verified_now);
+    }
+    if is_checking {
+        return verified_now;
+    }
+    let smooth = base_verified
+        .saturating_add(fetched_bytes)
+        .max(verified_now);
+    if bytes_total > 0 {
+        smooth.min(bytes_total.saturating_sub(1))
+    } else {
+        smooth
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn poll_torrent_loop(
     adapter: TorrentAdapter,
@@ -1345,6 +1403,7 @@ async fn poll_torrent_loop(
     events_tx: mpsc::Sender<TransferEvent>,
 ) {
     let mut last_fetched: u64 = 0;
+    let mut live_base_verified: Option<u64> = None;
     loop {
         if *cancel_rx.borrow() {
             let _ = adapter.pause(id).await;
@@ -1363,13 +1422,28 @@ async fn poll_torrent_loop(
                 .await;
             break;
         }
-        let mut poll_ms = 500;
+        let mut poll_ms = 250;
         if let Some(snap) = adapter.stats_snapshot(id) {
             let delta = snap.fetched_bytes.saturating_sub(last_fetched);
             last_fetched = snap.fetched_bytes;
             if snap.is_checking {
                 poll_ms = 150;
+                live_base_verified = None;
             }
+            let base = if snap.is_checking {
+                snap.bytes_done
+            } else {
+                *live_base_verified
+                    .get_or_insert_with(|| snap.bytes_done.saturating_sub(snap.fetched_bytes))
+            };
+            let display_done = compute_smooth_torrent_bytes(
+                base,
+                snap.fetched_bytes,
+                snap.bytes_done,
+                snap.bytes_total,
+                snap.is_checking,
+                snap.finished,
+            );
             let speed = if snap.is_checking {
                 0
             } else {
@@ -1383,7 +1457,7 @@ async fn poll_torrent_loop(
             ));
             let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
                 id,
-                bytes_done: snap.bytes_done,
+                bytes_done: display_done,
                 bytes_total: (snap.bytes_total > 0).then_some(snap.bytes_total),
                 speed_bytes_per_sec: speed,
                 downloaded_delta: delta,
@@ -1839,5 +1913,42 @@ mod tests {
         assert!(String::from_utf8_lossy(art.body()).contains("<svg"));
         let missing = serve_protocol_request("/nope", &shared);
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn compute_smooth_torrent_bytes_advances_between_piece_boundaries() {
+        // Mid-piece download: verified is still 2 MiB, fetched is 2.4 MiB -> display 2.4 MiB.
+        assert_eq!(
+            compute_smooth_torrent_bytes(0, 2_400_000, 2_097_152, 10_000_000, false, false),
+            2_400_000
+        );
+        // Clamps strictly below bytes_total until finished.
+        assert_eq!(
+            compute_smooth_torrent_bytes(0, 10_500_000, 9_000_000, 10_000_000, false, false),
+            9_999_999
+        );
+        // Checking always reports exact verified bytes.
+        assert_eq!(
+            compute_smooth_torrent_bytes(0, 5_000_000, 4_000_000, 10_000_000, true, false),
+            4_000_000
+        );
+        // Finished reports exact total.
+        assert_eq!(
+            compute_smooth_torrent_bytes(0, 9_900_000, 10_000_000, 10_000_000, false, true),
+            10_000_000
+        );
+    }
+
+    #[test]
+    fn set_download_and_upload_limits_update_snapshot() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.handle_ipc_json(r#"{"cmd":"set_rate_limit","bytes_per_sec":1048576}"#);
+        app.handle_ipc_json(r#"{"cmd":"set_upload_limit","bytes_per_sec":262144}"#);
+        let snap = app.snapshot();
+        assert_eq!(snap.rate_limit_bps, Some(1_048_576));
+        assert_eq!(snap.upload_limit_bps, Some(262_144));
+
+        app.handle_ipc_json(r#"{"cmd":"set_upload_limit","bytes_per_sec":null}"#);
+        assert_eq!(app.snapshot().upload_limit_bps, None);
     }
 }
