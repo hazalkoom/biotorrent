@@ -84,10 +84,13 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 
 ## 6. Testing requirements
 
-- Add a failing regression test for a reproduced bug before or alongside the fix.
+- **Mandatory regression test for every bug fix:** Write a failing regression test that reproduces the bug *before* or alongside the fix, and verify it passes after the fix. A bug-fix PR is not ready to merge without it.
+- **Minimum test bar for every new feature or behavior:** Do not stop at a single happy-path test. Every new feature/function with non-trivial logic must include:
+  - at least **1 happy-path test**;
+  - at least **2 edge-case / boundary tests** (for example: empty/zero/max values, invalid or malformed input, duplicate items, or state-transition boundaries);
+  - at least **1 failure, cancellation, or restart/resume test** whenever network, filesystem, async tasks, or database persistence are involved.
 - Add unit tests for domain rules and state transitions.
 - Add adapter integration tests for network, database and filesystem behavior.
-- Test failure and cancellation paths, not only the happy path.
 - Add property tests for parsers, range arithmetic, path normalization and quota calculations where useful.
 - Test restart/resume behavior and database migrations.
 - Do not make tests depend on public trackers, public torrents, or uncontrolled internet services.
@@ -98,12 +101,25 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 ## 7. Git and pull-request behavior
 
 - Branch from the current up-to-date `main`, using `scripts/start-branch.sh`.
+- **One branch per bug fix:** Open every bug fix on its own dedicated branch (for example `fix/<issue-number>-<short-name>`) and PR rather than bundling unrelated fixes directly onto `main`.
+- **Wait for CI before merging:** Never merge a PR until **all required CI checks and the SonarCloud Quality Gate** are green on the latest pushed commit.
 - Use small, logical, Conventional Commit-style commits. A feature branch may contain many commits; each commit should describe one coherent step.
 - Do not amend, rebase, reset, force-push, delete branches, merge PRs or push to a remote unless the task explicitly authorizes that specific action.
 - A user request to implement code is not automatically permission to publish it. Use `scripts/open-pr.sh --push --create` only when explicitly authorized.
 - Never commit credentials, access tokens, private torrent URLs, personal downloads, databases, logs or test payloads.
 - PRs must explain the problem, approach, alternatives, tests, risks, docs changes and any AI assistance that materially affected design/implementation.
 - Do not self-approve or merge your own PR. Wait for human review when the workflow requires it.
+
+## 7A. General reliability & self-review rules
+
+Before opening any PR, verify these general invariants:
+
+- **Explicit contracts:** Never silently ignore parameters, enum variants, or `Result` errors. If something is unsupported, return an explicit error or do not expose it in the API.
+- **Bounded resources:** Every in-memory cache, queue, buffer, channel, and retry loop must have an explicit upper bound and clear eviction or backoff behavior.
+- **Async & state-machine safety:** Guard against stale or out-of-order events overwriting paused, stopped, failed, or completed states. Never hold locks across `.await`.
+- **Single source of truth for config:** When creating or rebuilding any client, worker, or adapter, construct it from a single config struct rather than passing ad-hoc subsets of settings.
+- **Test every fallback path:** Any retry, downgrade, recovery, or fallback branch must have its own dedicated automated test.
+- **Verify docs match behavior:** Whenever changing architecture, dependencies, UI, or user-facing behavior, update the relevant docs in the same PR.
 
 ## 8. Required completion report
 

@@ -38,8 +38,10 @@ State where AI materially assisted and what the author independently reviewed/te
 
 ## Checklist
 
-- [ ] Small, focused change; no unrelated refactor
-- [ ] Regression test added for a bug fix
+- [ ] Small, focused change on its own branch (one branch per bug fix)
+- [ ] Regression test added for a bug fix (fails before fix, passes after)
+- [ ] New behavior meets minimum test bar (1 happy path + 2 edge/boundary cases + 1 failure/cancel/restart test where applicable)
+- [ ] All required CI checks and SonarCloud Quality Gate pass before merging
 - [ ] No secrets, private URLs, downloaded payloads or generated build output
 - [ ] No new dependency without justification and license/security review
 - [ ] Performance claims include reproducible measurements
