@@ -2,6 +2,23 @@
 
 All notable user-facing changes to **BioTorrent** are documented in this file.
 
+## [v1.1.1] - 2026-12-20
+
+### Fixed
+- **Windows Installer Launch Fix:** Fixed the bug where BioTorrent wouldn't open after installing with the Windows `.exe` setup into Program Files. Browser profile data is now saved in your personal app folder where Windows always allows writing, and the installer launches BioTorrent normally as your user account.
+- **Startup Error Log:** If BioTorrent ever fails to start, it now saves a short error note in your local app folder so problems are easy to spot.
+
+### Added
+- **Handy Keyboard Shortcuts:**
+  - `Space`: Pause or resume the selected download.
+  - `Delete`: Open the remove confirmation popup.
+  - `Ctrl+N`: Add a new download.
+  - `Ctrl+O`: Browse for a `.torrent` file.
+  - `Ctrl+F`: Jump straight to the search bar.
+  - `Esc`: Close any open popup or right-click menu.
+- **1-Click Paste & Smart Link Detection:** The **Add Download** window now includes a **Paste** button and automatically picks **Torrent / Magnet** or **HTTP / HTTPS** based on what you paste.
+- **Copy Safe Diagnostics:** Added a button in **About** to copy basic status and setting flags for troubleshooting—without ever including your links, file names, IP address, or saved keys.
+
 ## [v1.1.0] - 2026-12-19
 
 BioTorrent 1.1.0 is our biggest update yet—a completely redesigned look, faster and more reliable downloads, smarter cover art, and better control over your internet quota.
