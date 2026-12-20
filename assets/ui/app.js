@@ -953,15 +953,70 @@
     });
     document.getElementById("search-clear").onclick = () => send({ cmd: "set_search", query: "" });
 
+    const setAddKind = (kind) => {
+      addKind = kind;
+      document.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("active", b.dataset.kind === kind));
+    };
+    const autoDetectKind = (raw) => {
+      const trimmed = (raw || "").trim().toLowerCase();
+      if (trimmed.startsWith("magnet:?") || trimmed.endsWith(".torrent")) {
+        setAddKind("torrent");
+      } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        setAddKind("http");
+      }
+    };
+    const copySafeDiagnostics = () => {
+      if (!state) return;
+      const cc = state.connection_config || {};
+      const counts = state.counts || {};
+      const summary = [
+        "BioTorrent Diagnostics (secret-free)",
+        `Theme: ${state.theme}`,
+        `Section: ${state.active_section}`,
+        `Downloads: total=${counts.all || 0}, active=${counts.active || 0}, paused=${counts.paused || 0}, completed=${counts.completed || 0}`,
+        `HTTP Connections: ${cc.http_connections ?? 4}`,
+        `Upload & Seeding: ${cc.allow_upload_and_seeding ? "enabled" : "disabled"}`,
+        `UPnP: ${cc.enable_upnp ? "enabled" : "disabled"} | uTP: ${cc.enable_utp ? "enabled" : "disabled"}`,
+        `Listener Port: ${cc.active_listen_port ?? "idle"} (configured=${cc.listen_port ?? 51413})`,
+        `Peer Limit: ${cc.peer_limit ?? 100}`,
+        `TMDB Configured: ${state.tmdb_configured ? "yes" : "no"}`,
+        `Last Error: ${state.last_error || "none"}`,
+      ].join("\n");
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(summary).catch(() => {});
+      }
+      const msg = document.getElementById("diag-copied-msg");
+      if (msg) {
+        msg.textContent = "Copied!";
+        setTimeout(() => {
+          msg.textContent = "";
+        }, 2000);
+      }
+    };
+
     document.querySelectorAll("[data-kind]").forEach((btn) => {
-      btn.onclick = () => {
-        addKind = btn.dataset.kind;
-        document.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("active", b === btn));
-      };
+      btn.onclick = () => setAddKind(btn.dataset.kind);
     });
+    document.getElementById("add-input").addEventListener("input", (e) => {
+      autoDetectKind(e.target.value);
+    });
+    document.getElementById("btn-paste-add").onclick = async () => {
+      if (!navigator.clipboard?.readText) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        const input = document.getElementById("add-input");
+        input.value = text.trim();
+        autoDetectKind(input.value);
+        input.focus();
+      } catch (_err) {
+        // Clipboard permission denied; user can paste with Ctrl+V.
+      }
+    };
+    document.getElementById("btn-copy-diag").onclick = copySafeDiagnostics;
     document.getElementById("btn-submit-add").onclick = () => {
       const input = document.getElementById("add-input").value.trim();
       if (!input) return;
+      autoDetectKind(input);
       send({ cmd: "add_download", input, kind: addKind });
       document.getElementById("add-input").value = "";
       closeAddModal();
@@ -1016,7 +1071,45 @@
       if (!e.target.closest("#context-menu")) closeContextMenu();
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeContextMenu();
+      if (e.key === "Escape") {
+        closeContextMenu();
+        closeAddModal();
+        closeRemoveModal();
+        if (state?.artwork_picker) send({ cmd: "close_artwork_picker" });
+        if (state?.pending_torrent) send({ cmd: "cancel_pending_torrent" });
+        return;
+      }
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openAddModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        send({ cmd: "browse_torrent" });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        document.getElementById("search-input").focus();
+        return;
+      }
+      if (!state?.selected_id) return;
+      const dl = state.downloads.find((d) => d.id === state.selected_id);
+      if (!dl) return;
+      if (e.key === " ") {
+        e.preventDefault();
+        if (dl.status === "Downloading" || dl.status === "Checking" || dl.status === "Queued") {
+          send({ cmd: "pause", id: dl.id });
+        } else if (dl.status === "Paused" || dl.status === "Stopped" || dl.status === "Failed") {
+          send({ cmd: "start", id: dl.id });
+        }
+      } else if (e.key === "Delete") {
+        e.preventDefault();
+        openRemoveModal(dl.id, dl.name);
+      }
     });
   }
 

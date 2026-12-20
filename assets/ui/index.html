@@ -166,6 +166,10 @@
               <li><strong>Strict Privacy:</strong> Built-in VPN Kill-Switch, proxy fail-closed enforcement, and optional DHT disabling when proxied.</li>
               <li><strong>Zero Idle CPU:</strong> Event loop sleeps completely when no active transfers are running.</li>
             </ul>
+            <div class="ctrl-row" style="margin-top:14px">
+              <button class="glass-pill" id="btn-copy-diag">Copy Safe Diagnostics</button>
+              <span class="muted small" id="diag-copied-msg"></span>
+            </div>
           </div>
         </section>
       </main>
@@ -200,7 +204,10 @@
       </div>
       <div class="modal-body">
         <label class="field-label" for="add-input">HTTP/HTTPS URL, magnet:? URI, or local .torrent path</label>
-        <input id="add-input" class="text-input" type="text" placeholder="https://... or magnet:?xt=urn:btih:..." />
+        <div class="ctrl-row" style="flex-wrap:nowrap">
+          <input id="add-input" class="text-input" type="text" placeholder="https://... or magnet:?xt=urn:btih:..." />
+          <button class="glass-pill" id="btn-paste-add" type="button">Paste</button>
+        </div>
         <div class="kind-row">
           <button class="glass-pill active" data-kind="http">HTTP / HTTPS</button>
           <button class="glass-pill" data-kind="torrent">Torrent / Magnet</button>

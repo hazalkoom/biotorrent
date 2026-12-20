@@ -34,9 +34,9 @@ Source: "..\target\release\biotorrent.exe"; DestDir: "{app}"; Flags: ignoreversi
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\BioTorrent"; Filename: "{app}\biotorrent.exe"
+Name: "{group}\BioTorrent"; Filename: "{app}\biotorrent.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall BioTorrent"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\BioTorrent"; Filename: "{app}\biotorrent.exe"; Tasks: desktopicon
+Name: "{autodesktop}\BioTorrent"; Filename: "{app}\biotorrent.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.torrent"; ValueType: string; ValueName: ""; ValueData: "BioTorrent.TorrentFile"; Flags: uninsdeletevalue; Tasks: assoc
@@ -47,4 +47,4 @@ Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL
 Root: HKA; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\biotorrent.exe"" ""%1"""; Tasks: assoc
 
 [Run]
-Filename: "{app}\biotorrent.exe"; Description: "{cm:LaunchProgram,BioTorrent}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\biotorrent.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,BioTorrent}"; Flags: nowait postinstall skipifsilent runasoriginaluser

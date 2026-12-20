@@ -1,0 +1,115 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Length 3321 >>
+stream
+0.11 0.22 0.38 rg
+54.0 682.0 504.0 68.0 re f
+1.0 1.0 1.0 rg
+BT /F2 17 Tf 68.0 722.0 Td (Guide 91: Keyboard Shortcuts, Link Auto-Detect & Safe Diagnostics) Tj ET
+0.84 0.90 0.98 rg
+BT /F1 10 Tf 68.0 700.0 Td (BioTorrent v1.1.1 - Desktop UX polish) Tj ET
+0.12 0.14 0.18 rg
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 646.0 Td (Overview) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 629.8 m 558.0 629.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 616.8 Td (This small zero-overhead UX slice makes BioTorrent faster to operate from the keyboard and easier to) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 602.8 Td (troubleshoot without adding any Rust dependencies or runtime cost.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 15.0 Tf 54.0 566.8 Td (Changes) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 550.5 m 558.0 550.5 l S
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 526.5 Td (1. Smart Link Auto-Detect & Paste \(assets/ui/index.html, assets/ui/app.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 513.6 m 558.0 513.6 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 504.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 504.6 Td (Added a Paste button next to the Add Download input.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 488.6 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 488.6 Td (Automatically switches between HTTP / HTTPS and Torrent / Magnet when typing or pasting magnet:?,) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 474.6 Td (*.torrent, http://, or https://.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 443.6 Td (2. Global Keyboard Shortcuts \(assets/ui/app.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 430.8 m 558.0 430.8 l S
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 54.0 421.8 Td (Ignored while typing inside INPUT, TEXTAREA, or SELECT:) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 403.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 403.8 Td (Space: Pause or resume the selected download \(respecting valid state transitions\).) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 387.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 387.8 Td (Delete: Open the remove confirmation dialog for the selected download.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 371.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 371.8 Td (Ctrl+N / Cmd+N: Open Add Download.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 355.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 355.8 Td (Ctrl+O / Cmd+O: Browse for a .torrent file.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 339.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 339.8 Td (Ctrl+F / Cmd+F: Focus the search bar.) Tj ET
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 323.8 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 323.8 Td (Esc: Close the context menu and any open modal.) Tj ET
+0.10 0.20 0.36 rg
+BT /F2 12.5 Tf 54.0 292.8 Td (3. Copy Safe Diagnostics \(assets/ui/index.html, assets/ui/app.js\)) Tj ET
+0.78 0.82 0.88 RG 0.75 w
+54.0 279.9 m 558.0 279.9 l S
+0.11 0.22 0.38 rg
+BT /F2 10.0 Tf 56.0 270.9 Td (*) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 270.9 Td (Added Copy Safe Diagnostics in About. Copies a secret-free summary \(counts, settings flags, active) Tj ET
+0.12 0.14 0.18 rg
+BT /F1 10.0 Tf 68.0 256.9 Td (listener port, and last error\) -- never URLs, magnet URIs, filenames, IPs, or API tokens.) Tj ET
+0.45 0.48 0.54 rg
+BT /F1 8.5 Tf 54.0 32.0 Td (Rustorrent Study Guide  |  Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000228 00000 n 
+0000000285 00000 n 
+0000003658 00000 n 
+0000003804 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+3853
+%%EOF

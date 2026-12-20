@@ -34,6 +34,9 @@ use tokio::sync::{mpsc, watch};
 fn main() -> ExitCode {
     if let Err(err) = run() {
         eprintln!("rustorrent error: {err}");
+        let paths = AppPaths::resolve();
+        let _ = std::fs::create_dir_all(&paths.data_dir);
+        let _ = std::fs::write(paths.data_dir.join("startup-error.log"), &err);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

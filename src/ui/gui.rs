@@ -17,7 +17,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
 use tokio::sync::{OnceCell, mpsc, watch};
 use wry::http::{Response, StatusCode, header};
-use wry::{DragDropEvent, WebViewBuilder};
+use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
 use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
 use crate::adapters::http::{
@@ -122,6 +122,14 @@ pub struct ConnectionConfigDto {
     pub peer_limit: usize,
     pub allow_upload_and_seeding: bool,
     pub active_listen_port: Option<u16>,
+}
+
+/// Returns the writable per-user directory used for WebView2 / WebKit2GTK profile data.
+///
+/// Keeping WebView user data inside `AppPaths::data_dir` prevents Windows WebView2 from failing
+/// to initialize when `biotorrent.exe` is installed under read-only `Program Files`.
+pub fn webview_data_dir(paths: &AppPaths) -> PathBuf {
+    paths.data_dir.join("webview")
 }
 
 /// Complete JSON state snapshot pushed to `window.__biotorrentUpdate(state)`.
@@ -1938,7 +1946,11 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     #[cfg(not(target_os = "windows"))]
     let entry_url = "biotorrent://localhost/";
 
-    let builder = WebViewBuilder::new()
+    let webview_dir = webview_data_dir(&app.os_paths);
+    let _ = std::fs::create_dir_all(&webview_dir);
+    let mut web_context = WebContext::new(Some(webview_dir));
+
+    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_custom_protocol(String::from("biotorrent"), move |_id, request| {
             serve_protocol_request(request.uri().path(), &artwork_shared)
         })
@@ -1982,6 +1994,7 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
         let _ = webview.evaluate_script(&script);
     };
 
+    let _web_context = web_context;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = if app.has_active_transfers() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
@@ -2029,6 +2042,7 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                let _ = &_web_context;
                 app.shutdown();
                 *control_flow = ControlFlow::Exit;
             }
@@ -2420,5 +2434,13 @@ mod tests {
         assert!(updated.enable_upnp);
         assert!(updated.allow_upload_and_seeding);
         assert_eq!(updated.peer_limit, 200);
+    }
+
+    #[test]
+    fn webview_data_dir_resolves_inside_writable_app_data_dir() {
+        let paths = AppPaths::resolve();
+        let dir = webview_data_dir(&paths);
+        assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("webview"));
+        assert_eq!(dir.parent(), Some(paths.data_dir.as_path()));
     }
 }
