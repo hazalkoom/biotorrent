@@ -110,6 +110,17 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 - PRs must explain the problem, approach, alternatives, tests, risks, docs changes and any AI assistance that materially affected design/implementation.
 - Do not self-approve or merge your own PR. Wait for human review when the workflow requires it.
 
+## 7A. General reliability & self-review rules
+
+Before opening any PR, verify these general invariants:
+
+- **Explicit contracts:** Never silently ignore parameters, enum variants, or `Result` errors. If something is unsupported, return an explicit error or do not expose it in the API.
+- **Bounded resources:** Every in-memory cache, queue, buffer, channel, and retry loop must have an explicit upper bound and clear eviction or backoff behavior.
+- **Async & state-machine safety:** Guard against stale or out-of-order events overwriting paused, stopped, failed, or completed states. Never hold locks across `.await`.
+- **Single source of truth for config:** When creating or rebuilding any client, worker, or adapter, construct it from a single config struct rather than passing ad-hoc subsets of settings.
+- **Test every fallback path:** Any retry, downgrade, recovery, or fallback branch must have its own dedicated automated test.
+- **Verify docs match behavior:** Whenever changing architecture, dependencies, UI, or user-facing behavior, update the relevant docs in the same PR.
+
 ## 8. Required completion report
 
 Summarize:
