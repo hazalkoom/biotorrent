@@ -308,17 +308,15 @@ impl Download {
             return Err(DomainError::UnsupportedScheme(scheme.to_string()));
         }
 
-        let derived_owned: Option<String> = match name_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(custom) => Some(custom.to_owned()),
-            None => parsed
-                .path_segments()
-                .and_then(|mut segs| segs.next_back())
-                .filter(|s| !s.is_empty())
-                .and_then(percent_decode_segment),
-        };
+        let derived_owned: Option<String> =
+            match name_override.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(custom) => Some(custom.to_owned()),
+                None => parsed
+                    .path_segments()
+                    .and_then(|mut segs| segs.next_back())
+                    .filter(|s| !s.is_empty())
+                    .and_then(percent_decode_segment),
+            };
         let derived = derived_owned.as_deref().unwrap_or("download.bin");
 
         let safe_name = sanitize_filename(derived);
@@ -1358,7 +1356,10 @@ mod tests {
         let final_path = finalize_part_file_no_overwrite(&part, &dir, "sample.bin")
             .expect("finalize without overwrite");
         assert_eq!(final_path, dir.join("sample (1).bin"));
-        assert_eq!(std::fs::read(&existing).expect("read existing"), b"EXISTING");
+        assert_eq!(
+            std::fs::read(&existing).expect("read existing"),
+            b"EXISTING"
+        );
         assert_eq!(std::fs::read(&final_path).expect("read final"), b"NEW_DATA");
         assert!(!part.exists());
 
