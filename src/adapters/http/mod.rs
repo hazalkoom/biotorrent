@@ -902,7 +902,11 @@ impl HttpDownloader {
             last_modified: sidecar.last_modified.clone(),
             expected_total: Some(sidecar.total_bytes),
         };
-        let _ = write_sidecar(sidecar_path, &sidecar).await;
+        if let Err(err) = write_sidecar(sidecar_path, &sidecar).await {
+            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
+        }
+
+        let expected_total = sidecar.total_bytes;
 
         let initial_done: u64 = sidecar
             .segments
@@ -944,6 +948,7 @@ impl HttpDownloader {
                         seg,
                         validator,
                         offset_c,
+                        expected_total,
                         total_done_c,
                         net_fetched_c,
                         pacer_c,
@@ -1084,6 +1089,7 @@ impl HttpDownloader {
         seg: SegmentRecord,
         validator: Option<String>,
         offset_atom: Arc<AtomicU64>,
+        expected_total: u64,
         total_done: Arc<AtomicU64>,
         net_fetched: Arc<AtomicU64>,
         pacer: Arc<Mutex<SharedPacer>>,
@@ -1173,10 +1179,11 @@ impl HttpDownloader {
                     "segment missing Content-Range header",
                 ));
             };
-            if !matches!(parse_content_range_start(range_hdr), Some((s, _)) if s == current) {
-                return SegmentWorkerOutcome::Failed(String::from(
-                    "segment returned mismatched Content-Range",
-                ));
+            if !matches!(
+                parse_content_range_full(range_hdr),
+                Some((s, end, Some(total))) if s == current && end >= current && total == expected_total
+            ) {
+                return SegmentWorkerOutcome::FallbackSingleStream;
             }
 
             match self
@@ -1360,6 +1367,33 @@ impl HttpDownloader {
     }
 }
 
+fn validate_sidecar(sidecar: &SegmentSidecar, probe: &RangeProbe) -> bool {
+    if probe.total_bytes == 0 || sidecar.total_bytes != probe.total_bytes {
+        return false;
+    }
+    if probe.etag.is_none() && probe.last_modified.is_none() {
+        return false;
+    }
+    if sidecar.etag != probe.etag || sidecar.last_modified != probe.last_modified {
+        return false;
+    }
+    if sidecar.segments.is_empty() || sidecar.segments.len() > 8 {
+        return false;
+    }
+    let mut cursor = 0u64;
+    for seg in &sidecar.segments {
+        if seg.start != cursor || seg.start > seg.end || seg.end >= probe.total_bytes {
+            return false;
+        }
+        let max_next = seg.end.saturating_add(1);
+        if seg.next_offset < seg.start || seg.next_offset > max_next {
+            return false;
+        }
+        cursor = max_next;
+    }
+    cursor == probe.total_bytes
+}
+
 async fn load_or_init_sidecar(
     sidecar_path: &Path,
     part_path: &Path,
@@ -1369,10 +1403,7 @@ async fn load_or_init_sidecar(
     if part_path.exists()
         && let Ok(raw) = fs::read_to_string(sidecar_path).await
         && let Ok(existing) = serde_json::from_str::<SegmentSidecar>(&raw)
-        && existing.total_bytes == probe.total_bytes
-        && existing.etag == probe.etag
-        && existing.last_modified == probe.last_modified
-        && !existing.segments.is_empty()
+        && validate_sidecar(&existing, probe)
     {
         return existing;
     }
@@ -1418,9 +1449,13 @@ fn snapshot_sidecar(base: &SegmentSidecar, offsets: &[Arc<AtomicU64>]) -> Segmen
 
 async fn write_sidecar(path: &Path, sidecar: &SegmentSidecar) -> Result<(), String> {
     let json = serde_json::to_vec(sidecar).map_err(|err| err.to_string())?;
-    fs::write(path, json)
+    let tmp_path = path.with_extension("segs.tmp");
+    fs::write(&tmp_path, json)
         .await
-        .map_err(|err| format!("failed to write sidecar: {err}"))
+        .map_err(|err| format!("failed to write temp sidecar: {err}"))?;
+    fs::rename(&tmp_path, path)
+        .await
+        .map_err(|err| format!("failed to replace sidecar atomically: {err}"))
 }
 
 async fn ensure_preallocated_file(path: &Path, total_bytes: u64) -> Result<(), String> {
@@ -1445,17 +1480,26 @@ async fn ensure_preallocated_file(path: &Path, total_bytes: u64) -> Result<(), S
 
 /// Parses an HTTP `Content-Range` header of the form `bytes <start>-<end>/<total|*>`.
 ///
-/// Returns `(start_byte, optional_total_bytes)` when valid.
-pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
+/// Returns `(start_byte, end_byte, optional_total_bytes)` when valid.
+pub fn parse_content_range_full(header: &str) -> Option<(u64, u64, Option<u64>)> {
     let rest = header.trim().strip_prefix("bytes ")?;
     let (range_part, total_part) = rest.split_once('/')?;
-    let (start_str, _end_str) = range_part.split_once('-')?;
+    let (start_str, end_str) = range_part.split_once('-')?;
     let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
     let total = if total_part.trim() == "*" {
         None
     } else {
         Some(total_part.trim().parse::<u64>().ok()?)
     };
+    Some((start, end, total))
+}
+
+/// Parses an HTTP `Content-Range` header of the form `bytes <start>-<end>/<total|*>`.
+///
+/// Returns `(start_byte, optional_total_bytes)` when valid.
+pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
+    let (start, _end, total) = parse_content_range_full(header)?;
     Some((start, total))
 }
 
@@ -1474,5 +1518,53 @@ mod tests {
             Some((500, None))
         );
         assert_eq!(parse_content_range_start("items 0-10/20"), None);
+    }
+
+    #[test]
+    fn validate_sidecar_rejects_gaps_overlaps_and_missing_validators() {
+        let probe = RangeProbe {
+            total_bytes: 1000,
+            etag: Some(String::from("\"v1\"")),
+            last_modified: None,
+        };
+        let valid = SegmentSidecar {
+            etag: Some(String::from("\"v1\"")),
+            last_modified: None,
+            total_bytes: 1000,
+            segments: vec![
+                SegmentRecord {
+                    start: 0,
+                    end: 499,
+                    next_offset: 120,
+                },
+                SegmentRecord {
+                    start: 500,
+                    end: 999,
+                    next_offset: 500,
+                },
+            ],
+        };
+        assert!(validate_sidecar(&valid, &probe));
+
+        let mut gapped = valid.clone();
+        gapped.segments[1].start = 501;
+        assert!(!validate_sidecar(&gapped, &probe));
+
+        let mut overlap = valid.clone();
+        overlap.segments[1].start = 499;
+        assert!(!validate_sidecar(&overlap, &probe));
+
+        let mut bad_offset = valid.clone();
+        bad_offset.segments[0].next_offset = 501;
+        assert!(!validate_sidecar(&bad_offset, &probe));
+
+        let no_validator_probe = RangeProbe {
+            total_bytes: 1000,
+            etag: None,
+            last_modified: None,
+        };
+        let mut no_validator = valid;
+        no_validator.etag = None;
+        assert!(!validate_sidecar(&no_validator, &no_validator_probe));
     }
 }
