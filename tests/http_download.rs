@@ -650,3 +650,127 @@ async fn falls_back_to_single_stream_when_ranges_unsupported() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn canceling_during_silent_header_wait_pauses_promptly() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let _ = read_http_request(&mut socket).await;
+        // Hold the socket open silently without ever sending response headers.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    });
+
+    let dir = temp_test_dir("cancel_header_wait");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 1,
+            header_timeout: std::time::Duration::from_secs(10),
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+
+    let start = std::time::Instant::now();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let _ = cancel_tx.send(true);
+    });
+
+    let event = downloader
+        .download(
+            DownloadId::new(11),
+            &format!("http://{addr}/silent.bin"),
+            &dir,
+            "silent.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+    let elapsed = start.elapsed();
+
+    server.abort();
+    assert!(
+        matches!(event, TransferEvent::Paused { .. }),
+        "got {event:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(800),
+        "cancel during header wait should return promptly, took {elapsed:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn header_timeout_triggers_retry_and_completes() {
+    let payload = b"headers-arrived-on-retry".to_vec();
+    let expected = payload.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        // First connection accepts and stays silent past header_timeout in its own task so
+        // the server can accept the retry immediately when it arrives.
+        let (mut s1, _) = listener.accept().await.expect("accept 1");
+        let hold = tokio::spawn(async move {
+            let _ = read_http_request(&mut s1).await;
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        });
+
+        // Second connection responds normally.
+        let (mut s2, _) = listener.accept().await.expect("accept 2");
+        let _ = read_http_request(&mut s2).await;
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        s2.write_all(hdr.as_bytes()).await.expect("hdr");
+        s2.write_all(&payload).await.expect("body");
+        let _ = hold.await;
+    });
+
+    let dir = temp_test_dir("header_timeout_retry");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 1,
+            header_timeout: std::time::Duration::from_millis(120),
+            retry_base_delay: std::time::Duration::from_millis(20),
+            max_retries: 3,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+
+    let event = downloader
+        .download(
+            DownloadId::new(12),
+            &format!("http://{addr}/slow-hdr.bin"),
+            &dir,
+            "slow-hdr.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+
+    server.await.expect("server");
+    match event {
+        TransferEvent::Completed { final_path, .. } => {
+            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

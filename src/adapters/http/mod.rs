@@ -38,6 +38,8 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub struct HttpConfig {
     /// Maximum parallel `Range` connections for large files (`1..=8`).
     pub connections: u8,
+    /// Maximum time to wait for HTTP response headers before retrying.
+    pub header_timeout: Duration,
     /// Maximum silence between received chunks before treating the stream as stalled.
     pub stall_timeout: Duration,
     /// Maximum retry attempts after transient connect, stream, stall, or 5xx/429 errors.
@@ -52,6 +54,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             connections: 4,
+            header_timeout: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(30),
             max_retries: 5,
             retry_base_delay: Duration::from_secs(1),
@@ -301,7 +304,16 @@ impl HttpDownloader {
         let mut initial_response: Option<reqwest::Response> = None;
 
         if self.config.connections > 1 && (has_sidecar || !(has_part && has_validator)) {
-            match self.probe_range_support(&parsed).await {
+            match self.probe_range_support(&parsed, cancel_rx).await {
+                ProbeOutcome::Canceled => {
+                    let flushed = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
+                    return TransferEvent::Paused {
+                        id,
+                        bytes_done: flushed,
+                        resume_meta: current_meta,
+                        downloaded_delta: 0,
+                    };
+                }
                 ProbeOutcome::Segmented(probe)
                     if probe.total_bytes >= self.config.min_segment_bytes =>
                 {
@@ -408,9 +420,26 @@ impl HttpDownloader {
                     .header(RANGE, format!("bytes={existing_len}-"))
                     .header(IF_RANGE, val);
             }
-            match request.send().await {
-                Ok(resp) => (resp, attempted_resume),
-                Err(err) => {
+            match send_request_cancelable(request, self.config.header_timeout, cancel_rx).await {
+                SendOutcome::Response(resp) => (resp, attempted_resume),
+                SendOutcome::Canceled => {
+                    return AttemptOutcome::Terminal(TransferEvent::Paused {
+                        id,
+                        bytes_done: existing_len,
+                        resume_meta: resume_meta.clone(),
+                        downloaded_delta: *unreported_downloaded,
+                    });
+                }
+                SendOutcome::TimedOut => {
+                    return AttemptOutcome::Retryable {
+                        error: format!(
+                            "timed out after {}s waiting for response headers",
+                            self.config.header_timeout.as_secs()
+                        ),
+                        retry_after: None,
+                    };
+                }
+                SendOutcome::Failed(err) => {
                     return AttemptOutcome::Retryable {
                         error: format!("request failed: {err}"),
                         retry_after: None,
@@ -766,22 +795,55 @@ impl SharedPacer {
     }
 }
 
+enum SendOutcome {
+    Response(reqwest::Response),
+    Canceled,
+    TimedOut,
+    Failed(String),
+}
+
+async fn send_request_cancelable(
+    req: reqwest::RequestBuilder,
+    timeout: Duration,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> SendOutcome {
+    if *cancel_rx.borrow() {
+        return SendOutcome::Canceled;
+    }
+    tokio::select! {
+        _ = cancel_rx.changed() => {
+            if *cancel_rx.borrow() {
+                SendOutcome::Canceled
+            } else {
+                SendOutcome::Failed(String::from("cancellation channel updated"))
+            }
+        }
+        res = tokio::time::timeout(timeout, req.send()) => match res {
+            Ok(Ok(resp)) => SendOutcome::Response(resp),
+            Ok(Err(err)) => SendOutcome::Failed(err.to_string()),
+            Err(_) => SendOutcome::TimedOut,
+        },
+    }
+}
+
 enum ProbeOutcome {
     Segmented(RangeProbe),
     ReuseResponse(reqwest::Response),
     RetryFresh,
+    Canceled,
 }
 
 impl HttpDownloader {
-    async fn probe_range_support(&self, url: &Url) -> ProbeOutcome {
-        let Ok(resp) = self
-            .client
-            .get(url.clone())
-            .header(RANGE, "bytes=0-0")
-            .send()
-            .await
-        else {
-            return ProbeOutcome::RetryFresh;
+    async fn probe_range_support(
+        &self,
+        url: &Url,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> ProbeOutcome {
+        let req = self.client.get(url.clone()).header(RANGE, "bytes=0-0");
+        let resp = match send_request_cancelable(req, self.config.header_timeout, cancel_rx).await {
+            SendOutcome::Response(r) => r,
+            SendOutcome::Canceled => return ProbeOutcome::Canceled,
+            SendOutcome::TimedOut | SendOutcome::Failed(_) => return ProbeOutcome::RetryFresh,
         };
         if resp.status() != StatusCode::PARTIAL_CONTENT {
             return ProbeOutcome::ReuseResponse(resp);
@@ -1046,22 +1108,38 @@ impl HttpDownloader {
                 req = req.header(IF_RANGE, val);
             }
 
-            let resp = match req.send().await {
-                Ok(r) => r,
-                Err(err) => {
-                    if attempt >= self.config.max_retries {
-                        return SegmentWorkerOutcome::Failed(format!(
-                            "segment request failed: {err}"
-                        ));
+            let resp =
+                match send_request_cancelable(req, self.config.header_timeout, cancel_rx).await {
+                    SendOutcome::Response(r) => r,
+                    SendOutcome::Canceled => return SegmentWorkerOutcome::Paused,
+                    SendOutcome::TimedOut => {
+                        if attempt >= self.config.max_retries {
+                            return SegmentWorkerOutcome::Failed(format!(
+                                "segment timed out after {}s waiting for headers",
+                                self.config.header_timeout.as_secs()
+                            ));
+                        }
+                        let delay = retry_delay(attempt, self.config.retry_base_delay, None);
+                        attempt = attempt.saturating_add(1);
+                        if sleep_cancelable(delay, cancel_rx).await {
+                            return SegmentWorkerOutcome::Paused;
+                        }
+                        continue;
                     }
-                    let delay = retry_delay(attempt, self.config.retry_base_delay, None);
-                    attempt = attempt.saturating_add(1);
-                    if sleep_cancelable(delay, cancel_rx).await {
-                        return SegmentWorkerOutcome::Paused;
+                    SendOutcome::Failed(err) => {
+                        if attempt >= self.config.max_retries {
+                            return SegmentWorkerOutcome::Failed(format!(
+                                "segment request failed: {err}"
+                            ));
+                        }
+                        let delay = retry_delay(attempt, self.config.retry_base_delay, None);
+                        attempt = attempt.saturating_add(1);
+                        if sleep_cancelable(delay, cancel_rx).await {
+                            return SegmentWorkerOutcome::Paused;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            };
+                };
 
             let status = resp.status();
             if matches!(
