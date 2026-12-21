@@ -845,3 +845,166 @@ async fn corrupted_sidecar_restarts_cleanly_without_zero_gaps() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn segmented_429_fallback_cleans_preallocated_part_and_avoids_416() {
+    let payload: Vec<u8> = (0u32..4096).map(|i| (i % 199) as u8).collect();
+    let expected = payload.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv_payload = Arc::new(payload);
+
+    let server = tokio::spawn(async move {
+        // 1) Probe bytes=0-0 -> 206
+        let (mut p_sock, _) = listener.accept().await.expect("probe accept");
+        let _ = read_http_request(&mut p_sock).await;
+        let p_hdr = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\nETag: \"fb-v1\"\r\nConnection: close\r\n\r\n",
+            srv_payload.len()
+        );
+        let _ = p_sock.write_all(p_hdr.as_bytes()).await;
+        let _ = p_sock.write_all(&srv_payload[..1]).await;
+        drop(p_sock);
+
+        // 2) Segment workers -> 429 Too Many Requests (triggers fallback)
+        // 3) Fallback single-stream -> MUST NOT send Range; reject any Range with 416.
+        for _ in 0..4 {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let req = read_http_request(&mut s).await;
+            let has_range = req.to_ascii_lowercase().contains("range:");
+            if has_range {
+                let _ = s
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            } else {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fb-v1\"\r\nConnection: close\r\n\r\n",
+                    srv_payload.len()
+                );
+                let _ = s.write_all(hdr.as_bytes()).await;
+                let _ = s.write_all(&srv_payload).await;
+                break;
+            }
+        }
+    });
+
+    let dir = temp_test_dir("fallback_429");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 2,
+            min_segment_bytes: 512,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+
+    let event = downloader
+        .download(
+            DownloadId::new(14),
+            &format!("http://{addr}/fb.bin"),
+            &dir,
+            "fb.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+
+    server.await.expect("server");
+    match event {
+        TransferEvent::Completed { final_path, .. } => {
+            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn segmented_200_ok_and_416_fall_back_to_single_stream_cleanly() {
+    for (idx, bad_status) in [(15u64, "200 OK"), (16u64, "416 Range Not Satisfiable")] {
+        let payload: Vec<u8> = (0u32..2048).map(|i| (i % 197) as u8).collect();
+        let expected = payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv_payload = Arc::new(payload);
+        let status_line = bad_status.to_owned();
+
+        let server = tokio::spawn(async move {
+            // Probe returns 206.
+            let (mut p_sock, _) = listener.accept().await.expect("probe accept");
+            let _ = read_http_request(&mut p_sock).await;
+            let p_hdr = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\nETag: \"st-v1\"\r\nConnection: close\r\n\r\n",
+                srv_payload.len()
+            );
+            let _ = p_sock.write_all(p_hdr.as_bytes()).await;
+            let _ = p_sock.write_all(&srv_payload[..1]).await;
+            drop(p_sock);
+
+            for _ in 0..4 {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let req = read_http_request(&mut s).await;
+                if req.to_ascii_lowercase().contains("range:") {
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        srv_payload.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes()).await;
+                    let _ = s.write_all(&srv_payload).await;
+                    break;
+                }
+            }
+        });
+
+        let dir = temp_test_dir(&format!("fallback_{idx}"));
+        let downloader = HttpDownloader::with_proxy_and_config(
+            None,
+            HttpConfig {
+                connections: 2,
+                min_segment_bytes: 512,
+                ..HttpConfig::default()
+            },
+        )
+        .expect("client");
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (tx, _rx) = mpsc::channel(32);
+
+        let event = downloader
+            .download(
+                DownloadId::new(idx),
+                &format!("http://{addr}/status.bin"),
+                &dir,
+                "status.bin",
+                HttpResumeMeta::default(),
+                cancel_rx,
+                tx,
+            )
+            .await;
+
+        server.await.expect("server");
+        match event {
+            TransferEvent::Completed { final_path, .. } => {
+                assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+            }
+            other => panic!("expected Completed for {bad_status}, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

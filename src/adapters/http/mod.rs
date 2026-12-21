@@ -336,6 +336,8 @@ impl HttpDownloader {
                         SegmentRunOutcome::Terminal(ev) => return ev,
                         SegmentRunOutcome::FallbackSingleStream => {
                             let _ = fs::remove_file(&sidecar_path).await;
+                            let _ = fs::remove_file(&part_path).await;
+                            current_meta = HttpResumeMeta::default();
                         }
                     }
                 }
@@ -1150,7 +1152,10 @@ impl HttpDownloader {
             let status = resp.status();
             if matches!(
                 status,
-                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+                StatusCode::FORBIDDEN
+                    | StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::OK
+                    | StatusCode::RANGE_NOT_SATISFIABLE
             ) {
                 return SegmentWorkerOutcome::FallbackSingleStream;
             }
