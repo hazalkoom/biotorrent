@@ -6,7 +6,7 @@
 //! - Resume sends `Range` + `If-Range` only when a validator (`ETag` or `Last-Modified`) is known.
 //! - If the server returns `200 OK` (range ignored / validator changed), `.part` is truncated and
 //!   restarted from byte 0 so incompatible bytes are never appended.
-//! - Completed `.part` files are promoted atomically via [`resolve_non_colliding_path`].
+//! - Completed `.part` files are promoted atomically via [`finalize_part_file_no_overwrite`].
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use url::Url;
 
 use crate::domain::network::validate_proxy_url;
 use crate::domain::{
-    DownloadId, plan_http_segments, resolve_non_colliding_path, sanitize_filename,
+    DownloadId, finalize_part_file_no_overwrite, plan_http_segments, sanitize_filename,
 };
 
 const SINGLE_STREAM_BUF_BYTES: usize = 512 * 1024;
@@ -38,6 +38,8 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub struct HttpConfig {
     /// Maximum parallel `Range` connections for large files (`1..=8`).
     pub connections: u8,
+    /// Maximum time to wait for HTTP response headers before retrying.
+    pub header_timeout: Duration,
     /// Maximum silence between received chunks before treating the stream as stalled.
     pub stall_timeout: Duration,
     /// Maximum retry attempts after transient connect, stream, stall, or 5xx/429 errors.
@@ -52,6 +54,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             connections: 4,
+            header_timeout: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(30),
             max_retries: 5,
             retry_base_delay: Duration::from_secs(1),
@@ -301,7 +304,16 @@ impl HttpDownloader {
         let mut initial_response: Option<reqwest::Response> = None;
 
         if self.config.connections > 1 && (has_sidecar || !(has_part && has_validator)) {
-            match self.probe_range_support(&parsed).await {
+            match self.probe_range_support(&parsed, cancel_rx).await {
+                ProbeOutcome::Canceled => {
+                    let flushed = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
+                    return TransferEvent::Paused {
+                        id,
+                        bytes_done: flushed,
+                        resume_meta: current_meta,
+                        downloaded_delta: 0,
+                    };
+                }
                 ProbeOutcome::Segmented(probe)
                     if probe.total_bytes >= self.config.min_segment_bytes =>
                 {
@@ -324,6 +336,8 @@ impl HttpDownloader {
                         SegmentRunOutcome::Terminal(ev) => return ev,
                         SegmentRunOutcome::FallbackSingleStream => {
                             let _ = fs::remove_file(&sidecar_path).await;
+                            let _ = fs::remove_file(&part_path).await;
+                            current_meta = HttpResumeMeta::default();
                         }
                     }
                 }
@@ -408,9 +422,26 @@ impl HttpDownloader {
                     .header(RANGE, format!("bytes={existing_len}-"))
                     .header(IF_RANGE, val);
             }
-            match request.send().await {
-                Ok(resp) => (resp, attempted_resume),
-                Err(err) => {
+            match send_request_cancelable(request, self.config.header_timeout, cancel_rx).await {
+                SendOutcome::Response(resp) => (resp, attempted_resume),
+                SendOutcome::Canceled => {
+                    return AttemptOutcome::Terminal(TransferEvent::Paused {
+                        id,
+                        bytes_done: existing_len,
+                        resume_meta: resume_meta.clone(),
+                        downloaded_delta: *unreported_downloaded,
+                    });
+                }
+                SendOutcome::TimedOut => {
+                    return AttemptOutcome::Retryable {
+                        error: format!(
+                            "timed out after {}s waiting for response headers",
+                            self.config.header_timeout.as_secs()
+                        ),
+                        retry_after: None,
+                    };
+                }
+                SendOutcome::Failed(err) => {
                     return AttemptOutcome::Retryable {
                         error: format!("request failed: {err}"),
                         retry_after: None,
@@ -642,13 +673,25 @@ impl HttpDownloader {
             };
         }
 
-        let final_path = resolve_non_colliding_path(save_dir, safe_name);
-        if let Err(err) = fs::rename(part_path, &final_path).await {
-            return AttemptOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to finalize file: {err}"),
-            });
-        }
+        let part_owned = part_path.to_path_buf();
+        let save_owned = save_dir.to_path_buf();
+        let name_owned = safe_name.to_owned();
+        let final_path = match tokio::task::spawn_blocking(move || {
+            finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+        })
+        .await
+        {
+            Ok(Ok(p)) => p,
+            Ok(Err(error)) => {
+                return AttemptOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            Err(err) => {
+                return AttemptOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error: format!("failed to finalize file: {err}"),
+                });
+            }
+        };
 
         AttemptOutcome::Terminal(TransferEvent::Completed {
             id,
@@ -754,22 +797,55 @@ impl SharedPacer {
     }
 }
 
+enum SendOutcome {
+    Response(reqwest::Response),
+    Canceled,
+    TimedOut,
+    Failed(String),
+}
+
+async fn send_request_cancelable(
+    req: reqwest::RequestBuilder,
+    timeout: Duration,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> SendOutcome {
+    if *cancel_rx.borrow() {
+        return SendOutcome::Canceled;
+    }
+    tokio::select! {
+        _ = cancel_rx.changed() => {
+            if *cancel_rx.borrow() {
+                SendOutcome::Canceled
+            } else {
+                SendOutcome::Failed(String::from("cancellation channel updated"))
+            }
+        }
+        res = tokio::time::timeout(timeout, req.send()) => match res {
+            Ok(Ok(resp)) => SendOutcome::Response(resp),
+            Ok(Err(err)) => SendOutcome::Failed(err.to_string()),
+            Err(_) => SendOutcome::TimedOut,
+        },
+    }
+}
+
 enum ProbeOutcome {
     Segmented(RangeProbe),
     ReuseResponse(reqwest::Response),
     RetryFresh,
+    Canceled,
 }
 
 impl HttpDownloader {
-    async fn probe_range_support(&self, url: &Url) -> ProbeOutcome {
-        let Ok(resp) = self
-            .client
-            .get(url.clone())
-            .header(RANGE, "bytes=0-0")
-            .send()
-            .await
-        else {
-            return ProbeOutcome::RetryFresh;
+    async fn probe_range_support(
+        &self,
+        url: &Url,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> ProbeOutcome {
+        let req = self.client.get(url.clone()).header(RANGE, "bytes=0-0");
+        let resp = match send_request_cancelable(req, self.config.header_timeout, cancel_rx).await {
+            SendOutcome::Response(r) => r,
+            SendOutcome::Canceled => return ProbeOutcome::Canceled,
+            SendOutcome::TimedOut | SendOutcome::Failed(_) => return ProbeOutcome::RetryFresh,
         };
         if resp.status() != StatusCode::PARTIAL_CONTENT {
             return ProbeOutcome::ReuseResponse(resp);
@@ -828,7 +904,11 @@ impl HttpDownloader {
             last_modified: sidecar.last_modified.clone(),
             expected_total: Some(sidecar.total_bytes),
         };
-        let _ = write_sidecar(sidecar_path, &sidecar).await;
+        if let Err(err) = write_sidecar(sidecar_path, &sidecar).await {
+            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
+        }
+
+        let expected_total = sidecar.total_bytes;
 
         let initial_done: u64 = sidecar
             .segments
@@ -870,6 +950,7 @@ impl HttpDownloader {
                         seg,
                         validator,
                         offset_c,
+                        expected_total,
                         total_done_c,
                         net_fetched_c,
                         pacer_c,
@@ -974,13 +1055,25 @@ impl HttpDownloader {
             return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
         }
 
-        let final_path = resolve_non_colliding_path(save_dir, safe_name);
-        if let Err(err) = fs::rename(part_path, &final_path).await {
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to finalize segmented file: {err}"),
-            });
-        }
+        let part_owned = part_path.to_path_buf();
+        let save_owned = save_dir.to_path_buf();
+        let name_owned = safe_name.to_owned();
+        let final_path = match tokio::task::spawn_blocking(move || {
+            finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+        })
+        .await
+        {
+            Ok(Ok(p)) => p,
+            Ok(Err(error)) => {
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            Err(err) => {
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error: format!("failed to finalize segmented file: {err}"),
+                });
+            }
+        };
         let _ = fs::remove_file(sidecar_path).await;
         SegmentRunOutcome::Terminal(TransferEvent::Completed {
             id,
@@ -998,6 +1091,7 @@ impl HttpDownloader {
         seg: SegmentRecord,
         validator: Option<String>,
         offset_atom: Arc<AtomicU64>,
+        expected_total: u64,
         total_done: Arc<AtomicU64>,
         net_fetched: Arc<AtomicU64>,
         pacer: Arc<Mutex<SharedPacer>>,
@@ -1022,27 +1116,46 @@ impl HttpDownloader {
                 req = req.header(IF_RANGE, val);
             }
 
-            let resp = match req.send().await {
-                Ok(r) => r,
-                Err(err) => {
-                    if attempt >= self.config.max_retries {
-                        return SegmentWorkerOutcome::Failed(format!(
-                            "segment request failed: {err}"
-                        ));
+            let resp =
+                match send_request_cancelable(req, self.config.header_timeout, cancel_rx).await {
+                    SendOutcome::Response(r) => r,
+                    SendOutcome::Canceled => return SegmentWorkerOutcome::Paused,
+                    SendOutcome::TimedOut => {
+                        if attempt >= self.config.max_retries {
+                            return SegmentWorkerOutcome::Failed(format!(
+                                "segment timed out after {}s waiting for headers",
+                                self.config.header_timeout.as_secs()
+                            ));
+                        }
+                        let delay = retry_delay(attempt, self.config.retry_base_delay, None);
+                        attempt = attempt.saturating_add(1);
+                        if sleep_cancelable(delay, cancel_rx).await {
+                            return SegmentWorkerOutcome::Paused;
+                        }
+                        continue;
                     }
-                    let delay = retry_delay(attempt, self.config.retry_base_delay, None);
-                    attempt = attempt.saturating_add(1);
-                    if sleep_cancelable(delay, cancel_rx).await {
-                        return SegmentWorkerOutcome::Paused;
+                    SendOutcome::Failed(err) => {
+                        if attempt >= self.config.max_retries {
+                            return SegmentWorkerOutcome::Failed(format!(
+                                "segment request failed: {err}"
+                            ));
+                        }
+                        let delay = retry_delay(attempt, self.config.retry_base_delay, None);
+                        attempt = attempt.saturating_add(1);
+                        if sleep_cancelable(delay, cancel_rx).await {
+                            return SegmentWorkerOutcome::Paused;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            };
+                };
 
             let status = resp.status();
             if matches!(
                 status,
-                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+                StatusCode::FORBIDDEN
+                    | StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::OK
+                    | StatusCode::RANGE_NOT_SATISFIABLE
             ) {
                 return SegmentWorkerOutcome::FallbackSingleStream;
             }
@@ -1071,10 +1184,11 @@ impl HttpDownloader {
                     "segment missing Content-Range header",
                 ));
             };
-            if !matches!(parse_content_range_start(range_hdr), Some((s, _)) if s == current) {
-                return SegmentWorkerOutcome::Failed(String::from(
-                    "segment returned mismatched Content-Range",
-                ));
+            if !matches!(
+                parse_content_range_full(range_hdr),
+                Some((s, end, Some(total))) if s == current && end >= current && total == expected_total
+            ) {
+                return SegmentWorkerOutcome::FallbackSingleStream;
             }
 
             match self
@@ -1258,6 +1372,33 @@ impl HttpDownloader {
     }
 }
 
+fn validate_sidecar(sidecar: &SegmentSidecar, probe: &RangeProbe) -> bool {
+    if probe.total_bytes == 0 || sidecar.total_bytes != probe.total_bytes {
+        return false;
+    }
+    if probe.etag.is_none() && probe.last_modified.is_none() {
+        return false;
+    }
+    if sidecar.etag != probe.etag || sidecar.last_modified != probe.last_modified {
+        return false;
+    }
+    if sidecar.segments.is_empty() || sidecar.segments.len() > 8 {
+        return false;
+    }
+    let mut cursor = 0u64;
+    for seg in &sidecar.segments {
+        if seg.start != cursor || seg.start > seg.end || seg.end >= probe.total_bytes {
+            return false;
+        }
+        let max_next = seg.end.saturating_add(1);
+        if seg.next_offset < seg.start || seg.next_offset > max_next {
+            return false;
+        }
+        cursor = max_next;
+    }
+    cursor == probe.total_bytes
+}
+
 async fn load_or_init_sidecar(
     sidecar_path: &Path,
     part_path: &Path,
@@ -1267,10 +1408,7 @@ async fn load_or_init_sidecar(
     if part_path.exists()
         && let Ok(raw) = fs::read_to_string(sidecar_path).await
         && let Ok(existing) = serde_json::from_str::<SegmentSidecar>(&raw)
-        && existing.total_bytes == probe.total_bytes
-        && existing.etag == probe.etag
-        && existing.last_modified == probe.last_modified
-        && !existing.segments.is_empty()
+        && validate_sidecar(&existing, probe)
     {
         return existing;
     }
@@ -1316,9 +1454,13 @@ fn snapshot_sidecar(base: &SegmentSidecar, offsets: &[Arc<AtomicU64>]) -> Segmen
 
 async fn write_sidecar(path: &Path, sidecar: &SegmentSidecar) -> Result<(), String> {
     let json = serde_json::to_vec(sidecar).map_err(|err| err.to_string())?;
-    fs::write(path, json)
+    let tmp_path = path.with_extension("segs.tmp");
+    fs::write(&tmp_path, json)
         .await
-        .map_err(|err| format!("failed to write sidecar: {err}"))
+        .map_err(|err| format!("failed to write temp sidecar: {err}"))?;
+    fs::rename(&tmp_path, path)
+        .await
+        .map_err(|err| format!("failed to replace sidecar atomically: {err}"))
 }
 
 async fn ensure_preallocated_file(path: &Path, total_bytes: u64) -> Result<(), String> {
@@ -1343,17 +1485,26 @@ async fn ensure_preallocated_file(path: &Path, total_bytes: u64) -> Result<(), S
 
 /// Parses an HTTP `Content-Range` header of the form `bytes <start>-<end>/<total|*>`.
 ///
-/// Returns `(start_byte, optional_total_bytes)` when valid.
-pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
+/// Returns `(start_byte, end_byte, optional_total_bytes)` when valid.
+pub fn parse_content_range_full(header: &str) -> Option<(u64, u64, Option<u64>)> {
     let rest = header.trim().strip_prefix("bytes ")?;
     let (range_part, total_part) = rest.split_once('/')?;
-    let (start_str, _end_str) = range_part.split_once('-')?;
+    let (start_str, end_str) = range_part.split_once('-')?;
     let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
     let total = if total_part.trim() == "*" {
         None
     } else {
         Some(total_part.trim().parse::<u64>().ok()?)
     };
+    Some((start, end, total))
+}
+
+/// Parses an HTTP `Content-Range` header of the form `bytes <start>-<end>/<total|*>`.
+///
+/// Returns `(start_byte, optional_total_bytes)` when valid.
+pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
+    let (start, _end, total) = parse_content_range_full(header)?;
     Some((start, total))
 }
 
@@ -1372,5 +1523,53 @@ mod tests {
             Some((500, None))
         );
         assert_eq!(parse_content_range_start("items 0-10/20"), None);
+    }
+
+    #[test]
+    fn validate_sidecar_rejects_gaps_overlaps_and_missing_validators() {
+        let probe = RangeProbe {
+            total_bytes: 1000,
+            etag: Some(String::from("\"v1\"")),
+            last_modified: None,
+        };
+        let valid = SegmentSidecar {
+            etag: Some(String::from("\"v1\"")),
+            last_modified: None,
+            total_bytes: 1000,
+            segments: vec![
+                SegmentRecord {
+                    start: 0,
+                    end: 499,
+                    next_offset: 120,
+                },
+                SegmentRecord {
+                    start: 500,
+                    end: 999,
+                    next_offset: 500,
+                },
+            ],
+        };
+        assert!(validate_sidecar(&valid, &probe));
+
+        let mut gapped = valid.clone();
+        gapped.segments[1].start = 501;
+        assert!(!validate_sidecar(&gapped, &probe));
+
+        let mut overlap = valid.clone();
+        overlap.segments[1].start = 499;
+        assert!(!validate_sidecar(&overlap, &probe));
+
+        let mut bad_offset = valid.clone();
+        bad_offset.segments[0].next_offset = 501;
+        assert!(!validate_sidecar(&bad_offset, &probe));
+
+        let no_validator_probe = RangeProbe {
+            total_bytes: 1000,
+            etag: None,
+            last_modified: None,
+        };
+        let mut no_validator = valid;
+        no_validator.etag = None;
+        assert!(!validate_sidecar(&no_validator, &no_validator_probe));
     }
 }

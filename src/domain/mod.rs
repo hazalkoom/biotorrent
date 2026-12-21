@@ -308,16 +308,16 @@ impl Download {
             return Err(DomainError::UnsupportedScheme(scheme.to_string()));
         }
 
-        let derived = name_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                parsed
+        let derived_owned: Option<String> =
+            match name_override.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(custom) => Some(custom.to_owned()),
+                None => parsed
                     .path_segments()
                     .and_then(|mut segs| segs.next_back())
                     .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("download.bin");
+                    .and_then(percent_decode_segment),
+            };
+        let derived = derived_owned.as_deref().unwrap_or("download.bin");
 
         let safe_name = sanitize_filename(derived);
         Ok(Self {
@@ -687,6 +687,44 @@ impl Download {
     }
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes a single percent-encoded URL path segment into valid UTF-8.
+///
+/// Returns `None` on malformed/truncated `%` escapes, NUL bytes (`%00`), or invalid UTF-8 so
+/// callers fall back cleanly to `"download.bin"`.
+fn percent_decode_segment(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            let hi = hex_val(*bytes.get(i + 1)?)?;
+            let lo = hex_val(*bytes.get(i + 2)?)?;
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+        } else if b == 0 {
+            return None;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Sanitizes an untrusted filename from a URL or `Content-Disposition` header.
 ///
 /// Security invariant:
@@ -745,10 +783,28 @@ fn is_windows_reserved_name(stem: &str) -> bool {
     )
 }
 
+fn candidate_name(stem: &str, ext: Option<&str>, index: u32) -> String {
+    match ext {
+        Some(ext) if !ext.is_empty() => format!("{stem} ({index}).{ext}"),
+        _ => format!("{stem} ({index})"),
+    }
+}
+
+fn fallback_candidate_name(stem: &str, ext: Option<&str>, attempt: u64) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    match ext {
+        Some(ext) if !ext.is_empty() => format!("{stem}-copy-{nanos}-{attempt}.{ext}"),
+        _ => format!("{stem}-copy-{nanos}-{attempt}"),
+    }
+}
+
 /// Resolves a non-colliding destination path inside `dir` for `filename`.
 ///
 /// Safety invariant: never silently overwrites an existing file. If `dir/filename` already
-/// exists, appends ` (1)`, ` (2)`, ... before the extension.
+/// exists, appends ` (1)`, ` (2)`, ... before the extension, then falls back to a verified
+/// unique timestamped suffix after `9999` collisions.
 pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
     let safe = sanitize_filename(filename);
     let candidate = dir.join(&safe);
@@ -764,17 +820,96 @@ pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
     let ext = path.extension().and_then(std::ffi::OsStr::to_str);
 
     for n in 1..=9999u32 {
-        let next_name = match ext {
-            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
-            _ => format!("{stem} ({n})"),
-        };
-        let next = dir.join(next_name);
+        let next = dir.join(candidate_name(stem, ext, n));
         if !next.exists() {
             return next;
         }
     }
 
-    dir.join(format!("{stem}-copy"))
+    for attempt in 1..=1000u64 {
+        let next = dir.join(fallback_candidate_name(stem, ext, attempt));
+        if !next.exists() {
+            return next;
+        }
+    }
+
+    dir.join(fallback_candidate_name(stem, ext, 1001))
+}
+
+/// Atomically promotes `part_path` to a non-colliding path inside `save_dir` without ever
+/// replacing an existing destination file.
+///
+/// Uses `std::fs::hard_link` (atomic `EEXIST` on collision) followed by removing `part_path`.
+/// If the filesystem does not support hard links, falls back to `OpenOptions::create_new(true)`
+/// with a copy-and-remove so concurrent creators still cannot overwrite each other.
+///
+/// # Errors
+///
+/// Returns a descriptive error string if no unique destination can be created or if the file
+/// system operation fails.
+pub fn finalize_part_file_no_overwrite(
+    part_path: &Path,
+    save_dir: &Path,
+    filename: &str,
+) -> Result<PathBuf, String> {
+    let safe = sanitize_filename(filename);
+    let path = Path::new(&safe);
+    let stem = path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("download");
+    let ext = path.extension().and_then(std::ffi::OsStr::to_str);
+
+    let try_link_or_copy = |candidate: &Path| -> Result<bool, String> {
+        match std::fs::hard_link(part_path, candidate) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part_path);
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(_) => {
+                // Fallback for filesystems without hard-link support (e.g. some FAT/network mounts).
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(candidate)
+                {
+                    Ok(mut dst) => {
+                        let mut src = std::fs::File::open(part_path)
+                            .map_err(|e| format!("failed to open .part file: {e}"))?;
+                        std::io::copy(&mut src, &mut dst)
+                            .map_err(|e| format!("failed to copy .part file: {e}"))?;
+                        drop(dst);
+                        drop(src);
+                        let _ = std::fs::remove_file(part_path);
+                        Ok(true)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                    Err(e) => Err(format!("failed to finalize file: {e}")),
+                }
+            }
+        }
+    };
+
+    let first = save_dir.join(&safe);
+    if try_link_or_copy(&first)? {
+        return Ok(first);
+    }
+    for n in 1..=9999u32 {
+        let candidate = save_dir.join(candidate_name(stem, ext, n));
+        if try_link_or_copy(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    for attempt in 1..=1000u64 {
+        let candidate = save_dir.join(fallback_candidate_name(stem, ext, attempt));
+        if try_link_or_copy(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(String::from(
+        "could not allocate a unique destination filename",
+    ))
 }
 
 /// Formats an unsigned byte count for human-readable UI display.
@@ -1164,5 +1299,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn with_url_percent_decodes_and_sanitizes_filenames() {
+        let dl_space =
+            Download::with_url(DownloadId::new(1), "http://example.com/My%20File.iso", None)
+                .expect("valid url");
+        assert_eq!(dl_space.name(), "My File.iso");
+
+        let dl_trav = Download::with_url(
+            DownloadId::new(2),
+            "http://example.com/a%2F..%2Fevil.exe",
+            None,
+        )
+        .expect("valid url");
+        assert_eq!(dl_trav.name(), "evil.exe");
+
+        let dl_bad_hex =
+            Download::with_url(DownloadId::new(3), "http://example.com/bad%ZZ.bin", None)
+                .expect("valid url");
+        assert_eq!(dl_bad_hex.name(), "download.bin");
+
+        let dl_bad_utf8 =
+            Download::with_url(DownloadId::new(4), "http://example.com/%FF%FE.bin", None)
+                .expect("valid url");
+        assert_eq!(dl_bad_utf8.name(), "download.bin");
+
+        let dl_empty =
+            Download::with_url(DownloadId::new(5), "http://example.com/", None).expect("valid url");
+        assert_eq!(dl_empty.name(), "download.bin");
+
+        let dl_override = Download::with_url(
+            DownloadId::new(6),
+            "http://example.com/My%20File.iso",
+            Some("Custom%20Name.bin"),
+        )
+        .expect("valid url");
+        assert_eq!(dl_override.name(), "Custom%20Name.bin");
+    }
+
+    #[test]
+    fn finalize_part_file_no_overwrite_never_replaces_existing_files() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("biotorrent_finalize_{nanos}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let existing = dir.join("sample.bin");
+        std::fs::write(&existing, b"EXISTING").expect("write existing");
+        let part = dir.join("sample.bin.part");
+        std::fs::write(&part, b"NEW_DATA").expect("write part");
+
+        let final_path = finalize_part_file_no_overwrite(&part, &dir, "sample.bin")
+            .expect("finalize without overwrite");
+        assert_eq!(final_path, dir.join("sample (1).bin"));
+        assert_eq!(
+            std::fs::read(&existing).expect("read existing"),
+            b"EXISTING"
+        );
+        assert_eq!(std::fs::read(&final_path).expect("read final"), b"NEW_DATA");
+        assert!(!part.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_candidate_name_is_distinct_from_static_copy_name() {
+        let a = fallback_candidate_name("sample", Some("bin"), 1);
+        let b = fallback_candidate_name("sample", Some("bin"), 2);
+        assert_ne!(a, "sample-copy.bin");
+        assert_ne!(a, b);
+        assert!(a.ends_with(".bin"));
     }
 }
