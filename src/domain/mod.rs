@@ -308,16 +308,18 @@ impl Download {
             return Err(DomainError::UnsupportedScheme(scheme.to_string()));
         }
 
-        let derived = name_override
+        let derived_owned: Option<String> = match name_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                parsed
-                    .path_segments()
-                    .and_then(|mut segs| segs.next_back())
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("download.bin");
+        {
+            Some(custom) => Some(custom.to_owned()),
+            None => parsed
+                .path_segments()
+                .and_then(|mut segs| segs.next_back())
+                .filter(|s| !s.is_empty())
+                .and_then(percent_decode_segment),
+        };
+        let derived = derived_owned.as_deref().unwrap_or("download.bin");
 
         let safe_name = sanitize_filename(derived);
         Ok(Self {
@@ -685,6 +687,44 @@ impl Download {
             }),
         }
     }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes a single percent-encoded URL path segment into valid UTF-8.
+///
+/// Returns `None` on malformed/truncated `%` escapes, NUL bytes (`%00`), or invalid UTF-8 so
+/// callers fall back cleanly to `"download.bin"`.
+fn percent_decode_segment(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            let hi = hex_val(*bytes.get(i + 1)?)?;
+            let lo = hex_val(*bytes.get(i + 2)?)?;
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+        } else if b == 0 {
+            return None;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Sanitizes an untrusted filename from a URL or `Content-Disposition` header.
@@ -1164,5 +1204,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn with_url_percent_decodes_and_sanitizes_filenames() {
+        let dl_space =
+            Download::with_url(DownloadId::new(1), "http://example.com/My%20File.iso", None)
+                .expect("valid url");
+        assert_eq!(dl_space.name(), "My File.iso");
+
+        let dl_trav = Download::with_url(
+            DownloadId::new(2),
+            "http://example.com/a%2F..%2Fevil.exe",
+            None,
+        )
+        .expect("valid url");
+        assert_eq!(dl_trav.name(), "evil.exe");
+
+        let dl_bad_hex =
+            Download::with_url(DownloadId::new(3), "http://example.com/bad%ZZ.bin", None)
+                .expect("valid url");
+        assert_eq!(dl_bad_hex.name(), "download.bin");
+
+        let dl_bad_utf8 =
+            Download::with_url(DownloadId::new(4), "http://example.com/%FF%FE.bin", None)
+                .expect("valid url");
+        assert_eq!(dl_bad_utf8.name(), "download.bin");
+
+        let dl_empty =
+            Download::with_url(DownloadId::new(5), "http://example.com/", None).expect("valid url");
+        assert_eq!(dl_empty.name(), "download.bin");
+
+        let dl_override = Download::with_url(
+            DownloadId::new(6),
+            "http://example.com/My%20File.iso",
+            Some("Custom%20Name.bin"),
+        )
+        .expect("valid url");
+        assert_eq!(dl_override.name(), "Custom%20Name.bin");
     }
 }
