@@ -33,13 +33,14 @@ impl InMemoryStore {
 }
 
 impl DownloadStore for InMemoryStore {
-    fn next_id(&mut self) -> DownloadId {
+    fn next_id(&mut self) -> Result<DownloadId, String> {
         self.next_raw_id += 1;
-        DownloadId::new(self.next_raw_id)
+        Ok(DownloadId::new(self.next_raw_id))
     }
 
-    fn save(&mut self, download: Download) {
+    fn save(&mut self, download: Download) -> Result<(), String> {
         self.downloads.push(download);
+        Ok(())
     }
 
     fn list(&self) -> &[Download] {
@@ -50,10 +51,11 @@ impl DownloadStore for InMemoryStore {
         self.downloads.iter_mut().find(|d| d.id() == id)
     }
 
-    fn remove(&mut self, id: DownloadId) -> Option<Download> {
-        self.downloads
+    fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+        Ok(self
+            .downloads
             .iter()
             .position(|d| d.id() == id)
-            .map(|idx| self.downloads.remove(idx))
+            .map(|idx| self.downloads.remove(idx)))
     }
 }

@@ -38,13 +38,15 @@ pub enum RemoveMode {
 /// Errors returned by application-layer use cases.
 ///
 /// Separating `AppError` from `DomainError` lets the application layer express "record not found"
-/// (a lookup concern) alongside pure domain validation/transition errors.
+/// (a lookup concern) and persistence failures alongside pure domain validation/transition errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppError {
     /// A domain invariant or state-transition rule failed.
     Domain(DomainError),
     /// No download with the given [`DownloadId`] exists in the store.
     NotFound(DownloadId),
+    /// Reading from or writing to durable storage failed.
+    Storage(String),
 }
 
 impl fmt::Display for AppError {
@@ -52,6 +54,7 @@ impl fmt::Display for AppError {
         match self {
             Self::Domain(err) => write!(f, "{err}"),
             Self::NotFound(id) => write!(f, "download {id} was not found"),
+            Self::Storage(err) => write!(f, "storage error: {err}"),
         }
     }
 }
@@ -69,13 +72,23 @@ impl From<DomainError> for AppError {
 /// Persistence port for storing and retrieving download tasks.
 ///
 /// Adapters (such as an in-memory store for tracer-bullet/tests or SQLite in production)
-/// implement this trait.
+/// implement this trait. All I/O-backed operations return `Result` so storage failures are
+/// surfaced instead of silently letting memory diverge from disk.
 pub trait DownloadStore {
     /// Allocates the next unique [`DownloadId`].
-    fn next_id(&mut self) -> DownloadId;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the store cannot allocate a durable unique ID.
+    fn next_id(&mut self) -> Result<DownloadId, String>;
 
     /// Persists a newly created or updated [`Download`].
-    fn save(&mut self, download: Download);
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails; implementations must not retain the
+    /// unsaved item in memory on error.
+    fn save(&mut self, download: Download) -> Result<(), String>;
 
     /// Returns a borrowed slice of all stored downloads.
     fn list(&self) -> &[Download];
@@ -83,58 +96,141 @@ pub trait DownloadStore {
     /// Returns a mutable reference to the download with `id`, or `None` if it does not exist.
     fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download>;
 
-    /// Removes and returns the download with `id`, or `None` if it does not exist.
-    fn remove(&mut self, id: DownloadId) -> Option<Download>;
+    /// Removes and returns the download with `id`, or `Ok(None)` if it does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable deletion fails; implementations must retain the item in
+    /// memory if the durable delete did not commit.
+    fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String>;
 
     /// Flushes in-memory changes for `id` to durable storage (no-op for memory stores).
-    fn persist(&mut self, _id: DownloadId) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the durable update fails.
+    fn persist(&mut self, _id: DownloadId) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Persists HTTP `ETag` / `Last-Modified` resume validators for `id`.
-    fn save_resume_meta(&mut self, _id: DownloadId, _meta: &HttpResumeMeta) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the durable update fails.
+    fn save_resume_meta(&mut self, _id: DownloadId, _meta: &HttpResumeMeta) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads persisted HTTP resume validators for `id`, if any.
-    fn load_resume_meta(&self, _id: DownloadId) -> Option<HttpResumeMeta> {
-        None
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_resume_meta(&self, _id: DownloadId) -> Result<Option<HttpResumeMeta>, String> {
+        Ok(None)
     }
 
     /// Persists the selected file indices for a `.torrent` download.
-    fn save_torrent_selection(&mut self, _id: DownloadId, _indices: &[usize]) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if serialization or durable persistence fails.
+    fn save_torrent_selection(&mut self, _id: DownloadId, _indices: &[usize]) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads persisted file indices for a `.torrent` download, if any.
-    fn load_torrent_selection(&self, _id: DownloadId) -> Option<Vec<usize>> {
-        None
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store or decoding the JSON fails.
+    fn load_torrent_selection(&self, _id: DownloadId) -> Result<Option<Vec<usize>>, String> {
+        Ok(None)
     }
 
     /// Persists aggregate bandwidth quota counters (no-op for memory stores).
-    fn save_quota(&mut self, _tracker: &QuotaTracker) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the durable upsert fails.
+    fn save_quota(&mut self, _tracker: &QuotaTracker) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads persisted bandwidth quota counters (defaults to zero for memory stores).
-    fn load_quota(&self) -> QuotaTracker {
-        QuotaTracker::default()
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_quota(&self) -> Result<QuotaTracker, String> {
+        Ok(QuotaTracker::default())
     }
 
     /// Persists the user's network privacy & VPN kill-switch policy (no-op for memory stores).
-    fn save_network_policy(&mut self, _policy: &NetworkPolicy) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_network_policy(&mut self, _policy: &NetworkPolicy) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads persisted network privacy & VPN kill-switch policy (defaults to disabled).
-    fn load_network_policy(&self) -> NetworkPolicy {
-        NetworkPolicy::default()
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_network_policy(&self) -> Result<NetworkPolicy, String> {
+        Ok(NetworkPolicy::default())
     }
 
     /// Persists an optional local TMDB API key or v4 read token (no-op for memory stores).
-    fn save_tmdb_token(&mut self, _token: Option<&str>) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if storing or removing the credential fails.
+    fn save_tmdb_token(&mut self, _token: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads an optional local TMDB API key or v4 read token (defaults to `None`).
-    fn load_tmdb_token(&self) -> Option<String> {
-        None
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if reading from the credential store fails.
+    fn load_tmdb_token(&self) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Persists user speed, connectivity, and quota-safety settings (no-op for memory stores).
-    fn save_connection_config(&mut self, _config: &ConnectionConfig) {}
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_connection_config(&mut self, _config: &ConnectionConfig) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Loads persisted speed, connectivity, and quota-safety settings.
-    fn load_connection_config(&self) -> ConnectionConfig {
-        ConnectionConfig::default()
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
+        Ok(ConnectionConfig::default())
+    }
+}
+
+fn load_or_default<T>(res: Result<T, String>, default: T, err_slot: &mut Option<String>) -> T {
+    match res {
+        Ok(value) => value,
+        Err(err) => {
+            if err_slot.is_none() {
+                *err_slot = Some(err);
+            }
+            default
+        }
     }
 }
 
@@ -153,15 +249,33 @@ pub struct AppService<S: DownloadStore> {
     tmdb_token: Option<String>,
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
+    last_storage_error: Option<String>,
 }
 
 impl<S: DownloadStore> AppService<S> {
     /// Creates a new [`AppService`] owning the given `store` and loading persisted state.
+    ///
+    /// Any read error encountered while loading initial state is recorded in
+    /// [`Self::last_storage_error`] instead of being discarded silently.
     pub fn new(store: S) -> Self {
-        let quota = store.load_quota();
-        let network_policy = store.load_network_policy();
-        let connection_config = store.load_connection_config().normalized();
-        let tmdb_token = store.load_tmdb_token();
+        let mut last_storage_error = None;
+        let quota = load_or_default(
+            store.load_quota(),
+            QuotaTracker::default(),
+            &mut last_storage_error,
+        );
+        let network_policy = load_or_default(
+            store.load_network_policy(),
+            NetworkPolicy::default(),
+            &mut last_storage_error,
+        );
+        let connection_config = load_or_default(
+            store.load_connection_config(),
+            ConnectionConfig::default(),
+            &mut last_storage_error,
+        )
+        .normalized();
+        let tmdb_token = load_or_default(store.load_tmdb_token(), None, &mut last_storage_error);
         Self {
             store,
             quota,
@@ -173,6 +287,23 @@ impl<S: DownloadStore> AppService<S> {
             tmdb_token,
             schedules: Vec::new(),
             next_schedule_id: 1,
+            last_storage_error,
+        }
+    }
+
+    /// Returns the most recent storage error recorded by non-Result operations, if any.
+    pub fn last_storage_error(&self) -> Option<&str> {
+        self.last_storage_error.as_deref()
+    }
+
+    /// Returns and clears the most recent recorded storage error, if any.
+    pub fn take_storage_error(&mut self) -> Option<String> {
+        self.last_storage_error.take()
+    }
+
+    fn record_result(&mut self, res: Result<(), String>) {
+        if let Err(err) = res {
+            self.last_storage_error = Some(err);
         }
     }
 
@@ -181,11 +312,16 @@ impl<S: DownloadStore> AppService<S> {
         self.connection_config
     }
 
-    /// Normalizes and persists `config` into storage.
-    pub fn set_connection_config(&mut self, config: ConnectionConfig) {
+    /// Normalizes and persists `config` into storage before updating in-memory state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if persisting `config` fails.
+    pub fn set_connection_config(&mut self, config: ConnectionConfig) -> Result<(), String> {
         let normalized = config.normalized();
-        self.store.save_connection_config(&normalized);
+        self.store.save_connection_config(&normalized)?;
         self.connection_config = normalized;
+        Ok(())
     }
 
     /// Returns the locally configured TMDB API key or v4 Read Access Token, if any.
@@ -193,11 +329,16 @@ impl<S: DownloadStore> AppService<S> {
         self.tmdb_token.as_deref()
     }
 
-    /// Persists or clears the local TMDB API key / Read Access Token.
-    pub fn set_tmdb_token(&mut self, token: Option<String>) {
+    /// Persists or clears the local TMDB API key / Read Access Token before updating memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if updating the credential store fails.
+    pub fn set_tmdb_token(&mut self, token: Option<String>) -> Result<(), String> {
         let normalized = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        self.store.save_tmdb_token(normalized.as_deref());
+        self.store.save_tmdb_token(normalized.as_deref())?;
         self.tmdb_token = normalized;
+        Ok(())
     }
 
     /// Returns the active [`NetworkPolicy`].
@@ -205,12 +346,12 @@ impl<S: DownloadStore> AppService<S> {
         &self.network_policy
     }
 
-    /// Validates, normalizes, and persists `policy` into storage.
+    /// Validates, normalizes, and persists `policy` into storage before updating memory.
     ///
     /// # Errors
     ///
     /// Returns an error string when `policy.proxy_url` is malformed, uses an unsupported scheme,
-    /// or embeds plain-text credentials.
+    /// embeds plain-text credentials, or fails to persist.
     pub fn set_network_policy(&mut self, mut policy: NetworkPolicy) -> Result<(), String> {
         policy.required_interface = policy
             .required_interface
@@ -221,7 +362,7 @@ impl<S: DownloadStore> AppService<S> {
             Some(raw) if !raw.trim().is_empty() => Some(validate_proxy_url(&raw)?),
             _ => None,
         };
-        self.store.save_network_policy(&policy);
+        self.store.save_network_policy(&policy)?;
         self.network_policy = policy;
         Ok(())
     }
@@ -231,61 +372,61 @@ impl<S: DownloadStore> AppService<S> {
         evaluate_kill_switch(&self.network_policy, interfaces)
     }
 
+    fn register_download(
+        &mut self,
+        build: impl FnOnce(DownloadId) -> Result<Download, DomainError>,
+    ) -> Result<DownloadId, AppError> {
+        let id = self.store.next_id().map_err(AppError::Storage)?;
+        let download = build(id)?;
+        self.store.save(download).map_err(AppError::Storage)?;
+        Ok(id)
+    }
+
     /// Validates and registers a new download task, returning its assigned [`DownloadId`].
-    ///
-    /// Note the order: we validate via [`Download::new`] *before* saving so invalid tasks
-    /// never enter the store.
     ///
     /// # Errors
     ///
-    /// Propagates [`DomainError`] if domain validation fails (for example, an empty name).
+    /// Returns [`AppError::Domain`] if validation fails or [`AppError::Storage`] if persistence
+    /// fails.
     pub fn add_download(
         &mut self,
         name: impl Into<String>,
         kind: DownloadKind,
-    ) -> Result<DownloadId, DomainError> {
-        let id = self.store.next_id();
-        // The `?` operator returns early with `Err(e)` if `Download::new` fails.
-        let download = Download::new(id, name, kind)?;
-        self.store.save(download);
-        Ok(id)
+    ) -> Result<DownloadId, AppError> {
+        self.register_download(|id| Download::new(id, name, kind))
     }
 
     /// Validates an HTTP/HTTPS URL and registers a new download task.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidUrl`] or [`DomainError::UnsupportedScheme`] if the URL is
-    /// invalid or not `http`/`https`.
+    /// Returns [`AppError::Domain`] for invalid/unsupported URLs or [`AppError::Storage`] if
+    /// persistence fails.
     pub fn add_http_download(
         &mut self,
         url: &str,
         name_override: Option<&str>,
-    ) -> Result<DownloadId, DomainError> {
-        let id = self.store.next_id();
-        let download = Download::with_url(id, url, name_override)?;
-        self.store.save(download);
-        Ok(id)
+    ) -> Result<DownloadId, AppError> {
+        self.register_download(|id| Download::with_url(id, url, name_override))
     }
 
     /// Validates a magnet URI and registers a new BitTorrent download task.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidMagnet`] if the magnet URI is invalid.
-    pub fn add_magnet_download(&mut self, magnet_uri: &str) -> Result<DownloadId, DomainError> {
-        let id = self.store.next_id();
-        let download = Download::with_magnet(id, magnet_uri)?;
-        self.store.save(download);
-        Ok(id)
+    /// Returns [`AppError::Domain`] for an invalid magnet URI or [`AppError::Storage`] if
+    /// persistence fails.
+    pub fn add_magnet_download(&mut self, magnet_uri: &str) -> Result<DownloadId, AppError> {
+        self.register_download(|id| Download::with_magnet(id, magnet_uri))
     }
 
     /// Validates a local `.torrent` path and registers a new BitTorrent download task.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidTorrentPath`] if the path is invalid.
-    pub fn add_torrent_file_download(&mut self, path: &Path) -> Result<DownloadId, DomainError> {
+    /// Returns [`AppError::Domain`] for an invalid path or [`AppError::Storage`] if persistence
+    /// fails.
+    pub fn add_torrent_file_download(&mut self, path: &Path) -> Result<DownloadId, AppError> {
         self.add_torrent_file_download_with_name(path, None)
     }
 
@@ -294,16 +435,14 @@ impl<S: DownloadStore> AppService<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidTorrentPath`] if the path is invalid.
+    /// Returns [`AppError::Domain`] for an invalid path or [`AppError::Storage`] if persistence
+    /// fails.
     pub fn add_torrent_file_download_with_name(
         &mut self,
         path: &Path,
         name_override: Option<&str>,
-    ) -> Result<DownloadId, DomainError> {
-        let id = self.store.next_id();
-        let download = Download::with_torrent_file_named(id, path, name_override)?;
-        self.store.save(download);
-        Ok(id)
+    ) -> Result<DownloadId, AppError> {
+        self.register_download(|id| Download::with_torrent_file_named(id, path, name_override))
     }
 
     /// Applies a [`TransferEvent`] from a background worker to the matching domain record
@@ -352,8 +491,10 @@ impl<S: DownloadStore> AppService<S> {
                     self.quota
                         .record(kind, TrafficDirection::Download, *downloaded_delta);
                 }
-                self.store.persist(*id);
-                self.store.save_quota(&self.quota);
+                let persist_res = self.store.persist(*id);
+                let quota_res = self.store.save_quota(&self.quota);
+                self.record_result(persist_res);
+                self.record_result(quota_res);
                 true
             }
             TransferEvent::Paused {
@@ -373,8 +514,10 @@ impl<S: DownloadStore> AppService<S> {
                     self.quota
                         .record(kind, TrafficDirection::Download, *downloaded_delta);
                 }
-                self.store.persist(*id);
-                self.store.save_quota(&self.quota);
+                let persist_res = self.store.persist(*id);
+                let quota_res = self.store.save_quota(&self.quota);
+                self.record_result(persist_res);
+                self.record_result(quota_res);
                 true
             }
             TransferEvent::Failed { id, error } => {
@@ -385,7 +528,8 @@ impl<S: DownloadStore> AppService<S> {
                     return false;
                 }
                 dl.mark_failed(error);
-                self.store.persist(*id);
+                let persist_res = self.store.persist(*id);
+                self.record_result(persist_res);
                 true
             }
         }
@@ -395,9 +539,11 @@ impl<S: DownloadStore> AppService<S> {
     pub fn persist_all(&mut self) {
         let ids: Vec<DownloadId> = self.store.list().iter().map(Download::id).collect();
         for id in ids {
-            self.store.persist(id);
+            let res = self.store.persist(id);
+            self.record_result(res);
         }
-        self.store.save_quota(&self.quota);
+        let quota_res = self.store.save_quota(&self.quota);
+        self.record_result(quota_res);
     }
 
     /// Returns current aggregate payload counters.
@@ -423,7 +569,8 @@ impl<S: DownloadStore> AppService<S> {
     /// Resets quota counters to zero and persists the reset.
     pub fn reset_quota(&mut self) {
         self.quota.reset();
-        self.store.save_quota(&self.quota);
+        let res = self.store.save_quota(&self.quota);
+        self.record_result(res);
     }
 
     /// Returns the active [`QueuePolicy`].
@@ -489,11 +636,16 @@ impl<S: DownloadStore> AppService<S> {
 
     /// Persists selected file indices for a `.torrent` download.
     pub fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) {
-        self.store.save_torrent_selection(id, indices);
+        let res = self.store.save_torrent_selection(id, indices);
+        self.record_result(res);
     }
 
     /// Loads persisted file indices for a `.torrent` download, if any.
-    pub fn load_torrent_selection(&self, id: DownloadId) -> Option<Vec<usize>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the store query or JSON decode fails.
+    pub fn load_torrent_selection(&self, id: DownloadId) -> Result<Option<Vec<usize>>, String> {
         self.store.load_torrent_selection(id)
     }
 
@@ -504,7 +656,8 @@ impl<S: DownloadStore> AppService<S> {
             let _ = self.update_download_selection_progress(id, None, total);
         } else if let Some(dl) = self.store.get_mut(id) {
             dl.update_progress(dl.bytes_done(), None, dl.speed_bytes_per_sec());
-            self.store.persist(id);
+            let res = self.store.persist(id);
+            self.record_result(res);
         }
     }
 
@@ -520,70 +673,88 @@ impl<S: DownloadStore> AppService<S> {
     ) -> bool {
         if let Some(dl) = self.store.get_mut(id) {
             let reopened = dl.update_selected_progress(selected_done, selected_total);
-            self.store.persist(id);
+            let res = self.store.persist(id);
+            self.record_result(res);
             return reopened;
         }
         false
+    }
+
+    fn mutate_and_persist(
+        &mut self,
+        id: DownloadId,
+        mutate: impl FnOnce(&mut Download) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let prev = {
+            let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
+            let snapshot = download.clone();
+            mutate(download)?;
+            snapshot
+        };
+        if let Err(err) = self.store.persist(id) {
+            if let Some(download) = self.store.get_mut(id) {
+                *download = prev;
+            }
+            return Err(AppError::Storage(err));
+        }
+        Ok(())
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Downloading`].
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
-    /// status transition is invalid.
+    /// Returns [`AppError::NotFound`], [`AppError::Domain`], or [`AppError::Storage`] (rolling
+    /// back memory on persistence failure).
     pub fn start_download(&mut self, id: DownloadId) -> Result<(), AppError> {
-        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
-        download.start()?;
-        self.store.persist(id);
-        Ok(())
+        self.mutate_and_persist(id, |dl| Ok(dl.start()?))
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Paused`].
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
-    /// status transition is invalid.
+    /// Returns [`AppError::NotFound`], [`AppError::Domain`], or [`AppError::Storage`] (rolling
+    /// back memory on persistence failure).
     pub fn pause_download(&mut self, id: DownloadId) -> Result<(), AppError> {
-        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
-        download.pause()?;
-        self.store.persist(id);
-        Ok(())
+        self.mutate_and_persist(id, |dl| Ok(dl.pause()?))
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Stopped`].
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist, or [`AppError::Domain`] if the
-    /// status transition is invalid.
+    /// Returns [`AppError::NotFound`], [`AppError::Domain`], or [`AppError::Storage`] (rolling
+    /// back memory on persistence failure).
     pub fn stop_download(&mut self, id: DownloadId) -> Result<(), AppError> {
-        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
-        download.stop()?;
-        self.store.persist(id);
-        Ok(())
+        self.mutate_and_persist(id, |dl| Ok(dl.stop()?))
     }
 
     /// Updates the queue [`Priority`] of an existing download.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist.
+    /// Returns [`AppError::NotFound`] or [`AppError::Storage`] (rolling back memory on
+    /// persistence failure).
     pub fn set_priority(&mut self, id: DownloadId, priority: Priority) -> Result<(), AppError> {
-        let download = self.store.get_mut(id).ok_or(AppError::NotFound(id))?;
-        download.set_priority(priority);
-        self.store.persist(id);
-        Ok(())
+        self.mutate_and_persist(id, |dl| {
+            dl.set_priority(priority);
+            Ok(())
+        })
     }
 
     /// Saves HTTP resume validators (`ETag` / `Last-Modified`) for `id`.
     pub fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) {
-        self.store.save_resume_meta(id, meta);
+        let res = self.store.save_resume_meta(id, meta);
+        self.record_result(res);
     }
 
     /// Loads persisted HTTP resume validators for `id`, if available.
-    pub fn load_resume_meta(&self, id: DownloadId) -> Option<HttpResumeMeta> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the store query fails.
+    pub fn load_resume_meta(&self, id: DownloadId) -> Result<Option<HttpResumeMeta>, String> {
         self.store.load_resume_meta(id)
     }
 
@@ -594,13 +765,17 @@ impl<S: DownloadStore> AppService<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist.
+    /// Returns [`AppError::NotFound`] if `id` does not exist or [`AppError::Storage`] if durable
+    /// deletion fails.
     pub fn remove_download(
         &mut self,
         id: DownloadId,
         _mode: RemoveMode,
     ) -> Result<Download, AppError> {
-        self.store.remove(id).ok_or(AppError::NotFound(id))
+        self.store
+            .remove(id)
+            .map_err(AppError::Storage)?
+            .ok_or(AppError::NotFound(id))
     }
 
     /// Returns all registered downloads as an immutable slice.
@@ -622,13 +797,14 @@ mod tests {
     }
 
     impl DownloadStore for TestStore {
-        fn next_id(&mut self) -> DownloadId {
+        fn next_id(&mut self) -> Result<DownloadId, String> {
             self.counter += 1;
-            DownloadId::new(self.counter)
+            Ok(DownloadId::new(self.counter))
         }
 
-        fn save(&mut self, download: Download) {
+        fn save(&mut self, download: Download) -> Result<(), String> {
             self.items.push(download);
+            Ok(())
         }
 
         fn list(&self) -> &[Download] {
@@ -639,11 +815,12 @@ mod tests {
             self.items.iter_mut().find(|d| d.id() == id)
         }
 
-        fn remove(&mut self, id: DownloadId) -> Option<Download> {
-            self.items
+        fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+            Ok(self
+                .items
                 .iter()
                 .position(|d| d.id() == id)
-                .map(|idx| self.items.remove(idx))
+                .map(|idx| self.items.remove(idx)))
         }
     }
 
@@ -668,7 +845,7 @@ mod tests {
         let mut service = AppService::new(TestStore::default());
         let result = service.add_download("   ", DownloadKind::Http);
 
-        assert_eq!(result, Err(DomainError::EmptyName));
+        assert_eq!(result, Err(AppError::Domain(DomainError::EmptyName)));
         assert!(service.list_downloads().is_empty());
     }
 

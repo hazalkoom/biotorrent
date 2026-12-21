@@ -316,6 +316,7 @@ fn app_error_status(err: &AppError) -> StatusCode {
     match err {
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::Domain(inner) => domain_error_status(inner),
+        AppError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -468,7 +469,7 @@ async fn add_download<S: DownloadStore + Send + 'static>(
             Json(AddDownloadResponse { id: id.as_u64() }),
         )
             .into_response(),
-        Err(err) => json_error(domain_error_status(&err), err.to_string()),
+        Err(err) => json_error(app_error_status(&err), err.to_string()),
     }
 }
 

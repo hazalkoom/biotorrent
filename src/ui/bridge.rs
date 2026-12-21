@@ -202,6 +202,7 @@ pub struct UiBridge<S: DownloadStore> {
 impl<S: DownloadStore> UiBridge<S> {
     /// Creates a new IPC bridge wrapping `service` and targeting `save_dir`.
     pub fn new(service: AppService<S>, save_dir: impl Into<String>) -> Self {
+        let last_error = service.last_storage_error().map(ToOwned::to_owned);
         Self {
             service,
             torrent_files: HashMap::new(),
@@ -215,7 +216,7 @@ impl<S: DownloadStore> UiBridge<S> {
             save_dir: save_dir.into(),
             auto_fetch_artwork: true,
             selected_id: None,
-            last_error: None,
+            last_error,
             revealed_source_url: None,
         }
     }

@@ -89,7 +89,11 @@ impl SqliteStore {
     }
 
     /// Reads a persisted key/value setting from the `settings` table.
-    pub fn get_setting(&self, key: &str) -> Option<String> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the SQLite query fails.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
         self.conn
             .query_row(
                 "SELECT value FROM settings WHERE key = ?1",
@@ -97,8 +101,7 @@ impl SqliteStore {
                 |row| row.get::<_, String>(0),
             )
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|err| format!("failed to read setting '{key}': {err}"))
     }
 
     /// Upserts a key/value setting in the `settings` table.
@@ -107,14 +110,24 @@ impl SqliteStore {
     ///
     /// Returns an error string if the SQLite write fails.
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
-        self.conn
-            .execute(
+        self.set_settings(&[(key, value)])
+    }
+
+    fn set_settings(&mut self, pairs: &[(&str, &str)]) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|err| format!("failed to start settings transaction: {err}"))?;
+        for (key, value) in pairs {
+            tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![key, value],
             )
             .map_err(|err| format!("failed to save setting '{key}': {err}"))?;
-        Ok(())
+        }
+        tx.commit()
+            .map_err(|err| format!("failed to commit settings transaction: {err}"))
     }
 
     /// Counts recorded events of a given `event_type` in `download_events`.
@@ -248,24 +261,34 @@ impl SqliteStore {
 }
 
 impl DownloadStore for SqliteStore {
-    fn next_id(&mut self) -> DownloadId {
+    fn next_id(&mut self) -> Result<DownloadId, String> {
         self.next_raw_id += 1;
-        DownloadId::new(self.next_raw_id)
+        Ok(DownloadId::new(self.next_raw_id))
     }
 
-    fn save(&mut self, download: Download) {
+    fn save(&mut self, download: Download) -> Result<(), String> {
         let now = now_epoch_ms();
-        let id_i64 = download.id().as_u64() as i64;
+        let id_u64 = download.id().as_u64();
+        let id_i64 = id_u64 as i64;
         let bytes_done_i64 = download.bytes_done() as i64;
         let bytes_total_i64 = download.bytes_total().map(|b| b as i64);
 
         // Persist only a redacted source URL and keep the raw secret (if any) in the owner-only
         // credential store so resume/restart keeps working without leaking the secret to SQLite.
-        let stored_source = download.source_url().map(|value| {
-            store_source_url(self.credentials.as_ref(), download.id().as_u64(), value)
-        });
+        let stored_source = match download.source_url() {
+            Some(value) => Some(store_source_url(
+                self.credentials.as_ref(),
+                id_u64,
+                value,
+            )?),
+            None => None,
+        };
 
-        let _ = self.conn.execute(
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|err| format!("failed to start save transaction: {err}"))?;
+        tx.execute(
             "INSERT INTO downloads (
                 id, kind, name, status, priority, source_url,
                 bytes_done, bytes_total, last_error, created_at, updated_at
@@ -283,14 +306,19 @@ impl DownloadStore for SqliteStore {
                 now,
                 now,
             ],
-        );
-        let _ = self.conn.execute(
+        )
+        .map_err(|err| format!("failed to insert download {id_u64}: {err}"))?;
+        tx.execute(
             "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
              VALUES (?1, 'added', ?2, ?3)",
             params![id_i64, now, format!("Added {}", download.name())],
-        );
+        )
+        .map_err(|err| format!("failed to log add event for download {id_u64}: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit download {id_u64}: {err}"))?;
 
         self.downloads.push(download);
+        Ok(())
     }
 
     fn list(&self) -> &[Download] {
@@ -301,64 +329,88 @@ impl DownloadStore for SqliteStore {
         self.downloads.iter_mut().find(|d| d.id() == id)
     }
 
-    fn remove(&mut self, id: DownloadId) -> Option<Download> {
-        let idx = self.downloads.iter().position(|d| d.id() == id)?;
-        let removed = self.downloads.remove(idx);
+    fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+        let Some(idx) = self.downloads.iter().position(|d| d.id() == id) else {
+            return Ok(None);
+        };
+        let name = self.downloads[idx].name().to_owned();
         let now = now_epoch_ms();
-        let id_i64 = id.as_u64() as i64;
+        let id_u64 = id.as_u64();
+        let id_i64 = id_u64 as i64;
 
-        let _ = self
+        let tx = self
             .conn
-            .execute("DELETE FROM downloads WHERE id = ?1", params![id_i64]);
-        let _ = self.credentials.remove(&source_url_key(id.as_u64()));
-        let _ = self.conn.execute(
+            .transaction()
+            .map_err(|err| format!("failed to start remove transaction: {err}"))?;
+        tx.execute("DELETE FROM downloads WHERE id = ?1", params![id_i64])
+            .map_err(|err| format!("failed to delete download {id_u64}: {err}"))?;
+        tx.execute(
             "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
              VALUES (?1, 'removed', ?2, ?3)",
-            params![id_i64, now, format!("Removed {}", removed.name())],
-        );
-        Some(removed)
+            params![id_i64, now, format!("Removed {name}")],
+        )
+        .map_err(|err| format!("failed to log remove event for download {id_u64}: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit removal of download {id_u64}: {err}"))?;
+
+        let removed = self.downloads.remove(idx);
+        self.credentials
+            .remove(&source_url_key(id_u64))
+            .map_err(|err| format!("failed to remove credentials for download {id_u64}: {err}"))?;
+        Ok(Some(removed))
     }
 
-    fn persist(&mut self, id: DownloadId) {
+    fn persist(&mut self, id: DownloadId) -> Result<(), String> {
         let Some(dl) = self.downloads.iter().find(|d| d.id() == id) else {
-            return;
+            return Ok(());
         };
         let now = now_epoch_ms();
-        let _ = self.conn.execute(
-            "UPDATE downloads
-             SET status = ?1, priority = ?2, bytes_done = ?3, bytes_total = ?4,
-                 last_error = ?5, updated_at = ?6
-             WHERE id = ?7",
-            params![
-                status_to_str(dl.status()),
-                priority_to_str(dl.priority()),
-                dl.bytes_done() as i64,
-                dl.bytes_total().map(|b| b as i64),
-                dl.last_error(),
-                now,
-                dl.id().as_u64() as i64,
-            ],
-        );
+        self.conn
+            .execute(
+                "UPDATE downloads
+                 SET status = ?1, priority = ?2, bytes_done = ?3, bytes_total = ?4,
+                     last_error = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    status_to_str(dl.status()),
+                    priority_to_str(dl.priority()),
+                    dl.bytes_done() as i64,
+                    dl.bytes_total().map(|b| b as i64),
+                    dl.last_error(),
+                    now,
+                    dl.id().as_u64() as i64,
+                ],
+            )
+            .map_err(|err| format!("failed to persist download {}: {err}", id.as_u64()))?;
+        Ok(())
     }
 
-    fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) {
+    fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) -> Result<(), String> {
         let now = now_epoch_ms();
-        let _ = self.conn.execute(
-            "UPDATE downloads
-             SET etag = ?1, last_modified = ?2, bytes_total = COALESCE(?3, bytes_total),
-                 updated_at = ?4
-             WHERE id = ?5",
-            params![
-                meta.etag.as_deref(),
-                meta.last_modified.as_deref(),
-                meta.expected_total.map(|b| b as i64),
-                now,
-                id.as_u64() as i64,
-            ],
-        );
+        self.conn
+            .execute(
+                "UPDATE downloads
+                 SET etag = ?1, last_modified = ?2, bytes_total = COALESCE(?3, bytes_total),
+                     updated_at = ?4
+                 WHERE id = ?5",
+                params![
+                    meta.etag.as_deref(),
+                    meta.last_modified.as_deref(),
+                    meta.expected_total.map(|b| b as i64),
+                    now,
+                    id.as_u64() as i64,
+                ],
+            )
+            .map_err(|err| {
+                format!(
+                    "failed to save resume metadata for download {}: {err}",
+                    id.as_u64()
+                )
+            })?;
+        Ok(())
     }
 
-    fn load_resume_meta(&self, id: DownloadId) -> Option<HttpResumeMeta> {
+    fn load_resume_meta(&self, id: DownloadId) -> Result<Option<HttpResumeMeta>, String> {
         self.conn
             .query_row(
                 "SELECT etag, last_modified, bytes_total FROM downloads WHERE id = ?1",
@@ -375,21 +427,34 @@ impl DownloadStore for SqliteStore {
                 },
             )
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|err| {
+                format!(
+                    "failed to load resume metadata for download {}: {err}",
+                    id.as_u64()
+                )
+            })
     }
 
-    fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) {
-        let encoded = serde_json::to_string(indices).unwrap_or_else(|_| String::from("[]"));
-        let _ = self.conn.execute(
-            "INSERT INTO torrent_selections (download_id, selected_indices) VALUES (?1, ?2)
-             ON CONFLICT(download_id) DO UPDATE SET selected_indices = excluded.selected_indices",
-            params![id.as_u64() as i64, encoded],
-        );
+    fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) -> Result<(), String> {
+        let encoded = serde_json::to_string(indices)
+            .map_err(|err| format!("failed to encode torrent selection: {err}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO torrent_selections (download_id, selected_indices) VALUES (?1, ?2)
+                 ON CONFLICT(download_id) DO UPDATE SET selected_indices = excluded.selected_indices",
+                params![id.as_u64() as i64, encoded],
+            )
+            .map_err(|err| {
+                format!(
+                    "failed to save torrent selection for download {}: {err}",
+                    id.as_u64()
+                )
+            })?;
+        Ok(())
     }
 
-    fn load_torrent_selection(&self, id: DownloadId) -> Option<Vec<usize>> {
-        let raw: String = self
+    fn load_torrent_selection(&self, id: DownloadId) -> Result<Option<Vec<usize>>, String> {
+        let raw: Option<String> = self
             .conn
             .query_row(
                 "SELECT selected_indices FROM torrent_selections WHERE download_id = ?1",
@@ -397,34 +462,51 @@ impl DownloadStore for SqliteStore {
                 |row| row.get(0),
             )
             .optional()
-            .ok()
-            .flatten()?;
-        serde_json::from_str::<Vec<usize>>(&raw).ok()
+            .map_err(|err| {
+                format!(
+                    "failed to load torrent selection for download {}: {err}",
+                    id.as_u64()
+                )
+            })?;
+        match raw {
+            Some(json) => serde_json::from_str::<Vec<usize>>(&json)
+                .map(Some)
+                .map_err(|err| {
+                    format!(
+                        "corrupt torrent selection JSON for download {}: {err}",
+                        id.as_u64()
+                    )
+                }),
+            None => Ok(None),
+        }
     }
 
-    fn save_quota(&mut self, tracker: &QuotaTracker) {
+    fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
         let now = now_epoch_ms();
-        let _ = self.conn.execute(
-            "INSERT INTO quota_usage (
-                id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                http_down_bytes = excluded.http_down_bytes,
-                http_up_bytes = excluded.http_up_bytes,
-                torrent_down_bytes = excluded.torrent_down_bytes,
-                torrent_up_bytes = excluded.torrent_up_bytes,
-                updated_at = excluded.updated_at",
-            params![
-                tracker.http_down_bytes as i64,
-                tracker.http_up_bytes as i64,
-                tracker.torrent_down_bytes as i64,
-                tracker.torrent_up_bytes as i64,
-                now,
-            ],
-        );
+        self.conn
+            .execute(
+                "INSERT INTO quota_usage (
+                    id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    http_down_bytes = excluded.http_down_bytes,
+                    http_up_bytes = excluded.http_up_bytes,
+                    torrent_down_bytes = excluded.torrent_down_bytes,
+                    torrent_up_bytes = excluded.torrent_up_bytes,
+                    updated_at = excluded.updated_at",
+                params![
+                    tracker.http_down_bytes as i64,
+                    tracker.http_up_bytes as i64,
+                    tracker.torrent_down_bytes as i64,
+                    tracker.torrent_up_bytes as i64,
+                    now,
+                ],
+            )
+            .map_err(|err| format!("failed to save quota usage: {err}"))?;
+        Ok(())
     }
 
-    fn load_quota(&self) -> QuotaTracker {
+    fn load_quota(&self) -> Result<QuotaTracker, String> {
         self.conn
             .query_row(
                 "SELECT http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes
@@ -440,12 +522,11 @@ impl DownloadStore for SqliteStore {
                 },
             )
             .optional()
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+            .map(|opt| opt.unwrap_or_default())
+            .map_err(|err| format!("failed to load quota usage: {err}"))
     }
 
-    fn save_network_policy(&mut self, policy: &NetworkPolicy) {
+    fn save_network_policy(&mut self, policy: &NetworkPolicy) -> Result<(), String> {
         let ks = if policy.kill_switch_enabled { "1" } else { "0" };
         let iface = policy.required_interface.as_deref().unwrap_or("");
         let proxy = policy.proxy_url.as_deref().unwrap_or("");
@@ -454,95 +535,97 @@ impl DownloadStore for SqliteStore {
         } else {
             "0"
         };
-        let _ = self.set_setting("net.kill_switch_enabled", ks);
-        let _ = self.set_setting("net.required_interface", iface);
-        let _ = self.set_setting("net.proxy_url", proxy);
-        let _ = self.set_setting("net.disable_dht_on_proxy", dht);
+        self.set_settings(&[
+            ("net.kill_switch_enabled", ks),
+            ("net.required_interface", iface),
+            ("net.proxy_url", proxy),
+            ("net.disable_dht_on_proxy", dht),
+        ])
     }
 
-    fn load_network_policy(&self) -> NetworkPolicy {
+    fn load_network_policy(&self) -> Result<NetworkPolicy, String> {
         let kill_switch_enabled = self
-            .get_setting("net.kill_switch_enabled")
+            .get_setting("net.kill_switch_enabled")?
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let required_interface = self
-            .get_setting("net.required_interface")
+            .get_setting("net.required_interface")?
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         let proxy_url = self
-            .get_setting("net.proxy_url")
+            .get_setting("net.proxy_url")?
             .and_then(|raw| validate_proxy_url(&raw).ok());
         let disable_dht_on_proxy = self
-            .get_setting("net.disable_dht_on_proxy")
+            .get_setting("net.disable_dht_on_proxy")?
             .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
-        NetworkPolicy {
+        Ok(NetworkPolicy {
             kill_switch_enabled,
             required_interface,
             proxy_url,
             disable_dht_on_proxy,
-        }
+        })
     }
 
-    fn save_tmdb_token(&mut self, token: Option<&str>) {
+    fn save_tmdb_token(&mut self, token: Option<&str>) -> Result<(), String> {
         match token.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(value) => {
-                let _ = self.credentials.set(TMDB_TOKEN_KEY, value);
-            }
-            None => {
-                let _ = self.credentials.remove(TMDB_TOKEN_KEY);
-            }
+            Some(value) => self.credentials.set(TMDB_TOKEN_KEY, value),
+            None => self.credentials.remove(TMDB_TOKEN_KEY),
         }
     }
 
-    fn load_tmdb_token(&self) -> Option<String> {
-        self.credentials
-            .get(TMDB_TOKEN_KEY)
-            .ok()
-            .flatten()
+    fn load_tmdb_token(&self) -> Result<Option<String>, String> {
+        Ok(self
+            .credentials
+            .get(TMDB_TOKEN_KEY)?
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty()))
     }
 
-    fn save_connection_config(&mut self, config: &ConnectionConfig) {
+    fn save_connection_config(&mut self, config: &ConnectionConfig) -> Result<(), String> {
         let cfg = config.normalized();
-        let _ = self.set_setting("conn.http_connections", &cfg.http_connections.to_string());
-        let _ = self.set_setting("conn.listen_port", &cfg.listen_port.to_string());
-        let _ = self.set_setting("conn.enable_upnp", if cfg.enable_upnp { "1" } else { "0" });
-        let _ = self.set_setting("conn.enable_utp", if cfg.enable_utp { "1" } else { "0" });
-        let _ = self.set_setting("conn.peer_limit", &cfg.peer_limit.to_string());
-        let _ = self.set_setting(
-            "conn.allow_upload_and_seeding",
-            if cfg.allow_upload_and_seeding {
-                "1"
-            } else {
-                "0"
-            },
-        );
+        let http_conns = cfg.http_connections.to_string();
+        let listen_port = cfg.listen_port.to_string();
+        let peer_limit = cfg.peer_limit.to_string();
+        let upnp = if cfg.enable_upnp { "1" } else { "0" };
+        let utp = if cfg.enable_utp { "1" } else { "0" };
+        let seeding = if cfg.allow_upload_and_seeding {
+            "1"
+        } else {
+            "0"
+        };
+        self.set_settings(&[
+            ("conn.http_connections", &http_conns),
+            ("conn.listen_port", &listen_port),
+            ("conn.enable_upnp", upnp),
+            ("conn.enable_utp", utp),
+            ("conn.peer_limit", &peer_limit),
+            ("conn.allow_upload_and_seeding", seeding),
+        ])
     }
 
-    fn load_connection_config(&self) -> ConnectionConfig {
+    fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
         let def = ConnectionConfig::default();
         let http_connections = self
-            .get_setting("conn.http_connections")
+            .get_setting("conn.http_connections")?
             .and_then(|v| v.parse::<u8>().ok())
             .unwrap_or(def.http_connections);
         let listen_port = self
-            .get_setting("conn.listen_port")
+            .get_setting("conn.listen_port")?
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(def.listen_port);
         let enable_upnp = self
-            .get_setting("conn.enable_upnp")
+            .get_setting("conn.enable_upnp")?
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let enable_utp = self
-            .get_setting("conn.enable_utp")
+            .get_setting("conn.enable_utp")?
             .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
         let peer_limit = self
-            .get_setting("conn.peer_limit")
+            .get_setting("conn.peer_limit")?
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(def.peer_limit);
         let allow_upload_and_seeding = self
-            .get_setting("conn.allow_upload_and_seeding")
+            .get_setting("conn.allow_upload_and_seeding")?
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        ConnectionConfig {
+        Ok(ConnectionConfig {
             http_connections,
             listen_port,
             enable_upnp,
@@ -550,7 +633,7 @@ impl DownloadStore for SqliteStore {
             peer_limit,
             allow_upload_and_seeding,
         }
-        .normalized()
+        .normalized())
     }
 }
 
@@ -804,12 +887,18 @@ fn source_url_key(id: u64) -> String {
 ///
 /// `raw` values that carry no secret (local paths, already-redacted URLs) are returned unchanged
 /// and leave the credential store untouched, so the migration scrub never deletes a stored secret.
-fn store_source_url(credentials: &dyn CredentialStore, id: u64, raw: &str) -> String {
+fn store_source_url(
+    credentials: &dyn CredentialStore,
+    id: u64,
+    raw: &str,
+) -> Result<String, String> {
     let redacted = redact_source_url(raw);
     if redacted != raw {
-        let _ = credentials.set(&source_url_key(id), raw);
+        credentials
+            .set(&source_url_key(id), raw)
+            .map_err(|err| format!("failed to store source URL secret for download {id}: {err}"))?;
     }
-    redacted
+    Ok(redacted)
 }
 
 /// Default credential file location, alongside the SQLite database.
@@ -842,7 +931,7 @@ fn scrub_plaintext_source_urls(
     };
 
     for (id, raw) in rows {
-        let redacted = store_source_url(credentials, id.max(0) as u64, &raw);
+        let redacted = store_source_url(credentials, id.max(0) as u64, &raw)?;
         if redacted == raw {
             continue;
         }

@@ -367,7 +367,12 @@ impl<S: DownloadStore> DesktopApp<S> {
             service.tmdb_token(),
         );
 
-        let (torrent_files, resume_meta, titles) = restore_persisted_metadata(&service);
+        let (torrent_files, resume_meta, titles, restore_error) =
+            restore_persisted_metadata(&service);
+        let last_error = service
+            .last_storage_error()
+            .map(ToOwned::to_owned)
+            .or(restore_error);
         let selected_id = service.list_downloads().first().map(Download::id);
         let artwork_shared = Arc::new(Mutex::new(ArtworkLookup {
             resolver: artwork_resolver.clone(),
@@ -389,7 +394,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             torrent_file_progress: HashMap::new(),
             artwork_revisions: HashMap::new(),
             artwork_picker: None,
-            last_error: None,
+            last_error,
             status_message: None,
             runtime,
             downloader,
@@ -1052,7 +1057,10 @@ impl<S: DownloadStore> DesktopApp<S> {
         let trimmed = token.trim().to_owned();
         let next = (!trimmed.is_empty()).then_some(trimmed);
         let configured = next.is_some();
-        self.service.set_tmdb_token(next);
+        if let Err(err) = self.service.set_tmdb_token(next) {
+            self.last_error = Some(err);
+            return;
+        }
         self.rebuild_artwork_resolver();
         self.status_message = Some(String::from(if configured {
             "TMDB token saved locally."
@@ -1381,12 +1389,16 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
             }
         };
-        let resume_meta = self
-            .resume_meta
-            .get(&id)
-            .cloned()
-            .or_else(|| self.service.load_resume_meta(id))
-            .unwrap_or_default();
+        let resume_meta = match self.resume_meta.get(&id).cloned() {
+            Some(meta) => meta,
+            None => match self.service.load_resume_meta(id) {
+                Ok(meta) => meta.unwrap_or_default(),
+                Err(err) => {
+                    self.last_error = Some(err);
+                    HttpResumeMeta::default()
+                }
+            },
+        };
         let rate_rx = self.rate_limit_tx.subscribe();
         runtime.spawn(async move {
             let _ = downloader
@@ -1536,6 +1548,10 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             self.start_next_queued();
         }
+        if let Some(err) = self.service.take_storage_error() {
+            self.last_error = Some(err);
+            saw_event = true;
+        }
         saw_event
     }
 
@@ -1644,7 +1660,10 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn apply_connection_config(&mut self, config: ConnectionConfig) {
-        self.service.set_connection_config(config);
+        if let Err(err) = self.service.set_connection_config(config) {
+            self.last_error = Some(err);
+            return;
+        }
         let saved = self.service.connection_config();
         self.downloader = HttpDownloader::with_proxy_and_config(
             self.service.network_policy().proxy_url.as_deref(),
@@ -1833,38 +1852,53 @@ type RestoredMeta = (
     HashMap<DownloadId, Vec<TorrentFileEntry>>,
     HashMap<DownloadId, HttpResumeMeta>,
     HashMap<DownloadId, String>,
+    Option<String>,
 );
 
 fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> RestoredMeta {
     let mut torrent_files = HashMap::new();
     let mut resume_meta = HashMap::new();
     let mut titles = HashMap::new();
+    let mut first_error = None;
     for dl in service.list_downloads() {
         let id = dl.id();
         titles.insert(id, dl.name().to_owned());
         match dl.kind() {
-            DownloadKind::Http => {
-                if let Some(meta) = service.load_resume_meta(id) {
+            DownloadKind::Http => match service.load_resume_meta(id) {
+                Ok(Some(meta)) => {
                     resume_meta.insert(id, meta);
                 }
-            }
-            DownloadKind::Torrent => {
-                if let (Some(src), Some(selected)) =
-                    (dl.source_url(), service.load_torrent_selection(id))
-                    && !src.starts_with("magnet:?")
-                    && let Ok(bytes) = std::fs::read(src)
-                    && let Ok(meta) = inspect_torrent_bytes(&bytes)
-                {
-                    let mut entries = meta.files;
-                    for entry in &mut entries {
-                        entry.selected = selected.contains(&entry.index);
+                Ok(None) => {}
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
                     }
-                    torrent_files.insert(id, entries);
                 }
-            }
+            },
+            DownloadKind::Torrent => match service.load_torrent_selection(id) {
+                Ok(Some(selected)) => {
+                    if let Some(src) = dl.source_url()
+                        && !src.starts_with("magnet:?")
+                        && let Ok(bytes) = std::fs::read(src)
+                        && let Ok(meta) = inspect_torrent_bytes(&bytes)
+                    {
+                        let mut entries = meta.files;
+                        for entry in &mut entries {
+                            entry.selected = selected.contains(&entry.index);
+                        }
+                        torrent_files.insert(id, entries);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            },
         }
     }
-    (torrent_files, resume_meta, titles)
+    (torrent_files, resume_meta, titles, first_error)
 }
 
 fn serve_protocol_request(
