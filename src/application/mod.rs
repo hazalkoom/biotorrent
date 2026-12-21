@@ -136,7 +136,11 @@ pub trait DownloadStore {
     /// # Errors
     ///
     /// Returns an error string if serialization or durable persistence fails.
-    fn save_torrent_selection(&mut self, _id: DownloadId, _indices: &[usize]) -> Result<(), String> {
+    fn save_torrent_selection(
+        &mut self,
+        _id: DownloadId,
+        _indices: &[usize],
+    ) -> Result<(), String> {
         Ok(())
     }
 
@@ -1055,14 +1059,16 @@ mod tests {
             .add_http_download("https://example.com/archive.iso", None)
             .expect("add");
         service.start_download(id).expect("start");
-        assert!(service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
-            id,
-            bytes_done: 200,
-            bytes_total: Some(1000),
-            speed_bytes_per_sec: 100,
-            downloaded_delta: 200,
-            is_checking: false,
-        })));
+        assert!(
+            service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                id,
+                bytes_done: 200,
+                bytes_total: Some(1000),
+                speed_bytes_per_sec: 100,
+                downloaded_delta: 200,
+                is_checking: false,
+            }))
+        );
 
         let late_progress = TransferEvent::Progress(TransferProgress {
             id,
