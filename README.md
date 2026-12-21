@@ -57,6 +57,10 @@ biotorrent --inspect-torrent ./ubuntu.torrent
 # Start the opt-in LAN Remote API & web UI (disabled by default)
 biotorrent --remote-api 127.0.0.1:8787
 
+# Bearer tokens are provisioned once into an owner-only credentials file and are not reprinted
+# on every start; re-display them explicitly only when you need to copy them:
+biotorrent --remote-api 127.0.0.1:8787 --remote-print-tokens
+
 # Generate browser Native Messaging manifests
 biotorrent --print-firefox-manifest "rustorrent@example.org"
 biotorrent --print-chromium-manifest "chrome-extension://<EXTENSION_ID>/"

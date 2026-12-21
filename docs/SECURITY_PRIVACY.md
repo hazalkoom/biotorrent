@@ -34,7 +34,7 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 - Resume only after validating `206 Partial Content`, Content-Range and a stable validator (ETag/Last-Modified). Restart safely when validation fails.
 - Sanitize remote filenames and content types; do not execute downloaded files.
 - Surface TLS/certificate errors rather than disabling verification.
-- Remote management must not become an unrestricted proxy or SSRF endpoint. Apply host/network policy to URLs submitted remotely; private/local addresses should be rejected or require an explicit user-approved policy.
+- Remote management must not become an unrestricted proxy or SSRF endpoint. Apply host/network policy to URLs submitted remotely; reject loopback, private, link-local, CGNAT, broadcast, reserved and cloud-metadata addresses (IPv4 and IPv6, including IPv4-mapped) and re-check the policy after DNS resolution and on every HTTP redirect hop.
 
 ## 4. Torrent safety
 
@@ -49,7 +49,7 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 
 - Remote server disabled by default and binds to loopback by default.
 - LAN exposure requires an explicit opt-in and authenticated token.
-- Token displayed once; persist only a verifier or use OS credential storage.
+- Remote API bearer tokens are generated once and kept in an owner-only (`0600`) credential file next to the database so tokens survive restarts; they are not reprinted on every startup and are shown only on first provisioning or when `--remote-print-tokens` is passed explicitly. An OS-keychain-backed credential store is the intended upgrade path.
 - Revoke tokens, separate read-only vs control permissions, rate-limit login/token attempts and reject oversized requests.
 - Use TLS on untrusted networks; preferred first internet-access path is a VPN or user-managed reverse proxy.
 - Do not expose a public unauthenticated endpoint or build a cloud relay without a separate threat model and security review.
@@ -74,7 +74,10 @@ Sensitive data may include magnet links, tracker passkeys, signed URLs, proxy cr
 - Do not include full URLs by default; log scheme + host + sanitized path or a stable local task ID.
 - Keep diagnostic export opt-in and previewable; redact paths/usernames/secrets by default.
 - Do not upload telemetry by default. No account or cloud is required for local use.
-- Store credentials in OS keychain/credential manager if/when proxy credentials are supported; avoid plain-text secrets in SQLite.
+- Raw magnet URIs and signed HTTP source URLs are never stored in plaintext SQLite: only a redacted display form (scheme + host + path, or the magnet `xt` infohash) is persisted, while the raw value needed for authenticated resume is kept in the owner-only credential file. Existing plaintext rows are migrated on open (migration `0005`).
+- The TMDB API token lives in the owner-only credential file rather than the SQLite `settings` table.
+- Routine UI snapshots never contain raw source URLs or magnets; the value is revealed only in a single audited response to an explicit "Copy Source Link" request.
+- Store credentials in OS keychain/credential manager if/when proxy credentials are supported; until that adapter lands, secrets are confined to an owner-only (`0600`) credential file and never written to SQLite or included in routine snapshots.
 
 ## 8. Dependency and build security
 

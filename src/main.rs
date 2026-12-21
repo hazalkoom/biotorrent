@@ -25,6 +25,7 @@ use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::adapters::remote::{
     RemoteConfig, RemoteState, TokenRegistry, TokenScope, start_remote_server,
 };
+use rustorrent::adapters::secrets::{CredentialStore, FileSecretStore};
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
 use rustorrent::domain::{Download, DownloadId, DownloadKind, format_bytes};
@@ -76,7 +77,8 @@ fn run() -> Result<(), String> {
 
     if let Some(pos) = args.iter().position(|arg| arg == "--remote-api") {
         let bind_override = args.get(pos + 1).filter(|s| !s.starts_with("--"));
-        return run_remote_api(bind_override.map(String::as_str));
+        let print_tokens = args.iter().any(|arg| arg == "--remote-print-tokens");
+        return run_remote_api(bind_override.map(String::as_str), print_tokens);
     }
 
     if let Some(pos) = args
@@ -258,8 +260,39 @@ fn run_native_host() -> Result<(), String> {
     Ok(())
 }
 
+/// Credential-store key for the Remote API control-scope bearer token.
+const CONTROL_TOKEN_KEY: &str = "remote.control.token";
+/// Credential-store key for the Remote API read-only-scope bearer token.
+const READONLY_TOKEN_KEY: &str = "remote.readonly.token";
+
+/// Loads the persisted Remote API bearer tokens, provisioning and persisting them on first use.
+///
+/// Tokens are generated once and stored in the owner-only credential file so they survive restarts
+/// and clients do not need reconfiguring. Returns `(control, readonly, newly_provisioned)`.
+fn provision_remote_tokens(store: &FileSecretStore) -> Result<(String, String, bool), String> {
+    let control = store.get(CONTROL_TOKEN_KEY)?;
+    let readonly = store.get(READONLY_TOKEN_KEY)?;
+    if let (Some(control), Some(readonly)) = (control, readonly) {
+        return Ok((control, readonly, false));
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let control = format!("rt-ctrl-{pid}-{nanos:x}");
+    let readonly = format!("rt-read-{pid}-{:x}", nanos.wrapping_add(1));
+    store.set(CONTROL_TOKEN_KEY, &control)?;
+    store.set(READONLY_TOKEN_KEY, &readonly)?;
+    Ok((control, readonly, true))
+}
+
 /// Runs the opt-in LAN remote management HTTP server until Ctrl-C.
-fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
+///
+/// When `print_tokens` is set the persisted tokens are echoed once for convenience; otherwise raw
+/// secrets are never written to stderr so they cannot leak into logs or terminals (issue #27).
+fn run_remote_api(bind_override: Option<&str>, print_tokens: bool) -> Result<(), String> {
     let mut config = RemoteConfig {
         enabled: true,
         ..RemoteConfig::default()
@@ -274,13 +307,9 @@ fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
     let store = SqliteStore::open(&paths.db_path)?;
     let service = AppService::new(store);
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let control_secret = format!("rt-ctrl-{pid}-{nanos:x}");
-    let readonly_secret = format!("rt-read-{pid}-{:x}", nanos.wrapping_add(1));
+    let secret_store = FileSecretStore::new(paths.secrets_file());
+    let (control_secret, readonly_secret, newly_provisioned) =
+        provision_remote_tokens(&secret_store)?;
 
     let mut tokens = TokenRegistry::default();
     tokens.issue_token(
@@ -306,8 +335,18 @@ fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
             "Rustorrent LAN Remote listening on http://{}",
             handle.local_addr
         );
-        eprintln!("Control Bearer token : {control_secret}");
-        eprintln!("ReadOnly Bearer token: {readonly_secret}");
+        if newly_provisioned || print_tokens {
+            eprintln!(
+                "Remote API tokens were provisioned for this device and are shown only now; store them securely:"
+            );
+            eprintln!("Control Bearer token : {control_secret}");
+            eprintln!("ReadOnly Bearer token: {readonly_secret}");
+        } else {
+            eprintln!(
+                "Remote API tokens loaded from {} (run `biotorrent --remote-api --remote-print-tokens` to display them).",
+                secret_store.path().display()
+            );
+        }
         eprintln!("Press Ctrl-C to stop.");
         std::future::pending::<()>().await;
         handle.shutdown();

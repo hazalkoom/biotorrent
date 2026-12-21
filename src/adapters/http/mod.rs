@@ -24,7 +24,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::{Mutex, mpsc, watch};
 use url::Url;
 
-use crate::domain::network::validate_proxy_url;
+use crate::domain::network::{screen_remote_http_url, validate_proxy_url};
 use crate::domain::{
     DownloadId, finalize_part_file_no_overwrite, plan_http_segments, sanitize_filename,
 };
@@ -32,6 +32,24 @@ use crate::domain::{
 const SINGLE_STREAM_BUF_BYTES: usize = 512 * 1024;
 const SEGMENT_BUF_BYTES: usize = 256 * 1024;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Redirect policy that re-applies the SSRF screen to every hop.
+///
+/// The initial target is screened by the caller, but a `3xx` response could otherwise steer a
+/// transfer onto a loopback, private, link-local, metadata or other reserved address. Every
+/// redirect target is re-checked against [`screen_remote_http_url`] and the chain is bounded at
+/// ten hops (issue #32).
+fn ssrf_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        if screen_remote_http_url(attempt.url().as_str()).is_err() {
+            return attempt.error("redirect target blocked by remote network policy");
+        }
+        attempt.follow()
+    })
+}
 
 /// Tuning options controlling HTTP/HTTPS stability, retries, and segmented downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +185,7 @@ impl HttpDownloader {
         config: HttpConfig,
     ) -> Result<Self, String> {
         let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(10))
+            .redirect(ssrf_redirect_policy())
             .connect_timeout(Duration::from_secs(15))
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(30))
@@ -1571,5 +1589,49 @@ mod tests {
         let mut no_validator = valid;
         no_validator.etag = None;
         assert!(!validate_sidecar(&no_validator, &no_validator_probe));
+    }
+
+    #[tokio::test]
+    async fn redirects_to_private_targets_are_blocked_by_ssrf_policy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Local server that answers the (allowed) initial request with a redirect to a
+        // link-local metadata address; the redirect hop must be rejected by the policy.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let response = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.flush().await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(ssrf_redirect_policy())
+            .build()
+            .expect("client");
+        let err = client
+            .get(format!("http://{addr}/file.iso"))
+            .send()
+            .await
+            .expect_err("redirect to a link-local metadata address must be blocked");
+
+        // reqwest surfaces the custom policy reason through the error source chain.
+        let mut chain = Vec::new();
+        let mut cursor: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+        while let Some(link) = cursor {
+            chain.push(link.to_string());
+            cursor = link.source();
+        }
+        let combined = chain.join(" | ");
+        assert!(
+            combined.contains("redirect target blocked") || combined.contains("too many redirects"),
+            "unexpected redirect error chain: {combined}"
+        );
+        handle.await.expect("server task");
     }
 }

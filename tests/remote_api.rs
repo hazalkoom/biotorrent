@@ -132,7 +132,7 @@ async fn control_token_can_add_pause_start_stop_and_delete_downloads() {
     let add = client
         .post(format!("{base}/api/v1/downloads"))
         .bearer_auth("tok-ctrl-1")
-        .json(&serde_json::json!({ "url": "https://example.com/ubuntu.iso" }))
+        .json(&serde_json::json!({ "url": "https://93.184.216.34/ubuntu.iso" }))
         .send()
         .await
         .expect("add");
@@ -214,6 +214,59 @@ async fn rate_limiter_enforces_429_when_limit_exceeded() {
         .await
         .expect("rate limited");
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    server.shutdown();
+}
+
+/// SSRF policy: private, loopback, link-local and metadata IPs must be rejected (issue #32).
+#[tokio::test]
+async fn ssrf_policy_rejects_private_loopback_linklocal_and_metadata_targets() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token("rw", "controller", TokenScope::Control, "tok-ctrl-ssrf");
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state)
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}", server.local_addr);
+    let client = reqwest::Client::new();
+
+    let blocked = [
+        "http://127.0.0.1/file.iso",                           // IPv4 loopback
+        "http://10.0.0.5/file.iso",                            // private (RFC1918)
+        "http://192.168.1.10/file.iso",                        // private (RFC1918)
+        "http://172.16.0.9/file.iso",                          // private (RFC1918)
+        "http://169.254.169.254/latest/meta-data/",            // link-local cloud metadata
+        "http://100.64.0.1/file.iso",                          // CGNAT / shared address space
+        "http://localhost/file.iso",                           // loopback hostname
+        "http://[::1]/file.iso",                               // IPv6 loopback
+        "http://[fe80::1]/file.iso",                           // IPv6 link-local
+        "http://metadata.google.internal/computeMetadata/v1/", // metadata hostname
+    ];
+
+    for target in blocked {
+        let res = client
+            .post(format!("{base}/api/v1/downloads"))
+            .bearer_auth("tok-ctrl-ssrf")
+            .json(&serde_json::json!({ "url": target }))
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "target {target} must be rejected before reaching the download engine"
+        );
+    }
+
+    // A public numeric target is permitted (numeric literal avoids any DNS dependency).
+    let allowed = client
+        .post(format!("{base}/api/v1/downloads"))
+        .bearer_auth("tok-ctrl-ssrf")
+        .json(&serde_json::json!({ "url": "https://93.184.216.34/file.iso" }))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(allowed.status(), StatusCode::CREATED);
 
     server.shutdown();
 }

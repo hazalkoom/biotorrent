@@ -26,7 +26,10 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use url::Url;
+
 use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
+use crate::domain::network::{screen_remote_http_url, screen_resolved_addrs};
 use crate::domain::{DomainError, DownloadId};
 
 /// Configuration for the opt-in LAN remote management server.
@@ -403,6 +406,26 @@ async fn list_downloads<S: DownloadStore + Send + 'static>(
     (StatusCode::OK, Json(items)).into_response()
 }
 
+/// Screens a remote `http(s)` target for SSRF before it reaches the download engine.
+///
+/// First applies the synchronous static policy in
+/// [`screen_remote_http_url`] (scheme, metadata hostnames, and IP literals), then resolves the
+/// host and rejects any target that resolves to a loopback, private, link-local or otherwise
+/// reserved address. Returns a human-readable reason when the target is not permitted.
+async fn screen_remote_target(raw: &str) -> Result<(), String> {
+    screen_remote_http_url(raw)?;
+    let parsed = Url::parse(raw.trim()).map_err(|err| format!("invalid URL: {err}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| String::from("target URL must include a host"))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|err| format!("failed to resolve target host '{host}': {err}"))?
+        .map(|addr| addr.ip());
+    screen_resolved_addrs(host, addrs)
+}
+
 async fn add_download<S: DownloadStore + Send + 'static>(
     State(state): State<Arc<RemoteState<S>>>,
     headers: HeaderMap,
@@ -415,19 +438,30 @@ async fn add_download<S: DownloadStore + Send + 'static>(
     let trimmed = body.url.trim();
     let lower = trimmed.to_ascii_lowercase();
 
-    let Ok(mut service) = state.service.lock() else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "service lock poisoned");
-    };
+    let is_http = lower.starts_with("http://") || lower.starts_with("https://");
+    let is_magnet = lower.starts_with("magnet:?");
 
-    let result = if lower.starts_with("http://") || lower.starts_with("https://") {
-        service.add_http_download(trimmed, body.name.as_deref())
-    } else if lower.starts_with("magnet:?") {
-        service.add_magnet_download(trimmed)
-    } else {
+    if !is_http && !is_magnet {
         return json_error(
             StatusCode::BAD_REQUEST,
             "only http://, https://, and magnet:? targets are allowed",
         );
+    }
+
+    // Screen remote http(s) targets before acquiring the service lock so the lock is never held
+    // across the DNS `.await` (issue #32).
+    if is_http && let Err(reason) = screen_remote_target(trimmed).await {
+        return json_error(StatusCode::BAD_REQUEST, reason);
+    }
+
+    let Ok(mut service) = state.service.lock() else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "service lock poisoned");
+    };
+
+    let result = if is_http {
+        service.add_http_download(trimmed, body.name.as_deref())
+    } else {
+        service.add_magnet_download(trimmed)
     };
 
     match result {

@@ -717,7 +717,7 @@
       dl.status === "Queued";
     const curDown = state.rate_limit_bps;
     const curUp = state.upload_limit_bps;
-    const copyItem = dl.source_url
+    const copyItem = dl.has_source
       ? `<button class="ctx-item" role="menuitem" id="ctx-copy">Copy Source Link</button>`
       : "";
 
@@ -819,9 +819,9 @@
     const copyEl = document.getElementById("ctx-copy");
     if (copyEl) {
       copyEl.onclick = () => {
-        if (navigator.clipboard?.writeText && dl.source_url) {
-          navigator.clipboard.writeText(dl.source_url).catch(() => {});
-        }
+        // The raw source never appears in routine snapshots; ask the backend to
+        // reveal it once, then copy it when the one-shot value arrives.
+        send({ cmd: "copy_source", id: dl.id });
         closeContextMenu();
       };
     }
@@ -904,6 +904,9 @@
 
   window.__biotorrentUpdate = function (next) {
     state = next;
+    if (state.revealed_source_url && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(state.revealed_source_url).catch(() => {});
+    }
     document.documentElement.dataset.theme = state.theme || "dark";
     const searchEl = document.getElementById("search-input");
     if (document.activeElement !== searchEl && searchEl.value !== state.search_query) {

@@ -78,6 +78,12 @@ impl AppPaths {
         }
     }
 
+    /// Returns the path to the owner-only credential file for secrets that must not live in
+    /// SQLite (Remote API bearer tokens and the optional TMDB token).
+    pub fn secrets_file(&self) -> PathBuf {
+        self.data_dir.join("secrets.json")
+    }
+
     /// Returns the Linux XDG applications directory (`$XDG_DATA_HOME/applications`).
     pub fn linux_applications_dir() -> PathBuf {
         let home = std::env::var_os("HOME")
