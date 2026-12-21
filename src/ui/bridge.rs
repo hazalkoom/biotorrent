@@ -20,6 +20,7 @@ use crate::domain::{
     Download, DownloadId, DownloadStatus, Priority, TorrentFileEntry, format_bytes, format_eta,
     summarize_torrent_files,
 };
+use crate::ui::reveal_source_url;
 use crate::ui::theme::ThemeMode;
 
 const MAX_SPEED_SAMPLES: usize = 40;
@@ -418,13 +419,7 @@ impl<S: DownloadStore> UiBridge<S> {
     ///
     /// The secret is delivered in exactly one snapshot and never logged.
     fn reveal_source(&mut self, id: DownloadId) {
-        if let Some(dl) = self.service.list_downloads().iter().find(|d| d.id() == id) {
-            self.revealed_source_url = dl.source_url().map(ToOwned::to_owned);
-        }
-        eprintln!(
-            "audit: source URL revealed for download {} on explicit user request",
-            id.as_u64()
-        );
+        self.revealed_source_url = reveal_source_url(self.service.list_downloads(), id);
     }
 
     fn handle_add_download(&mut self, input: &str, kind: &str) {

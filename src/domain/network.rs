@@ -184,77 +184,71 @@ pub fn redact_proxy_url(raw: &str) -> String {
 
 /// Returns `true` when `ip` must never be contacted by a remotely submitted download.
 ///
-/// Remotely submitted targets must not be able to turn the downloader into an internal-network
-/// probe (SSRF), so loopback, private, link-local, CGNAT, multicast, unspecified, broadcast,
-/// documentation/benchmarking, and reserved ranges are rejected for both address families,
-/// including IPv4-mapped IPv6 addresses. Purely numeric checks keep this deterministic and
-/// dependency-free so it is safe to call from the Remote API request path.
+/// Remotely submitted targets must not turn the downloader into an internal-network probe (SSRF),
+/// so loopback, private, link-local, CGNAT, multicast, unspecified, broadcast,
+/// documentation/benchmarking and reserved ranges are rejected for both address families,
+/// including IPv4-mapped IPv6 addresses.
 pub fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
+        IpAddr::V4(ipv4) => is_disallowed_remote_ipv4(ipv4),
+        IpAddr::V6(ipv6) => is_disallowed_remote_ipv6(ipv6),
     }
 }
 
 fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
+    let (first, second, third) = {
+        let octets = ip.octets();
+        (octets[0], octets[1], octets[2])
+    };
     ip.is_loopback()
         || ip.is_private()
-        // 169.254.0.0/16 link-local, which includes the 169.254.169.254 cloud metadata endpoint.
-        || ip.is_link_local()
+        || ip.is_link_local() // 169.254.0.0/16, includes the cloud metadata endpoint.
         || ip.is_broadcast()
         || ip.is_unspecified()
         || ip.is_multicast()
-        // 100.64.0.0/10 carrier-grade NAT.
-        || (a == 100 && (64..=127).contains(&b))
-        // 192.0.0.0/24 IETF protocol assignments.
-        || (a == 192 && b == 0 && c == 0)
-        // 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 documentation ranges.
-        || (a == 192 && b == 0 && c == 2)
-        || (a == 198 && b == 51 && c == 100)
-        || (a == 203 && b == 0 && c == 113)
-        // 198.18.0.0/15 benchmarking.
-        || (a == 198 && (18..=19).contains(&b))
-        // 240.0.0.0/4 reserved.
-        || a >= 240
+        || (first == 100 && (64..=127).contains(&second)) // 100.64.0.0/10 CGNAT.
+        || (first == 192 && second == 0 && third == 0) // 192.0.0.0/24 IETF assignments.
+        || (first == 192 && second == 0 && third == 2) // 192.0.2.0/24 documentation.
+        || (first == 198 && second == 51 && third == 100) // 198.51.100.0/24 documentation.
+        || (first == 203 && second == 0 && third == 113) // 203.0.113.0/24 documentation.
+        || (first == 198 && (18..=19).contains(&second)) // 198.18.0.0/15 benchmarking.
+        || first >= 240 // 240.0.0.0/4 reserved.
 }
 
 fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
     // Collapse IPv4-mapped addresses (`::ffff:127.0.0.1`) onto the IPv4 policy.
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_disallowed_remote_ipv4(v4);
+    if let Some(ipv4) = ip.to_ipv4_mapped() {
+        return is_disallowed_remote_ipv4(ipv4);
     }
-    let seg0 = ip.segments()[0];
+    let segments = ip.segments();
+    let first = segments[0];
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
-        // fe80::/10 link-local.
-        || (seg0 & 0xffc0) == 0xfe80
-        // fc00::/7 unique-local.
-        || (seg0 & 0xfe00) == 0xfc00
-        // 2001:db8::/32 documentation.
-        || (seg0 == 0x2001 && ip.segments()[1] == 0x0db8)
+        || (first & 0xffc0) == 0xfe80 // fe80::/10 link-local.
+        || (first & 0xfe00) == 0xfc00 // fc00::/7 unique-local.
+        || (first == 0x2001 && segments[1] == 0x0db8) // 2001:db8::/32 documentation.
 }
 
-/// Rejects a resolved target whose address list contains a disallowed network address.
+/// Human-readable reason shared by the SSRF checks. `host` is only used in the message.
+fn disallowed_address_reason(host: &str) -> String {
+    format!("target host '{host}' resolves to a disallowed network address")
+}
+
+/// Rejects a host whose resolved address list contains a disallowed network address.
 ///
-/// Split out from the asynchronous DNS lookup so the SSRF policy can be unit-tested
-/// deterministically without performing network resolution. `host` is only used in the error
-/// message.
+/// Split from the asynchronous DNS lookup so the SSRF policy is unit-testable without network
+/// access.
 ///
 /// # Errors
 ///
-/// Returns a human-readable reason when any resolved address is disallowed.
+/// Returns a reason when any resolved address is disallowed.
 pub fn screen_resolved_addrs(
     host: &str,
-    addrs: impl IntoIterator<Item = IpAddr>,
+    addresses: impl IntoIterator<Item = IpAddr>,
 ) -> Result<(), String> {
-    for ip in addrs {
-        if is_disallowed_remote_ip(ip) {
-            return Err(format!(
-                "target host '{host}' resolves to a disallowed network address"
-            ));
-        }
+    if addresses.into_iter().any(is_disallowed_remote_ip) {
+        return Err(disallowed_address_reason(host));
     }
     Ok(())
 }
@@ -262,14 +256,15 @@ pub fn screen_resolved_addrs(
 /// Screens a remotely submitted HTTP(S) URL against the static host policy (no DNS).
 ///
 /// Rejects non-`http`/`https` schemes, missing hosts, obvious local hostnames (`localhost`,
-/// `*.localhost`, `*.local`, cloud metadata names), and IP literals in disallowed ranges. A
-/// hostname that passes here must still be resolved and re-checked with
-/// [`is_disallowed_remote_ip`] by the caller, because it may resolve to a private address.
+/// `*.localhost`, `*.local`, cloud metadata names) and IP literals in disallowed ranges. Returns
+/// the parsed URL so callers can reuse the host and port; a hostname that passes here must still be
+/// resolved and re-checked with [`screen_resolved_addrs`] because it may resolve to a private
+/// address.
 ///
 /// # Errors
 ///
-/// Returns a human-readable reason when the URL is malformed or targets a disallowed host.
-pub fn screen_remote_http_url(raw: &str) -> Result<(), String> {
+/// Returns a reason when the URL is malformed or targets a disallowed host.
+pub fn screen_remote_http_url(raw: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw.trim()).map_err(|err| format!("invalid URL: {err}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(String::from(
@@ -279,49 +274,45 @@ pub fn screen_remote_http_url(raw: &str) -> Result<(), String> {
     let host = parsed
         .host_str()
         .map(str::trim)
-        .filter(|h| !h.is_empty())
+        .filter(|host| !host.is_empty())
         .ok_or_else(|| String::from("target URL must include a host"))?;
 
     // `Url::host_str` already normalizes numeric IPv4 forms; strip IPv6 brackets for parsing.
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let lower = bare.to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower == "metadata.google.internal"
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    let lowercase = literal.to_ascii_lowercase();
+    if lowercase == "localhost"
+        || lowercase.ends_with(".localhost")
+        || lowercase.ends_with(".local")
+        || lowercase == "metadata.google.internal"
     {
         return Err(format!(
             "target host '{host}' is not permitted by remote network policy"
         ));
     }
-    if let Ok(ip) = bare.parse::<IpAddr>()
+    if let Ok(ip) = literal.parse::<IpAddr>()
         && is_disallowed_remote_ip(ip)
     {
-        return Err(format!(
-            "target host '{host}' resolves to a disallowed network address"
-        ));
+        return Err(disallowed_address_reason(host));
     }
-    Ok(())
+    Ok(parsed)
 }
 
 /// Returns a secret-free form of a source URL suitable for UI snapshots and SQLite storage.
 ///
-/// - `magnet:` URIs keep only the `xt` info-hash parameters; tracker URLs (`tr=`) frequently embed
-///   private passkeys and are dropped along with every other query parameter.
-/// - `http`/`https` URLs keep scheme, host, and path while dropping embedded credentials, the query
-///   string (signed/download tokens), and the fragment.
-/// - Local file paths (for example a `.torrent` path) and any other value are returned unchanged
-///   because they carry no embedded credentials.
+/// `magnet:` URIs keep only `xt` info-hash parameters, because tracker (`tr=`) URLs frequently
+/// embed private passkeys. `http`/`https` URLs keep scheme, host and path while dropping embedded
+/// credentials, the query string (signed tokens) and the fragment. Local paths and any other value
+/// carry no embedded credentials and are returned unchanged.
 pub fn redact_source_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::from("<redacted>");
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("magnet:") {
+    let lowercase = trimmed.to_ascii_lowercase();
+    if lowercase.starts_with("magnet:") {
         return redact_magnet_uri(trimmed);
     }
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if lowercase.starts_with("http://") || lowercase.starts_with("https://") {
         let Ok(mut parsed) = Url::parse(trimmed) else {
             return String::from("<redacted>");
         };
@@ -338,22 +329,15 @@ fn redact_magnet_uri(uri: &str) -> String {
     let Ok(parsed) = Url::parse(uri) else {
         return String::from("<redacted-magnet>");
     };
-    let mut out = String::from("magnet:?");
-    let mut kept = false;
-    for (key, value) in parsed.query_pairs() {
-        if key == "xt" {
-            if kept {
-                out.push('&');
-            }
-            out.push_str("xt=");
-            out.push_str(&value);
-            kept = true;
-        }
-    }
-    if kept {
-        out
-    } else {
+    let info_hashes: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key == "xt")
+        .map(|(_, value)| format!("xt={value}"))
+        .collect();
+    if info_hashes.is_empty() {
         String::from("<redacted-magnet>")
+    } else {
+        format!("magnet:?{}", info_hashes.join("&"))
     }
 }
 

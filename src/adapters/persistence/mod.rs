@@ -262,17 +262,7 @@ impl DownloadStore for SqliteStore {
         // Persist only a redacted source URL and keep the raw secret (if any) in the owner-only
         // credential store so resume/restart keeps working without leaking the secret to SQLite.
         let stored_source = download.source_url().map(|value| {
-            let redacted = redact_source_url(value);
-            if redacted == value {
-                let _ = self
-                    .credentials
-                    .remove(&source_url_key(download.id().as_u64()));
-            } else {
-                let _ = self
-                    .credentials
-                    .set(&source_url_key(download.id().as_u64()), value);
-            }
-            redacted
+            store_source_url(self.credentials.as_ref(), download.id().as_u64(), value)
         });
 
         let _ = self.conn.execute(
@@ -809,6 +799,19 @@ fn source_url_key(id: u64) -> String {
     format!("download.{id}.source_url")
 }
 
+/// Moves the raw secret in `raw` into the credential store and returns the redacted display form
+/// that is safe for SQLite.
+///
+/// `raw` values that carry no secret (local paths, already-redacted URLs) are returned unchanged
+/// and leave the credential store untouched, so the migration scrub never deletes a stored secret.
+fn store_source_url(credentials: &dyn CredentialStore, id: u64, raw: &str) -> String {
+    let redacted = redact_source_url(raw);
+    if redacted != raw {
+        let _ = credentials.set(&source_url_key(id), raw);
+    }
+    redacted
+}
+
 /// Default credential file location, alongside the SQLite database.
 fn default_secrets_path(db_path: &Path) -> std::path::PathBuf {
     db_path.with_file_name("secrets.json")
@@ -839,11 +842,10 @@ fn scrub_plaintext_source_urls(
     };
 
     for (id, raw) in rows {
-        let redacted = redact_source_url(&raw);
+        let redacted = store_source_url(credentials, id.max(0) as u64, &raw);
         if redacted == raw {
             continue;
         }
-        let _ = credentials.set(&source_url_key(id.max(0) as u64), &raw);
         conn.execute(
             "UPDATE downloads SET source_url = ?1 WHERE id = ?2",
             params![redacted, id],

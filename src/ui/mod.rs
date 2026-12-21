@@ -9,7 +9,7 @@ pub mod theme;
 
 use std::fmt::Write;
 
-use crate::domain::Download;
+use crate::domain::{Download, DownloadId};
 
 /// Formats a concise human-readable summary of download tasks.
 ///
@@ -40,6 +40,22 @@ pub fn render_summary(downloads: &[Download]) -> String {
         );
     }
     out
+}
+
+/// Reveals the raw source URL/magnet for `id` in response to an explicit, audited user request.
+///
+/// Routine snapshots never carry the raw value (issue #31); the caller delivers the returned value
+/// in exactly one snapshot. Returns `None` when the download does not exist or has no source URL.
+/// The audit line records the download id but never the secret itself.
+pub(crate) fn reveal_source_url(downloads: &[Download], id: DownloadId) -> Option<String> {
+    eprintln!(
+        "audit: source URL revealed for download {} on explicit user request",
+        id.as_u64()
+    );
+    downloads
+        .iter()
+        .find(|download| download.id() == id)
+        .and_then(|download| download.source_url().map(ToOwned::to_owned))
 }
 
 #[cfg(test)]

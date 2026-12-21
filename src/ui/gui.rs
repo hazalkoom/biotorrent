@@ -46,6 +46,7 @@ use crate::ui::bridge::{
     build_download_card_dto, compute_counts, make_network_policy_dto, normalize_section,
     section_matches,
 };
+use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
 
 const MAX_SPEED_SAMPLES: usize = 40;
@@ -419,16 +420,9 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Reveals the raw source URL/magnet for `id` once, for an explicit copy request.
     ///
-    /// The value is delivered in exactly one snapshot and is never written to logs. The
-    /// audit line records the request (download id) without recording the secret itself.
+    /// The value is delivered in exactly one snapshot and is never written to logs.
     fn reveal_source(&mut self, id: DownloadId) {
-        if let Some(dl) = self.service.list_downloads().iter().find(|d| d.id() == id) {
-            self.revealed_source_url = dl.source_url().map(ToOwned::to_owned);
-        }
-        eprintln!(
-            "audit: source URL revealed for download {} on explicit user request",
-            id.as_u64()
-        );
+        self.revealed_source_url = reveal_source_url(self.service.list_downloads(), id);
     }
 
     /// Drops any revealed source URL after it has been pushed to the WebView exactly once.

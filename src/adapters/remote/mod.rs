@@ -26,8 +26,6 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-use url::Url;
-
 use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
 use crate::domain::network::{screen_remote_http_url, screen_resolved_addrs};
 use crate::domain::{DomainError, DownloadId};
@@ -408,22 +406,22 @@ async fn list_downloads<S: DownloadStore + Send + 'static>(
 
 /// Screens a remote `http(s)` target for SSRF before it reaches the download engine.
 ///
-/// First applies the synchronous static policy in
-/// [`screen_remote_http_url`] (scheme, metadata hostnames, and IP literals), then resolves the
-/// host and rejects any target that resolves to a loopback, private, link-local or otherwise
-/// reserved address. Returns a human-readable reason when the target is not permitted.
+/// Applies the static policy in [`screen_remote_http_url`] (scheme, metadata hostnames, IP
+/// literals), then resolves the host and rejects any address in a loopback, private, link-local or
+/// otherwise reserved range.
 async fn screen_remote_target(raw: &str) -> Result<(), String> {
-    screen_remote_http_url(raw)?;
-    let parsed = Url::parse(raw.trim()).map_err(|err| format!("invalid URL: {err}"))?;
+    let parsed = screen_remote_http_url(raw)?;
     let host = parsed
         .host_str()
         .ok_or_else(|| String::from("target URL must include a host"))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((host, port))
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| String::from("target URL must use http:// or https://"))?;
+    let addresses = tokio::net::lookup_host((host, port))
         .await
         .map_err(|err| format!("failed to resolve target host '{host}': {err}"))?
-        .map(|addr| addr.ip());
-    screen_resolved_addrs(host, addrs)
+        .map(|socket_addr| socket_addr.ip());
+    screen_resolved_addrs(host, addresses)
 }
 
 async fn add_download<S: DownloadStore + Send + 'static>(
