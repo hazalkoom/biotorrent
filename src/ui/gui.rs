@@ -352,11 +352,11 @@ impl<S: DownloadStore> DesktopApp<S> {
             .default_downloads_dir
             .to_string_lossy()
             .into_owned();
-        let artwork_dir = os_paths.data_dir.join("artwork");
-        let tmdb_token = service.tmdb_token().map(ToOwned::to_owned);
-        let artwork_resolver = ArtworkResolver::new(artwork_dir, net_policy.proxy_url.as_deref())
-            .ok()
-            .map(|r| r.with_tmdb_token(tmdb_token));
+        let artwork_resolver = build_artwork_resolver(
+            &os_paths.data_dir,
+            net_policy.proxy_url.as_deref(),
+            service.tmdb_token(),
+        );
 
         let (torrent_files, resume_meta, titles) = restore_persisted_metadata(&service);
         let selected_id = service.list_downloads().first().map(Download::id);
@@ -1012,19 +1012,24 @@ impl<S: DownloadStore> DesktopApp<S> {
         });
     }
 
+    fn rebuild_artwork_resolver(&mut self) {
+        let resolver = build_artwork_resolver(
+            &self.os_paths.data_dir,
+            self.service.network_policy().proxy_url.as_deref(),
+            self.service.tmdb_token(),
+        );
+        self.artwork_resolver = resolver.clone();
+        if let Ok(mut guard) = self.artwork_shared.lock() {
+            guard.resolver = resolver;
+        }
+    }
+
     fn save_tmdb_token(&mut self, token: String) {
         let trimmed = token.trim().to_owned();
         let next = (!trimmed.is_empty()).then_some(trimmed);
         let configured = next.is_some();
-        self.service.set_tmdb_token(next.clone());
-        let art_dir = self.os_paths.data_dir.join("artwork");
-        let proxy_url = self.service.network_policy().proxy_url.clone();
-        self.artwork_resolver = ArtworkResolver::new(art_dir, proxy_url.as_deref())
-            .ok()
-            .map(|r| r.with_tmdb_token(next));
-        if let Ok(mut guard) = self.artwork_shared.lock() {
-            guard.resolver = self.artwork_resolver.clone();
-        }
+        self.service.set_tmdb_token(next);
+        self.rebuild_artwork_resolver();
         self.status_message = Some(String::from(if configured {
             "TMDB token saved locally."
         } else {
@@ -1601,11 +1606,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
         )
         .ok();
-        let art_dir = self.os_paths.data_dir.join("artwork");
-        self.artwork_resolver = ArtworkResolver::new(art_dir, saved.proxy_url.as_deref()).ok();
-        if let Ok(mut guard) = self.artwork_shared.lock() {
-            guard.resolver = self.artwork_resolver.clone();
-        }
+        self.rebuild_artwork_resolver();
         if self.active_cancels.is_empty() {
             self.torrent_adapter = Arc::new(OnceCell::new());
             self.status_message = Some(String::from("Network privacy policy saved."));
@@ -2051,6 +2052,18 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     });
 }
 
+fn build_artwork_resolver(
+    data_dir: &Path,
+    proxy_url: Option<&str>,
+    tmdb_token: Option<&str>,
+) -> Option<ArtworkResolver> {
+    let art_dir = data_dir.join("artwork");
+    let token = tmdb_token.map(ToOwned::to_owned);
+    ArtworkResolver::new(art_dir, proxy_url)
+        .ok()
+        .map(|r| r.with_tmdb_token(token))
+}
+
 fn parse_category_param(raw: &str) -> Option<MediaCategory> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "show" | "tv" => Some(MediaCategory::Show),
@@ -2442,5 +2455,49 @@ mod tests {
         let dir = webview_data_dir(&paths);
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("webview"));
         assert_eq!(dir.parent(), Some(paths.data_dir.as_path()));
+    }
+
+    #[test]
+    fn save_network_policy_preserves_live_tmdb_token_on_artwork_resolver() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.handle_ipc_json(r#"{"cmd":"save_tmdb_token","token":"synthetic-tmdb-token"}"#);
+        assert!(
+            app.artwork_resolver
+                .as_ref()
+                .expect("resolver")
+                .has_tmdb_token()
+        );
+
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"","disable_dht_on_proxy":true}"#,
+        );
+        assert!(
+            app.artwork_resolver
+                .as_ref()
+                .expect("resolver after policy save")
+                .has_tmdb_token(),
+            "saving network policy must not drop the configured TMDB token from the live resolver"
+        );
+        assert!(
+            app.artwork_shared
+                .lock()
+                .expect("lock")
+                .resolver
+                .as_ref()
+                .expect("shared resolver")
+                .has_tmdb_token(),
+            "shared artwork lookup resolver must also retain the configured TMDB token"
+        );
+
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"http://127.0.0.1:8080","disable_dht_on_proxy":true}"#,
+        );
+        assert!(
+            app.artwork_resolver
+                .as_ref()
+                .expect("resolver after proxy save")
+                .has_tmdb_token(),
+            "saving network policy with a proxy must still retain the configured TMDB token"
+        );
     }
 }
