@@ -226,12 +226,18 @@ pub trait DownloadStore {
     }
 }
 
-fn load_or_default<T>(res: Result<T, String>, default: T, err_slot: &mut Option<String>) -> T {
-    match res {
+/// Uses a startup default when optional persisted state cannot be loaded, retaining the first
+/// storage error so the UI can report it instead of silently hiding the failure.
+fn load_or_default<T>(
+    result: Result<T, String>,
+    default: T,
+    first_storage_error: &mut Option<String>,
+) -> T {
+    match result {
         Ok(value) => value,
-        Err(err) => {
-            if err_slot.is_none() {
-                *err_slot = Some(err);
+        Err(error) => {
+            if first_storage_error.is_none() {
+                *first_storage_error = Some(error);
             }
             default
         }

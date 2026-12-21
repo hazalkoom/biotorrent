@@ -572,6 +572,10 @@ fn concurrent_opens_apply_each_migration_exactly_once() {
     }
 
     let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("read journal mode");
+    assert_eq!(journal_mode, "wal");
     let versions: Vec<i64> = {
         let mut stmt = conn
             .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")

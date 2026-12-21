@@ -11,6 +11,5 @@ CREATE TABLE IF NOT EXISTS download_id_sequence (
     next_value INTEGER NOT NULL
 );
 
-INSERT INTO download_id_sequence (id, next_value)
-SELECT 1, COALESCE(MAX(id), 0) FROM downloads
-WHERE NOT EXISTS (SELECT 1 FROM download_id_sequence WHERE id = 1);
+INSERT OR IGNORE INTO download_id_sequence (id, next_value)
+SELECT 1, COALESCE(MAX(id), 0) FROM downloads;

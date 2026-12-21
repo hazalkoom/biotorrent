@@ -10,7 +10,8 @@
 //!   `UPDATE ... RETURNING`, so multiple processes sharing one database never allocate duplicates.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -83,12 +84,7 @@ impl SqliteStore {
 
         let mut conn =
             Connection::open(path).map_err(|err| format!("failed to open sqlite db: {err}"))?;
-        // Set `busy_timeout` first so concurrent opens/migrations wait for locks instead of
-        // failing immediately while switching to WAL mode.
-        conn.execute_batch(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;",
-        )
-        .map_err(|err| format!("failed to configure sqlite pragmas: {err}"))?;
+        configure_connection(&conn)?;
 
         apply_migrations(&mut conn)?;
         scrub_plaintext_source_urls(&mut conn, credentials.as_ref())?;
@@ -658,44 +654,81 @@ impl DownloadStore for SqliteStore {
     }
 }
 
+/// Enables connection settings and retries WAL setup if simultaneous first opens contend.
+fn configure_connection(conn: &Connection) -> Result<(), String> {
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|err| format!("failed to set sqlite busy timeout: {err}"))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|err| format!("failed to enable sqlite foreign keys: {err}"))?;
+
+    // SQLite may return SQLITE_BUSY immediately while changing journal mode on a brand-new file,
+    // even with a busy handler installed. Retrying only that operation keeps concurrent startup
+    // bounded while allowing the process holding the lock to finish.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(err) if is_database_locked(&err) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(format!("failed to enable sqlite WAL mode: {err}")),
+        }
+    }
+}
+
+fn is_database_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
     // `BEGIN IMMEDIATE` acquires the write lock before we inspect `schema_migrations`. Concurrent
     // processes opening the same database therefore wait (bounded by `busy_timeout`) instead of
     // both seeing a pending migration and racing to apply it. Each version is checked again inside
     // the lock, so the first process applies all pending migrations and the rest become no-ops.
-    let tx = conn
+    let transaction = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|err| format!("failed to start migration transaction: {err}"))?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            applied_at INTEGER NOT NULL
-        );",
-    )
-    .map_err(|err| format!("failed to ensure schema_migrations: {err}"))?;
+        .map_err(|error| format!("failed to start migration transaction: {error}"))?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at INTEGER NOT NULL
+            );",
+        )
+        .map_err(|error| format!("failed to ensure schema_migrations: {error}"))?;
 
     for (version, sql) in MIGRATIONS {
-        let applied: bool = tx
+        let applied: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
                 params![version],
                 |row| row.get(0),
             )
-            .map_err(|err| format!("failed to check migration {version:04}: {err}"))?;
+            .map_err(|error| format!("failed to check migration {version:04}: {error}"))?;
         if applied {
             continue;
         }
-        tx.execute_batch(sql)
-            .map_err(|err| format!("failed to apply migration {version:04}: {err}"))?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-            params![version, now_epoch_ms()],
-        )
-        .map_err(|err| format!("failed to record migration {version:04}: {err}"))?;
+        transaction
+            .execute_batch(sql)
+            .map_err(|error| format!("failed to apply migration {version:04}: {error}"))?;
+        transaction
+            .execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![version, now_epoch_ms()],
+            )
+            .map_err(|error| format!("failed to record migration {version:04}: {error}"))?;
     }
 
-    tx.commit()
-        .map_err(|err| format!("failed to commit migrations: {err}"))
+    transaction
+        .commit()
+        .map_err(|error| format!("failed to commit migrations: {error}"))
 }
 
 /// Crash-recovery invariant: any task left in `Downloading` when the process terminated
