@@ -3,13 +3,16 @@
 //! Express.js mental model:
 //! - Think of [`SqliteStore`] as your `better-sqlite3` repository/DAO.
 //! - On startup (`SqliteStore::open`), it enables WAL mode, applies any pending `.sql` migrations
-//!   inside a transaction, recovers any tasks that were interrupted mid-download (`Downloading` ->
-//!   `Paused`), and loads all tasks into memory.
+//!   inside a `BEGIN IMMEDIATE` transaction (serializing concurrent processes), recovers any tasks
+//!   that were interrupted mid-download (`Downloading` -> `Paused`), and loads all tasks into
+//!   memory.
+//! - Download IDs come from the `download_id_sequence` table via an atomic
+//!   `UPDATE ... RETURNING`, so multiple processes sharing one database never allocate duplicates.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::adapters::http::HttpResumeMeta;
 use crate::adapters::secrets::{CredentialStore, FileSecretStore};
@@ -26,11 +29,21 @@ const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.
 const MIGRATION_0003: &str = include_str!("../../../migrations/0003_schedules.sql");
 const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_selection.sql");
 const MIGRATION_0005: &str = include_str!("../../../migrations/0005_redact_secrets.sql");
+const MIGRATION_0006: &str = include_str!("../../../migrations/0006_download_id_sequence.sql");
+
+/// Ordered migration list; `version` is the row written to `schema_migrations`.
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, MIGRATION_0001),
+    (2, MIGRATION_0002),
+    (3, MIGRATION_0003),
+    (4, MIGRATION_0004),
+    (5, MIGRATION_0005),
+    (6, MIGRATION_0006),
+];
 
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
     conn: Connection,
-    next_raw_id: u64,
     downloads: Vec<Download>,
     credentials: Box<dyn CredentialStore>,
 }
@@ -70,19 +83,20 @@ impl SqliteStore {
 
         let mut conn =
             Connection::open(path).map_err(|err| format!("failed to open sqlite db: {err}"))?;
+        // Set `busy_timeout` first so concurrent opens/migrations wait for locks instead of
+        // failing immediately while switching to WAL mode.
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;",
         )
         .map_err(|err| format!("failed to configure sqlite pragmas: {err}"))?;
 
         apply_migrations(&mut conn)?;
         scrub_plaintext_source_urls(&mut conn, credentials.as_ref())?;
         recover_interrupted_downloads(&mut conn)?;
-        let (downloads, next_raw_id) = load_downloads(&conn, credentials.as_ref())?;
+        let downloads = load_downloads(&conn, credentials.as_ref())?;
 
         Ok(Self {
             conn,
-            next_raw_id,
             downloads,
             credentials,
         })
@@ -262,8 +276,19 @@ impl SqliteStore {
 
 impl DownloadStore for SqliteStore {
     fn next_id(&mut self) -> Result<DownloadId, String> {
-        self.next_raw_id += 1;
-        Ok(DownloadId::new(self.next_raw_id))
+        // A single `UPDATE ... RETURNING` is atomic: SQLite serializes the write across
+        // connections and processes, so two open stores can never hand out the same ID.
+        let next: i64 = self
+            .conn
+            .query_row(
+                "UPDATE download_id_sequence SET next_value = next_value + 1
+                 WHERE id = 1
+                 RETURNING next_value",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("failed to allocate download id: {err}"))?;
+        Ok(DownloadId::new(next.max(1) as u64))
     }
 
     fn save(&mut self, download: Download) -> Result<(), String> {
@@ -276,11 +301,7 @@ impl DownloadStore for SqliteStore {
         // Persist only a redacted source URL and keep the raw secret (if any) in the owner-only
         // credential store so resume/restart keeps working without leaking the secret to SQLite.
         let stored_source = match download.source_url() {
-            Some(value) => Some(store_source_url(
-                self.credentials.as_ref(),
-                id_u64,
-                value,
-            )?),
+            Some(value) => Some(store_source_url(self.credentials.as_ref(), id_u64, value)?),
             None => None,
         };
 
@@ -638,132 +659,43 @@ impl DownloadStore for SqliteStore {
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
-    let has_table: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to inspect sqlite_master: {err}"))?;
+    // `BEGIN IMMEDIATE` acquires the write lock before we inspect `schema_migrations`. Concurrent
+    // processes opening the same database therefore wait (bounded by `busy_timeout`) instead of
+    // both seeing a pending migration and racing to apply it. Each version is checked again inside
+    // the lock, so the first process applies all pending migrations and the rest become no-ops.
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| format!("failed to start migration transaction: {err}"))?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(|err| format!("failed to ensure schema_migrations: {err}"))?;
 
-    let applied_v1 = if has_table {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(|err| format!("failed to check schema_migrations: {err}"))?
-    } else {
-        false
-    };
-
-    if !applied_v1 {
-        let tx = conn
-            .transaction()
-            .map_err(|err| format!("failed to start migration tx: {err}"))?;
-        tx.execute_batch(MIGRATION_0001)
-            .map_err(|err| format!("failed to apply migration 0001: {err}"))?;
+    for (version, sql) in MIGRATIONS {
+        let applied: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+                params![version],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("failed to check migration {version:04}: {err}"))?;
+        if applied {
+            continue;
+        }
+        tx.execute_batch(sql)
+            .map_err(|err| format!("failed to apply migration {version:04}: {err}"))?;
         tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
-            params![now_epoch_ms()],
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            params![version, now_epoch_ms()],
         )
-        .map_err(|err| format!("failed to record migration 0001: {err}"))?;
-        tx.commit()
-            .map_err(|err| format!("failed to commit migration 0001: {err}"))?;
+        .map_err(|err| format!("failed to record migration {version:04}: {err}"))?;
     }
 
-    let applied_v2: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to check migration 0002: {err}"))?;
-
-    if !applied_v2 {
-        let tx = conn
-            .transaction()
-            .map_err(|err| format!("failed to start migration 0002 tx: {err}"))?;
-        tx.execute_batch(MIGRATION_0002)
-            .map_err(|err| format!("failed to apply migration 0002: {err}"))?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
-            params![now_epoch_ms()],
-        )
-        .map_err(|err| format!("failed to record migration 0002: {err}"))?;
-        tx.commit()
-            .map_err(|err| format!("failed to commit migration 0002: {err}"))?;
-    }
-
-    let applied_v3: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to check migration 0003: {err}"))?;
-
-    if !applied_v3 {
-        let tx = conn
-            .transaction()
-            .map_err(|err| format!("failed to start migration 0003 tx: {err}"))?;
-        tx.execute_batch(MIGRATION_0003)
-            .map_err(|err| format!("failed to apply migration 0003: {err}"))?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
-            params![now_epoch_ms()],
-        )
-        .map_err(|err| format!("failed to record migration 0003: {err}"))?;
-        tx.commit()
-            .map_err(|err| format!("failed to commit migration 0003: {err}"))?;
-    }
-
-    let applied_v4: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to check migration 0004: {err}"))?;
-
-    if !applied_v4 {
-        let tx = conn
-            .transaction()
-            .map_err(|err| format!("failed to start migration 0004 tx: {err}"))?;
-        tx.execute_batch(MIGRATION_0004)
-            .map_err(|err| format!("failed to apply migration 0004: {err}"))?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
-            params![now_epoch_ms()],
-        )
-        .map_err(|err| format!("failed to record migration 0004: {err}"))?;
-        tx.commit()
-            .map_err(|err| format!("failed to commit migration 0004: {err}"))?;
-    }
-
-    let applied_v5: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to check migration 0005: {err}"))?;
-
-    if !applied_v5 {
-        let tx = conn
-            .transaction()
-            .map_err(|err| format!("failed to start migration 0005 tx: {err}"))?;
-        tx.execute_batch(MIGRATION_0005)
-            .map_err(|err| format!("failed to apply migration 0005: {err}"))?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
-            params![now_epoch_ms()],
-        )
-        .map_err(|err| format!("failed to record migration 0005: {err}"))?;
-        tx.commit()
-            .map_err(|err| format!("failed to commit migration 0005: {err}"))?;
-    }
-    Ok(())
+    tx.commit()
+        .map_err(|err| format!("failed to commit migrations: {err}"))
 }
 
 /// Crash-recovery invariant: any task left in `Downloading` when the process terminated
@@ -814,7 +746,7 @@ fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
 fn load_downloads(
     conn: &Connection,
     credentials: &dyn CredentialStore,
-) -> Result<(Vec<Download>, u64), String> {
+) -> Result<Vec<Download>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, kind, name, status, priority, source_url, bytes_done, bytes_total, last_error
@@ -840,13 +772,11 @@ fn load_downloads(
         .map_err(|err| format!("failed to load downloads: {err}"))?;
 
     let mut downloads = Vec::new();
-    let mut max_id: u64 = 0;
 
     for row in rows {
         let (id_raw, kind_s, name, status_s, prio_s, source_url, done_i, total_i, last_err) =
             row.map_err(|err| format!("failed to decode download row: {err}"))?;
         let id_u64 = id_raw.max(0) as u64;
-        max_id = max_id.max(id_u64);
 
         // Re-hydrate the raw source URL from the credential store when SQLite holds only its
         // redacted display form (issue #31).
@@ -872,7 +802,7 @@ fn load_downloads(
         downloads.push(dl);
     }
 
-    Ok((downloads, max_id))
+    Ok(downloads)
 }
 
 const TMDB_TOKEN_KEY: &str = "artwork.tmdb_token";

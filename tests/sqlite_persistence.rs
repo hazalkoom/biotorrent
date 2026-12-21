@@ -463,10 +463,7 @@ fn sqlite_write_failures_are_surfaced_and_memory_stays_consistent() {
         .start_download(existing_id)
         .expect_err("update must fail");
     assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
-    assert_eq!(
-        service.list_downloads()[0].status(),
-        DownloadStatus::Queued
-    );
+    assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Queued);
     let err = service
         .set_priority(existing_id, Priority::High)
         .expect_err("priority update must fail");
@@ -510,6 +507,88 @@ fn sqlite_write_failures_are_surfaced_and_memory_stays_consistent() {
     )
     .expect("inject corrupt json");
     assert!(service.load_torrent_selection(existing_id).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_open_stores_allocate_unique_download_ids() {
+    let (dir, db_path) = temp_db_path("multi_connection_ids");
+    // Ensure schema exists before opening both handles, mirroring two long-lived processes.
+    drop(SqliteStore::open(&db_path).expect("initial open"));
+
+    let mut first = SqliteStore::open(&db_path).expect("open first");
+    let mut second = SqliteStore::open(&db_path).expect("open second");
+
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let a = first.next_id().expect("first id");
+        let b = second.next_id().expect("second id");
+        assert_ne!(a, b, "two open stores must never allocate the same ID");
+        first
+            .save(Download::new(a, format!("first-{index}.bin"), DownloadKind::Http).expect("dl"))
+            .expect("save first");
+        second
+            .save(Download::new(b, format!("second-{index}.bin"), DownloadKind::Http).expect("dl"))
+            .expect("save second");
+        ids.push(a.as_u64());
+        ids.push(b.as_u64());
+    }
+
+    let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "all allocated IDs must be unique");
+    assert_eq!(first.list().len(), 5);
+    assert_eq!(second.list().len(), 5);
+
+    // Reopening must keep counting above the persisted IDs rather than rewinding the sequence.
+    let max_saved = *ids.iter().max().expect("max id");
+    let mut reopened = SqliteStore::open(&db_path).expect("reopen");
+    assert_eq!(reopened.list().len(), 10);
+    let next = reopened.next_id().expect("next id");
+    assert!(
+        next.as_u64() > max_saved,
+        "next id {next:?} must exceed {max_saved}"
+    );
+    reopened
+        .save(Download::new(next, "after-reopen.bin", DownloadKind::Http).expect("dl"))
+        .expect("save after reopen");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_opens_apply_each_migration_exactly_once() {
+    let (dir, db_path) = temp_db_path("migration_race");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let path = db_path.clone();
+            std::thread::spawn(move || SqliteStore::open(&path).map(|_| ()))
+        })
+        .collect();
+
+    for handle in handles {
+        let result = handle.join().expect("thread join");
+        result.expect("concurrent open should wait for the migration lock and succeed");
+    }
+
+    let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+    let versions: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+            .expect("prepare");
+        let rows = stmt.query_map([], |row| row.get(0)).expect("query");
+        rows.map(|row| row.expect("row")).collect()
+    };
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    let sequence_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
+            row.get(0)
+        })
+        .expect("count sequence rows");
+    assert_eq!(
+        sequence_rows, 1,
+        "migration 0006 must seed exactly one sequence row"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
