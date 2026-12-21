@@ -1505,8 +1505,10 @@ impl<S: DownloadStore> DesktopApp<S> {
             saw_event = true;
         }
         while let Ok(event) = self.event_rx.try_recv() {
+            if !self.service.apply_transfer_event(&event) {
+                continue;
+            }
             saw_event = true;
-            self.service.apply_transfer_event(&event);
             match event {
                 TransferEvent::Progress(_) => {}
                 TransferEvent::Completed { id, .. } => {

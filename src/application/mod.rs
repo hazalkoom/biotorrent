@@ -308,23 +308,31 @@ impl<S: DownloadStore> AppService<S> {
 
     /// Applies a [`TransferEvent`] from a background worker to the matching domain record
     /// and updates incremental payload quota counters from actual fetched network bytes only.
-    pub fn apply_transfer_event(&mut self, event: &TransferEvent) {
+    ///
+    /// Stale events targeting tasks in incompatible statuses (for example, late `Progress`
+    /// events after `Pause`, `Stop`, `Completed`, or `Failed`) are ignored and return `false`.
+    pub fn apply_transfer_event(&mut self, event: &TransferEvent) -> bool {
         match event {
             TransferEvent::Progress(prog) => {
-                if let Some(dl) = self.store.get_mut(prog.id) {
-                    let kind = dl.kind();
-                    let speed = if prog.is_checking {
-                        0
-                    } else {
-                        prog.speed_bytes_per_sec
-                    };
-                    dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
-                    dl.set_checking(prog.is_checking);
-                    if prog.downloaded_delta > 0 {
-                        self.quota
-                            .record(kind, TrafficDirection::Download, prog.downloaded_delta);
-                    }
+                let Some(dl) = self.store.get_mut(prog.id) else {
+                    return false;
+                };
+                if !dl.is_active() {
+                    return false;
                 }
+                let kind = dl.kind();
+                let speed = if prog.is_checking {
+                    0
+                } else {
+                    prog.speed_bytes_per_sec
+                };
+                dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
+                dl.set_checking(prog.is_checking);
+                if prog.downloaded_delta > 0 {
+                    self.quota
+                        .record(kind, TrafficDirection::Download, prog.downloaded_delta);
+                }
+                true
             }
             TransferEvent::Completed {
                 id,
@@ -332,16 +340,21 @@ impl<S: DownloadStore> AppService<S> {
                 downloaded_delta,
                 ..
             } => {
-                if let Some(dl) = self.store.get_mut(*id) {
-                    let kind = dl.kind();
-                    dl.mark_completed(*bytes_total);
-                    if *downloaded_delta > 0 {
-                        self.quota
-                            .record(kind, TrafficDirection::Download, *downloaded_delta);
-                    }
+                let Some(dl) = self.store.get_mut(*id) else {
+                    return false;
+                };
+                if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
+                    return false;
+                }
+                let kind = dl.kind();
+                dl.mark_completed(*bytes_total);
+                if *downloaded_delta > 0 {
+                    self.quota
+                        .record(kind, TrafficDirection::Download, *downloaded_delta);
                 }
                 self.store.persist(*id);
                 self.store.save_quota(&self.quota);
+                true
             }
             TransferEvent::Paused {
                 id,
@@ -349,23 +362,31 @@ impl<S: DownloadStore> AppService<S> {
                 downloaded_delta,
                 ..
             } => {
-                if let Some(dl) = self.store.get_mut(*id) {
-                    let kind = dl.kind();
-                    dl.update_progress(*bytes_done, dl.bytes_total(), 0);
-                    let _ = dl.pause();
-                    if *downloaded_delta > 0 {
-                        self.quota
-                            .record(kind, TrafficDirection::Download, *downloaded_delta);
-                    }
+                let Some(dl) = self.store.get_mut(*id) else {
+                    return false;
+                };
+                let kind = dl.kind();
+                if !dl.acknowledge_pause(*bytes_done) {
+                    return false;
+                }
+                if *downloaded_delta > 0 {
+                    self.quota
+                        .record(kind, TrafficDirection::Download, *downloaded_delta);
                 }
                 self.store.persist(*id);
                 self.store.save_quota(&self.quota);
+                true
             }
             TransferEvent::Failed { id, error } => {
-                if let Some(dl) = self.store.get_mut(*id) {
-                    dl.mark_failed(error);
+                let Some(dl) = self.store.get_mut(*id) else {
+                    return false;
+                };
+                if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
+                    return false;
                 }
+                dl.mark_failed(error);
                 self.store.persist(*id);
+                true
             }
         }
     }
@@ -844,5 +865,99 @@ mod tests {
         );
         assert!(service.remove_schedule(id));
         assert!(service.schedules().is_empty());
+    }
+
+    #[test]
+    fn late_transfer_events_do_not_overwrite_settled_statuses_or_quota() {
+        use std::path::PathBuf;
+
+        use crate::adapters::http::{HttpResumeMeta, TransferProgress};
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/archive.iso", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        assert!(service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 200,
+            bytes_total: Some(1000),
+            speed_bytes_per_sec: 100,
+            downloaded_delta: 200,
+            is_checking: false,
+        })));
+
+        let late_progress = TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 900,
+            bytes_total: Some(2000),
+            speed_bytes_per_sec: 500,
+            downloaded_delta: 700,
+            is_checking: true,
+        });
+        let late_failed = TransferEvent::Failed {
+            id,
+            error: String::from("stale error"),
+        };
+        let late_completed = TransferEvent::Completed {
+            id,
+            final_path: PathBuf::from("archive.iso"),
+            bytes_total: 1000,
+            downloaded_delta: 800,
+        };
+        let late_paused = TransferEvent::Paused {
+            id,
+            bytes_done: 500,
+            resume_meta: HttpResumeMeta::default(),
+            downloaded_delta: 300,
+        };
+
+        // After Pause: late progress/checking/failed/completed are dropped.
+        service.pause_download(id).expect("pause");
+        assert!(!service.apply_transfer_event(&late_progress));
+        assert!(!service.apply_transfer_event(&late_failed));
+        assert!(!service.apply_transfer_event(&late_completed));
+        assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Paused);
+        assert_eq!(service.list_downloads()[0].bytes_done(), 200);
+        assert_eq!(service.list_downloads()[0].speed_bytes_per_sec(), 0);
+        assert_eq!(service.quota().total_bytes(), 200);
+
+        // Worker confirmation of Pause records the final flushed delta without leaving Paused.
+        assert!(service.apply_transfer_event(&late_paused));
+        assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Paused);
+        assert_eq!(service.list_downloads()[0].bytes_done(), 500);
+        assert_eq!(service.quota().total_bytes(), 500);
+
+        // After Stop, Failed, and Completed: all late events are dropped.
+        for target in ["stopped", "failed", "completed"] {
+            service.start_download(id).expect("restart");
+            match target {
+                "stopped" => service.stop_download(id).expect("stop"),
+                "completed" => {
+                    assert!(service.apply_transfer_event(&TransferEvent::Completed {
+                        id,
+                        final_path: PathBuf::from("archive.iso"),
+                        bytes_total: 1000,
+                        downloaded_delta: 0,
+                    }));
+                }
+                _ => {
+                    assert!(service.apply_transfer_event(&TransferEvent::Failed {
+                        id,
+                        error: String::from("network error"),
+                    }));
+                }
+            }
+            let expected = service.list_downloads()[0].status();
+            let before_bytes = service.list_downloads()[0].bytes_done();
+            let before_quota = service.quota().total_bytes();
+            assert!(!service.apply_transfer_event(&late_progress));
+            assert!(!service.apply_transfer_event(&late_paused));
+            assert!(!service.apply_transfer_event(&late_completed));
+            assert!(!service.apply_transfer_event(&late_failed));
+            assert_eq!(service.list_downloads()[0].status(), expected);
+            assert_eq!(service.list_downloads()[0].bytes_done(), before_bytes);
+            assert_eq!(service.quota().total_bytes(), before_quota);
+        }
     }
 }

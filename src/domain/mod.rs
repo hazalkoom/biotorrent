@@ -550,18 +550,46 @@ impl Download {
         Some((self.bytes_done as f64 / total as f64).clamp(0.0, 1.0) as f32)
     }
 
-    /// Records live transfer progress and speed from an adapter event.
+    /// Returns `true` when the task is actively transferring or verifying pieces on disk.
+    pub const fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            DownloadStatus::Downloading | DownloadStatus::Checking
+        )
+    }
+
+    /// Records live transfer progress and speed from an adapter event while active.
+    ///
+    /// Ignored for non-active statuses so late worker events cannot mutate `Queued`, `Paused`,
+    /// `Stopped`, `Completed`, or `Failed` tasks.
     pub fn update_progress(
         &mut self,
         bytes_done: u64,
         bytes_total: Option<u64>,
         speed_bytes_per_sec: u64,
     ) {
+        if !self.is_active() {
+            return;
+        }
         self.bytes_done = bytes_done;
         if bytes_total.is_some() {
             self.bytes_total = bytes_total;
         }
         self.speed_bytes_per_sec = speed_bytes_per_sec;
+    }
+
+    /// Records flushed bytes when a worker transitions to or confirms [`DownloadStatus::Paused`].
+    ///
+    /// Returns `false` and leaves the task untouched if it is `Queued`, `Stopped`, `Completed`,
+    /// or `Failed`.
+    pub fn acknowledge_pause(&mut self, bytes_done: u64) -> bool {
+        if !self.is_active() && self.status != DownloadStatus::Paused {
+            return false;
+        }
+        self.bytes_done = bytes_done;
+        self.speed_bytes_per_sec = 0;
+        self.status = DownloadStatus::Paused;
+        true
     }
 
     /// Updates byte counters after changing selected files inside a multi-file torrent.
@@ -587,10 +615,15 @@ impl Download {
     }
 
     /// Updates whether the task is verifying existing pieces on disk before transferring.
+    ///
+    /// Setting `checking = true` only applies while the task is active (`Downloading` or
+    /// `Checking`), preventing late progress events from overwriting settled statuses.
     pub fn set_checking(&mut self, checking: bool) {
         if checking {
-            self.status = DownloadStatus::Checking;
-            self.speed_bytes_per_sec = 0;
+            if self.is_active() {
+                self.status = DownloadStatus::Checking;
+                self.speed_bytes_per_sec = 0;
+            }
         } else if self.status == DownloadStatus::Checking {
             self.status = DownloadStatus::Downloading;
         }
@@ -1112,6 +1145,7 @@ mod tests {
             Some("file.bin"),
         )
         .expect("valid");
+        dl.start().expect("start");
         dl.update_progress(512, Some(1024), 2048);
         assert_eq!(dl.progress_fraction(), Some(0.5));
         assert_eq!(dl.speed_bytes_per_sec(), 2048);
@@ -1211,6 +1245,56 @@ mod tests {
         dl.set_checking(true);
         dl.stop().expect("stop from checking");
         assert_eq!(dl.status(), DownloadStatus::Stopped);
+    }
+
+    #[test]
+    fn progress_checking_and_pause_ack_ignore_inactive_statuses() {
+        let mut dl = Download::new(DownloadId::new(1), "ubuntu.iso", DownloadKind::Torrent)
+            .expect("valid name");
+        // Queued ignores progress, checking, and pause acknowledgements.
+        dl.update_progress(10, Some(100), 50);
+        dl.set_checking(true);
+        assert!(!dl.acknowledge_pause(10));
+        assert_eq!(dl.status(), DownloadStatus::Queued);
+        assert_eq!(dl.bytes_done(), 0);
+        assert_eq!(dl.bytes_total(), None);
+
+        // Paused ignores late progress and checking, but accepts worker pause confirmation.
+        dl.start().expect("start");
+        dl.update_progress(100, Some(1000), 500);
+        dl.pause().expect("pause");
+        dl.update_progress(999, Some(2000), 999);
+        dl.set_checking(true);
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), 100);
+        assert_eq!(dl.bytes_total(), Some(1000));
+        assert_eq!(dl.speed_bytes_per_sec(), 0);
+        assert!(dl.acknowledge_pause(120));
+        assert_eq!(dl.bytes_done(), 120);
+
+        // Stopped, Completed, and Failed ignore all three.
+        dl.stop().expect("stop");
+        dl.update_progress(500, Some(2000), 100);
+        dl.set_checking(true);
+        assert!(!dl.acknowledge_pause(500));
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
+        assert_eq!(dl.bytes_done(), 120);
+
+        dl.start().expect("restart");
+        dl.mark_failed("boom");
+        dl.update_progress(5, Some(2000), 100);
+        dl.set_checking(true);
+        assert!(!dl.acknowledge_pause(5));
+        assert_eq!(dl.status(), DownloadStatus::Failed);
+        assert_eq!(dl.bytes_done(), 120);
+
+        dl.start().expect("reopen from failed");
+        dl.mark_completed(1000);
+        dl.update_progress(5, Some(2000), 100);
+        dl.set_checking(true);
+        assert!(!dl.acknowledge_pause(5));
+        assert_eq!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.bytes_done(), 1000);
     }
 
     #[test]
