@@ -3,6 +3,8 @@
 //! All evaluation and validation functions here are synchronous, deterministic, and independent of
 //! OS-specific APIs or network sockets so they can be unit-tested cleanly on any platform.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use url::Url;
 
 const VPN_PREFIXES: &[&str] = &[
@@ -180,6 +182,165 @@ pub fn redact_proxy_url(raw: &str) -> String {
     parsed.into()
 }
 
+/// Returns `true` when `ip` must never be contacted by a remotely submitted download.
+///
+/// Remotely submitted targets must not turn the downloader into an internal-network probe (SSRF),
+/// so loopback, private, link-local, CGNAT, multicast, unspecified, broadcast,
+/// documentation/benchmarking and reserved ranges are rejected for both address families,
+/// including IPv4-mapped IPv6 addresses.
+pub fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ipv4) => is_disallowed_remote_ipv4(ipv4),
+        IpAddr::V6(ipv6) => is_disallowed_remote_ipv6(ipv6),
+    }
+}
+
+fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
+    let (first, second, third) = {
+        let octets = ip.octets();
+        (octets[0], octets[1], octets[2])
+    };
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local() // 169.254.0.0/16, includes the cloud metadata endpoint.
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (first == 100 && (64..=127).contains(&second)) // 100.64.0.0/10 CGNAT.
+        || (first == 192 && second == 0 && third == 0) // 192.0.0.0/24 IETF assignments.
+        || (first == 192 && second == 0 && third == 2) // 192.0.2.0/24 documentation.
+        || (first == 198 && second == 51 && third == 100) // 198.51.100.0/24 documentation.
+        || (first == 203 && second == 0 && third == 113) // 203.0.113.0/24 documentation.
+        || (first == 198 && (18..=19).contains(&second)) // 198.18.0.0/15 benchmarking.
+        || first >= 240 // 240.0.0.0/4 reserved.
+}
+
+fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
+    // Collapse IPv4-mapped addresses (`::ffff:127.0.0.1`) onto the IPv4 policy.
+    if let Some(ipv4) = ip.to_ipv4_mapped() {
+        return is_disallowed_remote_ipv4(ipv4);
+    }
+    let segments = ip.segments();
+    let first = segments[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (first & 0xffc0) == 0xfe80 // fe80::/10 link-local.
+        || (first & 0xfe00) == 0xfc00 // fc00::/7 unique-local.
+        || (first == 0x2001 && segments[1] == 0x0db8) // 2001:db8::/32 documentation.
+}
+
+/// Human-readable reason shared by the SSRF checks. `host` is only used in the message.
+fn disallowed_address_reason(host: &str) -> String {
+    format!("target host '{host}' resolves to a disallowed network address")
+}
+
+/// Rejects a host whose resolved address list contains a disallowed network address.
+///
+/// Split from the asynchronous DNS lookup so the SSRF policy is unit-testable without network
+/// access.
+///
+/// # Errors
+///
+/// Returns a reason when any resolved address is disallowed.
+pub fn screen_resolved_addrs(
+    host: &str,
+    addresses: impl IntoIterator<Item = IpAddr>,
+) -> Result<(), String> {
+    if addresses.into_iter().any(is_disallowed_remote_ip) {
+        return Err(disallowed_address_reason(host));
+    }
+    Ok(())
+}
+
+/// Screens a remotely submitted HTTP(S) URL against the static host policy (no DNS).
+///
+/// Rejects non-`http`/`https` schemes, missing hosts, obvious local hostnames (`localhost`,
+/// `*.localhost`, `*.local`, cloud metadata names) and IP literals in disallowed ranges. Returns
+/// the parsed URL so callers can reuse the host and port; a hostname that passes here must still be
+/// resolved and re-checked with [`screen_resolved_addrs`] because it may resolve to a private
+/// address.
+///
+/// # Errors
+///
+/// Returns a reason when the URL is malformed or targets a disallowed host.
+pub fn screen_remote_http_url(raw: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|err| format!("invalid URL: {err}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(String::from(
+            "remote targets must be http:// or https:// URLs",
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| String::from("target URL must include a host"))?;
+
+    // `Url::host_str` already normalizes numeric IPv4 forms; strip IPv6 brackets for parsing.
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    let lowercase = literal.to_ascii_lowercase();
+    if lowercase == "localhost"
+        || lowercase.ends_with(".localhost")
+        || lowercase.ends_with(".local")
+        || lowercase == "metadata.google.internal"
+    {
+        return Err(format!(
+            "target host '{host}' is not permitted by remote network policy"
+        ));
+    }
+    if let Ok(ip) = literal.parse::<IpAddr>()
+        && is_disallowed_remote_ip(ip)
+    {
+        return Err(disallowed_address_reason(host));
+    }
+    Ok(parsed)
+}
+
+/// Returns a secret-free form of a source URL suitable for UI snapshots and SQLite storage.
+///
+/// `magnet:` URIs keep only `xt` info-hash parameters, because tracker (`tr=`) URLs frequently
+/// embed private passkeys. `http`/`https` URLs keep scheme, host and path while dropping embedded
+/// credentials, the query string (signed tokens) and the fragment. Local paths and any other value
+/// carry no embedded credentials and are returned unchanged.
+pub fn redact_source_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::from("<redacted>");
+    }
+    let lowercase = trimmed.to_ascii_lowercase();
+    if lowercase.starts_with("magnet:") {
+        return redact_magnet_uri(trimmed);
+    }
+    if lowercase.starts_with("http://") || lowercase.starts_with("https://") {
+        let Ok(mut parsed) = Url::parse(trimmed) else {
+            return String::from("<redacted>");
+        };
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.into();
+    }
+    trimmed.to_owned()
+}
+
+fn redact_magnet_uri(uri: &str) -> String {
+    let Ok(parsed) = Url::parse(uri) else {
+        return String::from("<redacted-magnet>");
+    };
+    let info_hashes: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key == "xt")
+        .map(|(_, value)| format!("xt={value}"))
+        .collect();
+    if info_hashes.is_empty() {
+        String::from("<redacted-magnet>")
+    } else {
+        format!("magnet:?{}", info_hashes.join("&"))
+    }
+}
+
 /// Evaluates whether transfers are permitted under `policy` given `interfaces`.
 ///
 /// Zero I/O is performed; pass snapshots from the OS adapter or synthetic test fixtures.
@@ -266,6 +427,97 @@ mod tests {
         assert!(!masked.contains("alice"));
         assert!(!masked.contains("hunter2"));
         assert!(masked.contains("127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn disallowed_remote_ip_rejects_internal_ranges_and_allows_public() {
+        for raw in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = raw.parse().expect("valid ip literal");
+            assert!(is_disallowed_remote_ip(ip), "{raw} must be disallowed");
+        }
+        for raw in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ] {
+            let ip: IpAddr = raw.parse().expect("valid ip literal");
+            assert!(!is_disallowed_remote_ip(ip), "{raw} must be allowed");
+        }
+    }
+
+    #[test]
+    fn screen_resolved_addrs_rejects_private_dns_results() {
+        let public: Vec<IpAddr> = vec![
+            "93.184.216.34".parse().expect("v4"),
+            "2606:4700:4700::1111".parse().expect("v6"),
+        ];
+        assert!(screen_resolved_addrs("example.test", public).is_ok());
+
+        // A public name that rebinds to a private address must be rejected.
+        let mixed: Vec<IpAddr> = vec![
+            "93.184.216.34".parse().expect("v4"),
+            "10.1.2.3".parse().expect("private"),
+        ];
+        assert!(screen_resolved_addrs("rebind.example", mixed).is_err());
+
+        let loopback_v6: Vec<IpAddr> = vec!["::1".parse().expect("v6")];
+        assert!(screen_resolved_addrs("localhost6.example", loopback_v6).is_err());
+    }
+
+    #[test]
+    fn screen_remote_http_url_rejects_local_targets_and_allows_public() {
+        for raw in [
+            "http://127.0.0.1/secret",
+            "https://192.168.0.10/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://localhost/",
+            "http://router.local/",
+            "http://metadata.google.internal/",
+            "ftp://example.com/file.iso",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                screen_remote_http_url(raw).is_err(),
+                "{raw} must be rejected"
+            );
+        }
+        assert!(screen_remote_http_url("https://93.184.216.34/file.iso").is_ok());
+        assert!(screen_remote_http_url("http://8.8.8.8/").is_ok());
+    }
+
+    #[test]
+    fn redact_source_url_strips_magnet_passkeys_and_signed_query_secrets() {
+        assert_eq!(
+            redact_source_url(
+                "magnet:?xt=urn:btih:abcdef123456&tr=http://passkey.example/announce"
+            ),
+            "magnet:?xt=urn:btih:abcdef123456"
+        );
+        assert_eq!(
+            redact_source_url("https://user:pass@cdn.example.com/file.iso?sig=secret#frag"),
+            "https://cdn.example.com/file.iso"
+        );
+        assert_eq!(redact_source_url("/tmp/show.torrent"), "/tmp/show.torrent");
+        assert_eq!(redact_source_url(""), "<redacted>");
     }
 
     #[test]

@@ -310,3 +310,96 @@ fn persist_all_and_reopen_restores_exact_progress_percentage_and_checking_recove
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Reads the SQLite main file plus any `-wal` sidecar so nothing escapes the assertion.
+fn db_bytes_with_wal(db_path: &PathBuf) -> Vec<u8> {
+    let mut bytes = std::fs::read(db_path).unwrap_or_default();
+    let mut wal = db_path.clone().into_os_string();
+    wal.push("-wal");
+    if let Ok(extra) = std::fs::read(PathBuf::from(wal)) {
+        bytes.extend_from_slice(&extra);
+    }
+    bytes
+}
+
+/// Signed source URLs and magnet tracker passkeys must not be written to SQLite in plaintext
+/// (issue #31); the raw values move to the owner-only credential store instead.
+#[test]
+fn source_url_secrets_are_redacted_in_sqlite_and_kept_in_credential_store() {
+    let (dir, db_path) = temp_db_path("redact_source");
+    let secret = "s3cr3t-passkey-9f2a";
+    let signed = format!("https://cdn.example.test/movie.mkv?token={secret}&expires=9999999999");
+    let magnet = format!(
+        "magnet:?xt=urn:btih:0123456789abcdef&tr=https://tracker.example.test/announce?passkey={secret}"
+    );
+
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.add_http_download(&signed, None).expect("add http");
+        service.add_magnet_download(&magnet).expect("add magnet");
+        service.persist_all();
+    }
+
+    let db_bytes = db_bytes_with_wal(&db_path);
+    assert!(
+        !bytes_contain(&db_bytes, secret.as_bytes()),
+        "plaintext secret leaked into the SQLite database"
+    );
+
+    let secrets =
+        std::fs::read_to_string(db_path.with_file_name("secrets.json")).expect("credential file");
+    assert!(
+        secrets.contains(secret),
+        "the raw secret must be retained in the credential store for resume"
+    );
+
+    let store = SqliteStore::open(&db_path).expect("reopen db");
+    let service = AppService::new(store);
+    let rehydrated = service
+        .list_downloads()
+        .iter()
+        .any(|d| d.source_url().is_some_and(|u| u.contains(secret)));
+    assert!(
+        rehydrated,
+        "reopening must re-hydrate the raw source URL so authenticated downloads still resume"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The TMDB API token must not live in plaintext SQLite (issue #29).
+#[test]
+fn tmdb_token_is_not_persisted_in_sqlite_plaintext() {
+    let (dir, db_path) = temp_db_path("tmdb_token");
+    let token = "tmdb-secret-token-4b7c";
+
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.set_tmdb_token(Some(token.to_string()));
+    }
+
+    let db_bytes = db_bytes_with_wal(&db_path);
+    assert!(
+        !bytes_contain(&db_bytes, token.as_bytes()),
+        "TMDB token leaked into the SQLite database"
+    );
+
+    let secrets =
+        std::fs::read_to_string(db_path.with_file_name("secrets.json")).expect("credential file");
+    assert!(
+        secrets.contains(token),
+        "TMDB token must be stored in the credential file"
+    );
+
+    let store = SqliteStore::open(&db_path).expect("reopen db");
+    let service = AppService::new(store);
+    assert_eq!(service.tmdb_token(), Some(token));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

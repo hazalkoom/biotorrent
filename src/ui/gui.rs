@@ -46,6 +46,7 @@ use crate::ui::bridge::{
     build_download_card_dto, compute_counts, make_network_policy_dto, normalize_section,
     section_matches,
 };
+use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
 
 const MAX_SPEED_SAMPLES: usize = 40;
@@ -150,6 +151,9 @@ pub struct DesktopSnapshot {
     pub selected_id: Option<u64>,
     pub last_error: Option<String>,
     pub status_message: Option<String>,
+    /// One-shot raw source URL/magnet revealed by an explicit `copy_source` command.
+    /// Always `null` in routine snapshots.
+    pub revealed_source_url: Option<String>,
     pub downloads: Vec<DownloadCardDto>,
     pub pending_torrent: Option<PendingTorrentDto>,
     pub artwork_revisions: HashMap<u64, u64>,
@@ -226,6 +230,10 @@ enum DesktopCommand {
         selected_indices: Vec<usize>,
     },
     CancelPendingTorrent,
+    /// Explicitly reveals the raw source URL/magnet for one download so the UI can copy it.
+    CopySource {
+        id: u64,
+    },
     SetRateLimit {
         bytes_per_sec: Option<u64>,
     },
@@ -335,6 +343,7 @@ pub struct DesktopApp<S: DownloadStore> {
     last_kill_switch_check: Instant,
     speed_history: VecDeque<u64>,
     detected_interfaces: Vec<NetworkInterfaceInfo>,
+    revealed_source_url: Option<String>,
     event_proxy: Option<EventLoopProxy<UserEvent>>,
 }
 
@@ -400,12 +409,25 @@ impl<S: DownloadStore> DesktopApp<S> {
             last_kill_switch_check: Instant::now(),
             speed_history: VecDeque::with_capacity(MAX_SPEED_SAMPLES),
             detected_interfaces: Vec::new(),
+            revealed_source_url: None,
             event_proxy: None,
         }
     }
 
     fn set_event_proxy(&mut self, proxy: EventLoopProxy<UserEvent>) {
         self.event_proxy = Some(proxy);
+    }
+
+    /// Reveals the raw source URL/magnet for `id` once, for an explicit copy request.
+    ///
+    /// The value is delivered in exactly one snapshot and is never written to logs.
+    fn reveal_source(&mut self, id: DownloadId) {
+        self.revealed_source_url = reveal_source_url(self.service.list_downloads(), id);
+    }
+
+    /// Drops any revealed source URL after it has been pushed to the WebView exactly once.
+    pub fn clear_revealed_source(&mut self) {
+        self.revealed_source_url = None;
     }
 
     /// Parses and runs a single JSON command string received from the WebView.
@@ -459,6 +481,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.confirm_pending_torrent(&selected_indices);
             }
             DesktopCommand::CancelPendingTorrent => self.pending_torrent = None,
+            DesktopCommand::CopySource { id } => self.reveal_source(DownloadId::new(id)),
             DesktopCommand::SetRateLimit { bytes_per_sec } => {
                 self.set_global_rate_limit(RateLimit::bytes_per_sec(bytes_per_sec.unwrap_or(0)));
             }
@@ -893,6 +916,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             selected_id: self.selected_id.map(DownloadId::as_u64),
             last_error: self.last_error.clone(),
             status_message: self.status_message.clone(),
+            revealed_source_url: self.revealed_source_url.clone(),
             downloads,
             pending_torrent: self.pending_torrent.clone(),
             artwork_revisions: self
@@ -2007,6 +2031,8 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 app.handle_ipc_json(&msg);
                 push_state(&app, &webview);
+                // Consume the one-shot source reveal so it is never re-sent on later ticks.
+                app.clear_revealed_source();
             }
             Event::UserEvent(UserEvent::FileDrop(path))
             | Event::UserEvent(UserEvent::BrowseResult(path)) => {

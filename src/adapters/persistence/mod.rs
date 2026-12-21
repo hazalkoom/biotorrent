@@ -12,8 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::adapters::http::HttpResumeMeta;
+use crate::adapters::secrets::{CredentialStore, FileSecretStore};
 use crate::application::DownloadStore;
-use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
+use crate::domain::network::{
+    ConnectionConfig, NetworkPolicy, redact_source_url, validate_proxy_url,
+};
 use crate::domain::quota::QuotaTracker;
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
@@ -22,12 +25,14 @@ const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql"
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
 const MIGRATION_0003: &str = include_str!("../../../migrations/0003_schedules.sql");
 const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_selection.sql");
+const MIGRATION_0005: &str = include_str!("../../../migrations/0005_redact_secrets.sql");
 
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
     conn: Connection,
     next_raw_id: u64,
     downloads: Vec<Download>,
+    credentials: Box<dyn CredentialStore>,
 }
 
 impl SqliteStore {
@@ -39,6 +44,23 @@ impl SqliteStore {
     /// Returns an error string if the database cannot be opened, a migration fails, or persisted
     /// rows contain invalid enum encodings.
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_credentials(
+            path,
+            Box::new(FileSecretStore::new(default_secrets_path(path))),
+        )
+    }
+
+    /// Opens the database using an explicit [`CredentialStore`] for secrets that must not live in
+    /// SQLite. Production uses the file-backed [`FileSecretStore`]; tests and OS keychain
+    /// deployments can inject their own implementation.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`SqliteStore::open`].
+    pub fn open_with_credentials(
+        path: &Path,
+        credentials: Box<dyn CredentialStore>,
+    ) -> Result<Self, String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -54,13 +76,15 @@ impl SqliteStore {
         .map_err(|err| format!("failed to configure sqlite pragmas: {err}"))?;
 
         apply_migrations(&mut conn)?;
+        scrub_plaintext_source_urls(&mut conn, credentials.as_ref())?;
         recover_interrupted_downloads(&mut conn)?;
-        let (downloads, next_raw_id) = load_downloads(&conn)?;
+        let (downloads, next_raw_id) = load_downloads(&conn, credentials.as_ref())?;
 
         Ok(Self {
             conn,
             next_raw_id,
             downloads,
+            credentials,
         })
     }
 
@@ -235,6 +259,12 @@ impl DownloadStore for SqliteStore {
         let bytes_done_i64 = download.bytes_done() as i64;
         let bytes_total_i64 = download.bytes_total().map(|b| b as i64);
 
+        // Persist only a redacted source URL and keep the raw secret (if any) in the owner-only
+        // credential store so resume/restart keeps working without leaking the secret to SQLite.
+        let stored_source = download.source_url().map(|value| {
+            store_source_url(self.credentials.as_ref(), download.id().as_u64(), value)
+        });
+
         let _ = self.conn.execute(
             "INSERT INTO downloads (
                 id, kind, name, status, priority, source_url,
@@ -246,7 +276,7 @@ impl DownloadStore for SqliteStore {
                 download.name(),
                 status_to_str(download.status()),
                 priority_to_str(download.priority()),
-                download.source_url(),
+                stored_source,
                 bytes_done_i64,
                 bytes_total_i64,
                 download.last_error(),
@@ -280,6 +310,7 @@ impl DownloadStore for SqliteStore {
         let _ = self
             .conn
             .execute("DELETE FROM downloads WHERE id = ?1", params![id_i64]);
+        let _ = self.credentials.remove(&source_url_key(id.as_u64()));
         let _ = self.conn.execute(
             "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
              VALUES (?1, 'removed', ?2, ?3)",
@@ -452,11 +483,21 @@ impl DownloadStore for SqliteStore {
     }
 
     fn save_tmdb_token(&mut self, token: Option<&str>) {
-        let _ = self.set_setting("artwork.tmdb_token", token.unwrap_or(""));
+        match token.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => {
+                let _ = self.credentials.set(TMDB_TOKEN_KEY, value);
+            }
+            None => {
+                let _ = self.credentials.remove(TMDB_TOKEN_KEY);
+            }
+        }
     }
 
     fn load_tmdb_token(&self) -> Option<String> {
-        self.get_setting("artwork.tmdb_token")
+        self.credentials
+            .get(TMDB_TOKEN_KEY)
+            .ok()
+            .flatten()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     }
@@ -616,6 +657,29 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
         tx.commit()
             .map_err(|err| format!("failed to commit migration 0004: {err}"))?;
     }
+
+    let applied_v5: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to check migration 0005: {err}"))?;
+
+    if !applied_v5 {
+        let tx = conn
+            .transaction()
+            .map_err(|err| format!("failed to start migration 0005 tx: {err}"))?;
+        tx.execute_batch(MIGRATION_0005)
+            .map_err(|err| format!("failed to apply migration 0005: {err}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
+            params![now_epoch_ms()],
+        )
+        .map_err(|err| format!("failed to record migration 0005: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("failed to commit migration 0005: {err}"))?;
+    }
     Ok(())
 }
 
@@ -664,7 +728,10 @@ fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn load_downloads(conn: &Connection) -> Result<(Vec<Download>, u64), String> {
+fn load_downloads(
+    conn: &Connection,
+    credentials: &dyn CredentialStore,
+) -> Result<(Vec<Download>, u64), String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, kind, name, status, priority, source_url, bytes_done, bytes_total, last_error
@@ -698,6 +765,16 @@ fn load_downloads(conn: &Connection) -> Result<(Vec<Download>, u64), String> {
         let id_u64 = id_raw.max(0) as u64;
         max_id = max_id.max(id_u64);
 
+        // Re-hydrate the raw source URL from the credential store when SQLite holds only its
+        // redacted display form (issue #31).
+        let source_url = source_url.map(|redacted| {
+            credentials
+                .get(&source_url_key(id_u64))
+                .ok()
+                .flatten()
+                .unwrap_or(redacted)
+        });
+
         let dl = Download::from_persisted(
             DownloadId::new(id_u64),
             name,
@@ -713,6 +790,69 @@ fn load_downloads(conn: &Connection) -> Result<(Vec<Download>, u64), String> {
     }
 
     Ok((downloads, max_id))
+}
+
+const TMDB_TOKEN_KEY: &str = "artwork.tmdb_token";
+
+/// Credential-store key under which the raw source URL for a download is kept.
+fn source_url_key(id: u64) -> String {
+    format!("download.{id}.source_url")
+}
+
+/// Moves the raw secret in `raw` into the credential store and returns the redacted display form
+/// that is safe for SQLite.
+///
+/// `raw` values that carry no secret (local paths, already-redacted URLs) are returned unchanged
+/// and leave the credential store untouched, so the migration scrub never deletes a stored secret.
+fn store_source_url(credentials: &dyn CredentialStore, id: u64, raw: &str) -> String {
+    let redacted = redact_source_url(raw);
+    if redacted != raw {
+        let _ = credentials.set(&source_url_key(id), raw);
+    }
+    redacted
+}
+
+/// Default credential file location, alongside the SQLite database.
+fn default_secrets_path(db_path: &Path) -> std::path::PathBuf {
+    db_path.with_file_name("secrets.json")
+}
+
+/// Idempotently moves secret-bearing `downloads.source_url` values into the credential store and
+/// leaves only their redacted display form in SQLite (issue #31).
+///
+/// Runs on every open; because the redacted form re-redacts to itself, subsequent runs are no-ops.
+fn scrub_plaintext_source_urls(
+    conn: &mut Connection,
+    credentials: &dyn CredentialStore,
+) -> Result<(), String> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, source_url FROM downloads WHERE source_url IS NOT NULL")
+            .map_err(|err| format!("failed to prepare source_url scrub: {err}"))?;
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| format!("failed to query source_url rows: {err}"))?;
+        let mut collected = Vec::new();
+        for row in mapped {
+            collected.push(row.map_err(|err| format!("failed to decode source_url row: {err}"))?);
+        }
+        collected
+    };
+
+    for (id, raw) in rows {
+        let redacted = store_source_url(credentials, id.max(0) as u64, &raw);
+        if redacted == raw {
+            continue;
+        }
+        conn.execute(
+            "UPDATE downloads SET source_url = ?1 WHERE id = ?2",
+            params![redacted, id],
+        )
+        .map_err(|err| format!("failed to redact stored source_url: {err}"))?;
+    }
+    Ok(())
 }
 
 fn now_epoch_ms() -> i64 {
@@ -776,5 +916,70 @@ fn str_to_priority(raw: &str) -> Result<Priority, String> {
         "Normal" => Ok(Priority::Normal),
         "High" => Ok(Priority::High),
         other => Err(format!("unknown priority in db: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::DownloadStore;
+
+    fn temp_db(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir()
+            .join(format!("rustorrent_scrub_{label}_{nanos}"))
+            .join("rustorrent.db")
+    }
+
+    #[test]
+    fn open_scrubs_legacy_plaintext_source_urls_into_credential_store() {
+        let db_path = temp_db("legacy");
+        let secret = "LEGACY-PASSKEY-SECRET";
+        let raw = format!("https://tracker.test/announce?passkey={secret}");
+
+        // Create the schema, then inject a legacy plaintext row the way pre-fix builds wrote it.
+        drop(SqliteStore::open(&db_path).expect("create schema"));
+        {
+            let conn = Connection::open(&db_path).expect("raw open");
+            conn.execute(
+                "INSERT INTO downloads (
+                    id, kind, name, status, priority, source_url, bytes_done, created_at, updated_at
+                 ) VALUES (?1, 'Http', ?2, 'Queued', 'Normal', ?3, 0, 0, 0)",
+                params![1i64, "legacy.iso", raw],
+            )
+            .expect("insert legacy row");
+        }
+
+        // Reopening runs the idempotent scrub exactly as migration 0005 intends.
+        let store = SqliteStore::open(&db_path).expect("reopen");
+        assert_eq!(
+            store.list()[0].source_url(),
+            Some(raw.as_str()),
+            "the running app must still re-hydrate the raw source for resume"
+        );
+
+        let secrets = std::fs::read_to_string(db_path.with_file_name("secrets.json"))
+            .expect("credential file");
+        assert!(
+            secrets.contains(secret),
+            "the plaintext secret must be migrated into the credential store"
+        );
+
+        let conn = Connection::open(&db_path).expect("raw reopen");
+        let stored: String = conn
+            .query_row("SELECT source_url FROM downloads WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .expect("stored source");
+        assert!(
+            !stored.contains(secret),
+            "SQLite must never keep the plaintext secret"
+        );
+        assert_eq!(stored, redact_source_url(&raw));
+
+        let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
     }
 }

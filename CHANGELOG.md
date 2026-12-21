@@ -2,6 +2,13 @@
 
 All notable user-facing changes to **BioTorrent** are documented in this file.
 
+## [Unreleased]
+
+### Security
+- **Safer remote downloads:** Links submitted through the opt-in LAN Remote API can no longer reach local, private, or cloud-metadata addresses; the same check is re-applied after DNS resolution and on every redirect.
+- **Remote access tokens are no longer reprinted on every start:** They are created once, stored in an owner-only file next to your data, and shown only the first time (or when you pass `--remote-print-tokens`).
+- **Fewer secrets on disk:** Your TMDB key and raw magnet/signed download links are no longer written into the download database. BioTorrent keeps only a redacted display form there and stores the real value in the owner-only credentials file. Copying a source link is now an explicit, one-time action.
+
 ## [v1.1.1] - 2026-12-20
 
 ### Fixed

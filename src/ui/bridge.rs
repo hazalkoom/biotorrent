@@ -20,6 +20,7 @@ use crate::domain::{
     Download, DownloadId, DownloadStatus, Priority, TorrentFileEntry, format_bytes, format_eta,
     summarize_torrent_files,
 };
+use crate::ui::reveal_source_url;
 use crate::ui::theme::ThemeMode;
 
 const MAX_SPEED_SAMPLES: usize = 40;
@@ -65,7 +66,11 @@ pub struct DownloadCardDto {
     pub eta_label: String,
     pub size_label: String,
     pub priority: String,
-    pub source_url: Option<String>,
+    /// Whether a raw source URL/magnet exists for an explicit, audited copy request.
+    ///
+    /// The raw value is never included in routine snapshots; use
+    /// [`IpcCommand::CopySource`] to fetch it once on explicit user request.
+    pub has_source: bool,
     pub artwork_url: String,
     pub category: MediaCategory,
     pub files: Vec<TorrentFileDto>,
@@ -107,6 +112,9 @@ pub struct UiStateSnapshot {
     pub speed_history: Vec<u64>,
     pub selected_id: Option<u64>,
     pub last_error: Option<String>,
+    /// One-shot raw source URL/magnet revealed by an explicit [`IpcCommand::CopySource`].
+    /// Always `None` in routine snapshots.
+    pub revealed_source_url: Option<String>,
     pub downloads: Vec<DownloadCardDto>,
     pub pending_torrent: Option<PendingTorrentDto>,
     pub network_policy: NetworkPolicyDto,
@@ -166,6 +174,10 @@ pub enum IpcCommand {
         selected_indices: Vec<usize>,
     },
     CancelPendingTorrent,
+    /// Explicitly reveals the raw source URL/magnet for one download so the UI can copy it.
+    CopySource {
+        id: u64,
+    },
     OpenFolder,
 }
 
@@ -184,6 +196,7 @@ pub struct UiBridge<S: DownloadStore> {
     auto_fetch_artwork: bool,
     selected_id: Option<DownloadId>,
     last_error: Option<String>,
+    revealed_source_url: Option<String>,
 }
 
 impl<S: DownloadStore> UiBridge<S> {
@@ -203,6 +216,7 @@ impl<S: DownloadStore> UiBridge<S> {
             auto_fetch_artwork: true,
             selected_id: None,
             last_error: None,
+            revealed_source_url: None,
         }
     }
 
@@ -215,7 +229,10 @@ impl<S: DownloadStore> UiBridge<S> {
                 self.last_error = Some(format!("invalid IPC command: {err}"));
             }
         }
-        serde_json::to_string(&self.snapshot())
+        let snapshot = self.snapshot();
+        // The revealed source URL is one-shot: deliver it in exactly this response, then drop it.
+        self.revealed_source_url = None;
+        serde_json::to_string(&snapshot)
             .unwrap_or_else(|_| String::from("{\"last_error\":\"snapshot serialization failed\"}"))
     }
 
@@ -272,6 +289,7 @@ impl<S: DownloadStore> UiBridge<S> {
                 self.confirm_pending_torrent(&selected_indices);
             }
             IpcCommand::CancelPendingTorrent => self.pending_torrent = None,
+            IpcCommand::CopySource { id } => self.reveal_source(DownloadId::new(id)),
             IpcCommand::OpenFolder => {
                 if let Err(err) = open_folder_in_file_manager(std::path::Path::new(&self.save_dir))
                 {
@@ -348,6 +366,7 @@ impl<S: DownloadStore> UiBridge<S> {
             speed_history: self.speed_history.iter().copied().collect(),
             selected_id: self.selected_id.map(DownloadId::as_u64),
             last_error: self.last_error.clone(),
+            revealed_source_url: self.revealed_source_url.clone(),
             downloads,
             pending_torrent: self.pending_torrent.clone(),
             network_policy,
@@ -394,6 +413,13 @@ impl<S: DownloadStore> UiBridge<S> {
     /// Returns a read-only reference to the underlying [`AppService`].
     pub const fn service(&self) -> &AppService<S> {
         &self.service
+    }
+
+    /// Reveals the raw source URL/magnet for `id` once, for an explicit copy request.
+    ///
+    /// The secret is delivered in exactly one snapshot and never logged.
+    fn reveal_source(&mut self, id: DownloadId) {
+        self.revealed_source_url = reveal_source_url(self.service.list_downloads(), id);
     }
 
     fn handle_add_download(&mut self, input: &str, kind: &str) {
@@ -665,7 +691,7 @@ pub(crate) fn build_download_card_dto(
         eta_label,
         size_label,
         priority: dl.priority().to_string(),
-        source_url: dl.source_url().map(ToOwned::to_owned),
+        has_source: dl.source_url().is_some(),
         artwork_url,
         category,
         files,
@@ -792,5 +818,35 @@ mod tests {
         assert_eq!(mime, "image/svg+xml");
         let text = String::from_utf8(bytes).expect("utf8 svg");
         assert!(text.contains("<svg"));
+    }
+
+    #[test]
+    fn routine_snapshot_hides_source_urls_and_reveal_is_one_shot() {
+        let mut bridge = UiBridge::new(AppService::new(InMemoryStore::new()), "/tmp/downloads");
+        let secret = "bridge-secret-passkey";
+        let url = format!("https://cdn.example.com/movie.mkv?token={secret}");
+
+        let add = format!(r#"{{"cmd":"add_download","input":"{url}","kind":"http"}}"#);
+        let first = bridge.handle_json_command(&add);
+        assert!(
+            !first.contains(secret),
+            "routine snapshot must never contain the raw source secret"
+        );
+        let snap: UiStateSnapshot = serde_json::from_str(&first).expect("snapshot");
+        assert!(snap.downloads[0].has_source);
+        assert!(snap.revealed_source_url.is_none());
+
+        let revealed: UiStateSnapshot =
+            serde_json::from_str(&bridge.handle_json_command(r#"{"cmd":"copy_source","id":1}"#))
+                .expect("snapshot");
+        assert_eq!(revealed.revealed_source_url.as_deref(), Some(url.as_str()));
+
+        let after: UiStateSnapshot =
+            serde_json::from_str(&bridge.handle_json_command(r#"{"cmd":"get_state"}"#))
+                .expect("snapshot");
+        assert!(
+            after.revealed_source_url.is_none(),
+            "the revealed source must be delivered exactly once"
+        );
     }
 }
