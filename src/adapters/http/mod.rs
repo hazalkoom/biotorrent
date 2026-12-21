@@ -6,7 +6,7 @@
 //! - Resume sends `Range` + `If-Range` only when a validator (`ETag` or `Last-Modified`) is known.
 //! - If the server returns `200 OK` (range ignored / validator changed), `.part` is truncated and
 //!   restarted from byte 0 so incompatible bytes are never appended.
-//! - Completed `.part` files are promoted atomically via [`resolve_non_colliding_path`].
+//! - Completed `.part` files are promoted atomically via [`finalize_part_file_no_overwrite`].
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use url::Url;
 
 use crate::domain::network::validate_proxy_url;
 use crate::domain::{
-    DownloadId, plan_http_segments, resolve_non_colliding_path, sanitize_filename,
+    DownloadId, finalize_part_file_no_overwrite, plan_http_segments, sanitize_filename,
 };
 
 const SINGLE_STREAM_BUF_BYTES: usize = 512 * 1024;
@@ -642,13 +642,25 @@ impl HttpDownloader {
             };
         }
 
-        let final_path = resolve_non_colliding_path(save_dir, safe_name);
-        if let Err(err) = fs::rename(part_path, &final_path).await {
-            return AttemptOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to finalize file: {err}"),
-            });
-        }
+        let part_owned = part_path.to_path_buf();
+        let save_owned = save_dir.to_path_buf();
+        let name_owned = safe_name.to_owned();
+        let final_path = match tokio::task::spawn_blocking(move || {
+            finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+        })
+        .await
+        {
+            Ok(Ok(p)) => p,
+            Ok(Err(error)) => {
+                return AttemptOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            Err(err) => {
+                return AttemptOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error: format!("failed to finalize file: {err}"),
+                });
+            }
+        };
 
         AttemptOutcome::Terminal(TransferEvent::Completed {
             id,
@@ -974,13 +986,25 @@ impl HttpDownloader {
             return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
         }
 
-        let final_path = resolve_non_colliding_path(save_dir, safe_name);
-        if let Err(err) = fs::rename(part_path, &final_path).await {
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to finalize segmented file: {err}"),
-            });
-        }
+        let part_owned = part_path.to_path_buf();
+        let save_owned = save_dir.to_path_buf();
+        let name_owned = safe_name.to_owned();
+        let final_path = match tokio::task::spawn_blocking(move || {
+            finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+        })
+        .await
+        {
+            Ok(Ok(p)) => p,
+            Ok(Err(error)) => {
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            Err(err) => {
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error: format!("failed to finalize segmented file: {err}"),
+                });
+            }
+        };
         let _ = fs::remove_file(sidecar_path).await;
         SegmentRunOutcome::Terminal(TransferEvent::Completed {
             id,
