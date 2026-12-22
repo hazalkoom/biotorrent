@@ -20,9 +20,7 @@ use wry::http::{Response, StatusCode, header};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
 use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
-use crate::adapters::http::{
-    HttpConfig, HttpDownloader, HttpResumeMeta, TransferEvent, TransferProgress,
-};
+use crate::adapters::http::{HttpConfig, HttpDownloader};
 use crate::adapters::os::{
     AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
     register_linux_mime_defaults, set_linux_autostart,
@@ -38,8 +36,8 @@ use crate::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
 };
 use crate::domain::{
-    Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry, format_bytes,
-    summarize_torrent_files,
+    Download, DownloadId, DownloadKind, DownloadStatus, HttpResumeMeta, Priority, TorrentFileEntry,
+    TransferEvent, TransferProgress, format_bytes, summarize_torrent_files,
 };
 use crate::ui::bridge::{
     DownloadCardDto, NetworkPolicyDto, PendingTorrentDto, SectionCountsDto, TorrentFileDto,

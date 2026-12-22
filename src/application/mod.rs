@@ -12,7 +12,6 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::adapters::http::{HttpResumeMeta, TransferEvent};
 use crate::domain::network::{
     ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
     evaluate_kill_switch, validate_proxy_url,
@@ -21,7 +20,9 @@ use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaStatus, QuotaTracker, 
 use crate::domain::schedule::{
     LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday, evaluate_schedules,
 };
-use crate::domain::{DomainError, Download, DownloadId, DownloadKind, Priority};
+use crate::domain::{
+    DomainError, Download, DownloadId, DownloadKind, HttpResumeMeta, Priority, TransferEvent,
+};
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
 ///
@@ -933,7 +934,7 @@ mod tests {
     fn add_http_download_and_apply_transfer_events_update_state() {
         use std::path::PathBuf;
 
-        use crate::adapters::http::TransferProgress;
+        use crate::domain::TransferProgress;
 
         let mut service = AppService::new(TestStore::default());
         let id = service
@@ -970,7 +971,7 @@ mod tests {
     fn quota_counts_only_actual_downloaded_bytes_not_preexisting_or_total_size() {
         use std::path::PathBuf;
 
-        use crate::adapters::http::TransferProgress;
+        use crate::domain::TransferProgress;
 
         let mut service = AppService::new(TestStore::default());
         let id = service
@@ -1058,7 +1059,7 @@ mod tests {
     fn late_transfer_events_do_not_overwrite_settled_statuses_or_quota() {
         use std::path::PathBuf;
 
-        use crate::adapters::http::{HttpResumeMeta, TransferProgress};
+        use crate::domain::{HttpResumeMeta, TransferProgress};
 
         let mut service = AppService::new(TestStore::default());
         let id = service
