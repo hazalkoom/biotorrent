@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!docs/guides/*.pdf"
+    - "!Cargo.lock"
+    - "!dist/**"
+  path_instructions:
+    - path: "src/**/*.rs"
+      instructions: |
+        Enforce BioTorrent's AGENTS.md rules:
+        - No `unsafe`, `.unwrap()`, or `.expect()` in runtime code outside `#[cfg(test)]`.
+        - Never hold a `Mutex`/`RwLock` guard across `.await`.
+        - Every cache, buffer, queue, channel, and retry loop must have an explicit upper bound.
+        - Never silently ignore parameters, enum variants, or `Result` errors.
+        - Never log magnet URIs, tracker passkeys, API tokens, cookies, or private URLs.
+        - Guard async state machines against stale/out-of-order events overwriting paused, stopped, failed, or completed states.
+        - When creating or rebuilding clients/adapters, construct from a single config struct so settings are not dropped.
+    - path: "src/ui/**"
+      instructions: |
+        UI layer must remain thin: no `reqwest`, `librqbit`, or `sqlx` imports, and no blocking disk/network work on the UI thread.
+    - path: "src/domain/**"
+      instructions: |
+        Domain layer must remain pure and independent of engine/network/database crates. Use `u64` for byte counts.
+    - path: "tests/**"
+      instructions: |
+        Verify tests are offline/deterministic (no public trackers or internet dependencies) and cover edge cases and fallback/error paths, not only happy paths.
+
+chat:
+  auto_reply: true
