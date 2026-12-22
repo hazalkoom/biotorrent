@@ -45,7 +45,10 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
 
     {
         let store = SqliteStore::open(&db_path).expect("reopen db");
-        assert_eq!(store.get_setting("theme").as_deref(), Some("light"));
+        assert_eq!(
+            store.get_setting("theme").expect("get theme").as_deref(),
+            Some("light")
+        );
 
         let service = AppService::new(store);
         assert_eq!(service.list_downloads().len(), 1);
@@ -55,7 +58,10 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
         assert_eq!(dl.priority(), Priority::High);
         assert_eq!(dl.status(), DownloadStatus::Queued);
 
-        let meta = service.load_resume_meta(saved_id).expect("resume meta");
+        let meta = service
+            .load_resume_meta(saved_id)
+            .expect("load resume meta")
+            .expect("resume meta");
         assert_eq!(meta.etag.as_deref(), Some("\"abc123\""));
         assert_eq!(meta.expected_total, Some(4096));
     }
@@ -222,21 +228,26 @@ fn persists_torrent_selected_files_across_restart_and_applies_migration_0004() {
 
     let id = {
         let mut store = SqliteStore::open(&db_path).expect("open db");
-        let id = store.next_id();
+        let id = store.next_id().expect("next id");
         let dl = Download::with_torrent_file_named(
             id,
             std::path::Path::new("/tmp/show.torrent"),
             Some("MyShow"),
         )
         .expect("torrent");
-        store.save(dl);
-        store.save_torrent_selection(id, &[0, 2, 5]);
+        store.save(dl).expect("save");
+        store
+            .save_torrent_selection(id, &[0, 2, 5])
+            .expect("save selection");
         id
     };
 
     {
         let store = SqliteStore::open(&db_path).expect("reopen db");
-        assert_eq!(store.load_torrent_selection(id), Some(vec![0, 2, 5]));
+        assert_eq!(
+            store.load_torrent_selection(id).expect("load selection"),
+            Some(vec![0, 2, 5])
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -248,23 +259,31 @@ fn removing_torrent_cascades_torrent_selection_deletion() {
 
     let id = {
         let mut store = SqliteStore::open(&db_path).expect("open db");
-        let id = store.next_id();
+        let id = store.next_id().expect("next id");
         let dl = Download::with_torrent_file_named(
             id,
             std::path::Path::new("/tmp/show.torrent"),
             Some("MyShow"),
         )
         .expect("torrent");
-        store.save(dl);
-        store.save_torrent_selection(id, &[0, 3]);
-        assert_eq!(store.load_torrent_selection(id), Some(vec![0, 3]));
-        store.remove(id);
+        store.save(dl).expect("save");
+        store
+            .save_torrent_selection(id, &[0, 3])
+            .expect("save selection");
+        assert_eq!(
+            store.load_torrent_selection(id).expect("load selection"),
+            Some(vec![0, 3])
+        );
+        store.remove(id).expect("remove");
         id
     };
 
     {
         let store = SqliteStore::open(&db_path).expect("reopen db");
-        assert_eq!(store.load_torrent_selection(id), None);
+        assert_eq!(
+            store.load_torrent_selection(id).expect("load selection"),
+            None
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -381,7 +400,9 @@ fn tmdb_token_is_not_persisted_in_sqlite_plaintext() {
     {
         let store = SqliteStore::open(&db_path).expect("open db");
         let mut service = AppService::new(store);
-        service.set_tmdb_token(Some(token.to_string()));
+        service
+            .set_tmdb_token(Some(token.to_string()))
+            .expect("save tmdb token");
     }
 
     let db_bytes = db_bytes_with_wal(&db_path);
@@ -401,5 +422,191 @@ fn tmdb_token_is_not_persisted_in_sqlite_plaintext() {
     let service = AppService::new(store);
     assert_eq!(service.tmdb_token(), Some(token));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sqlite_write_failures_are_surfaced_and_memory_stays_consistent() {
+    use rustorrent::application::AppError;
+    use rustorrent::domain::network::{ConnectionConfig, NetworkPolicy};
+
+    let (dir, db_path) = temp_db_path("write_errors");
+    let store = SqliteStore::open(&db_path).expect("open db");
+    let mut service = AppService::new(store);
+    let existing_id = service
+        .add_http_download("https://example.com/ok.bin", None)
+        .expect("initial insert");
+
+    // Inject deterministic SQLite failures on the same DB using triggers (works on all OS/users).
+    let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+    raw.execute_batch(
+        "CREATE TRIGGER fail_insert BEFORE INSERT ON downloads
+         BEGIN SELECT RAISE(ABORT, 'disk full insert'); END;
+         CREATE TRIGGER fail_update BEFORE UPDATE ON downloads
+         BEGIN SELECT RAISE(ABORT, 'disk full update'); END;
+         CREATE TRIGGER fail_delete BEFORE DELETE ON downloads
+         BEGIN SELECT RAISE(ABORT, 'disk full delete'); END;
+         CREATE TRIGGER fail_settings BEFORE INSERT ON settings
+         BEGIN SELECT RAISE(ABORT, 'disk full settings'); END;",
+    )
+    .expect("create triggers");
+
+    // Failed insert must return Storage error and must not leave a phantom item in memory.
+    let err = service
+        .add_http_download("https://example.com/nope.bin", None)
+        .expect_err("insert must fail");
+    assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
+    assert_eq!(service.list_downloads().len(), 1);
+
+    // Failed status/priority updates must return Storage error and roll back memory.
+    let err = service
+        .start_download(existing_id)
+        .expect_err("update must fail");
+    assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
+    assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Queued);
+    let err = service
+        .set_priority(existing_id, Priority::High)
+        .expect_err("priority update must fail");
+    assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
+    assert_eq!(service.list_downloads()[0].priority(), Priority::Normal);
+
+    // Failed delete must return Storage error and retain the task in memory.
+    let err = service
+        .remove_download(existing_id, RemoveMode::KeepFiles)
+        .expect_err("delete must fail");
+    assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
+    assert_eq!(service.list_downloads().len(), 1);
+
+    // Failed settings writes must return Err and leave in-memory policies unchanged.
+    assert!(
+        service
+            .set_network_policy(NetworkPolicy {
+                kill_switch_enabled: true,
+                ..NetworkPolicy::default()
+            })
+            .is_err()
+    );
+    assert!(!service.network_policy().kill_switch_enabled);
+    assert!(
+        service
+            .set_connection_config(ConnectionConfig {
+                http_connections: 8,
+                ..ConnectionConfig::default()
+            })
+            .is_err()
+    );
+    assert_eq!(
+        service.connection_config().http_connections,
+        ConnectionConfig::default().http_connections
+    );
+
+    // Corrupt torrent selection JSON must surface an error instead of returning None.
+    raw.execute(
+        "INSERT INTO torrent_selections (download_id, selected_indices) VALUES (?1, 'not-json')",
+        rusqlite::params![existing_id.as_u64() as i64],
+    )
+    .expect("inject corrupt json");
+    assert!(service.load_torrent_selection(existing_id).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_open_stores_allocate_unique_download_ids() {
+    let (dir, db_path) = temp_db_path("multi_connection_ids");
+    // Ensure schema exists before opening both handles, mirroring two long-lived processes.
+    drop(SqliteStore::open(&db_path).expect("initial open"));
+
+    let mut first = SqliteStore::open(&db_path).expect("open first");
+    let mut second = SqliteStore::open(&db_path).expect("open second");
+
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let a = first.next_id().expect("first id");
+        let b = second.next_id().expect("second id");
+        assert_ne!(a, b, "two open stores must never allocate the same ID");
+        first
+            .save(Download::new(a, format!("first-{index}.bin"), DownloadKind::Http).expect("dl"))
+            .expect("save first");
+        second
+            .save(Download::new(b, format!("second-{index}.bin"), DownloadKind::Http).expect("dl"))
+            .expect("save second");
+        ids.push(a.as_u64());
+        ids.push(b.as_u64());
+    }
+
+    let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "all allocated IDs must be unique");
+    assert_eq!(first.list().len(), 5);
+    assert_eq!(second.list().len(), 5);
+
+    // Reopening must keep counting above the persisted IDs rather than rewinding the sequence.
+    let max_saved = *ids.iter().max().expect("max id");
+    let mut reopened = SqliteStore::open(&db_path).expect("reopen");
+    assert_eq!(reopened.list().len(), 10);
+    let next = reopened.next_id().expect("next id");
+    assert!(
+        next.as_u64() > max_saved,
+        "next id {next:?} must exceed {max_saved}"
+    );
+    reopened
+        .save(Download::new(next, "after-reopen.bin", DownloadKind::Http).expect("dl"))
+        .expect("save after reopen");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_opens_apply_each_migration_exactly_once() {
+    let (dir, db_path) = temp_db_path("migration_race");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let path = db_path.clone();
+            std::thread::spawn(move || SqliteStore::open(&path).map(|_| ()))
+        })
+        .collect();
+
+    for handle in handles {
+        let result = handle.join().expect("thread join");
+        result.expect("concurrent open should wait for the migration lock and succeed");
+    }
+
+    let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("read journal mode");
+    assert_eq!(journal_mode, "wal");
+    let versions: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+            .expect("prepare");
+        let rows = stmt.query_map([], |row| row.get(0)).expect("query");
+        rows.map(|row| row.expect("row")).collect()
+    };
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    let sequence_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
+            row.get(0)
+        })
+        .expect("count sequence rows");
+    assert_eq!(
+        sequence_rows, 1,
+        "migration 0006 must seed exactly one sequence row"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn duplicate_primary_key_save_fails_without_polluting_memory() {
+    let (dir, db_path) = temp_db_path("dup_pk");
+    let mut store = SqliteStore::open(&db_path).expect("open db");
+    let id = store.next_id().expect("next id");
+    let first = Download::new(id, "first.bin", DownloadKind::Http).expect("dl");
+    let dup = Download::new(id, "duplicate.bin", DownloadKind::Http).expect("dl");
+    store.save(first).expect("save first");
+    assert!(store.save(dup).is_err());
+    assert_eq!(store.list().len(), 1);
+    assert_eq!(store.list()[0].name(), "first.bin");
     let _ = std::fs::remove_dir_all(&dir);
 }

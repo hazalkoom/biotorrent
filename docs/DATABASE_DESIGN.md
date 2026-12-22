@@ -111,7 +111,8 @@ remote_credentials (later, optional)
 - Removing a task: update/remove metadata and record the event in one transaction; file deletion is a separate filesystem operation with explicit user confirmation and recovery logging.
 - Completing a transfer: persist final state and event; only set completed after output finalization checks pass.
 - Quota counter increments: batch and upsert atomically.
-- Migrations: run before engines start; fail closed with a recoverable diagnostic if migration cannot complete.
+- Download IDs: allocated atomically from a durable `download_id_sequence` row (`UPDATE ... RETURNING`) so processes sharing one database never issue duplicate IDs.
+- Migrations: run before engines start inside a `BEGIN IMMEDIATE` transaction so concurrent openers serialize; re-check each version inside the lock and fail closed with a recoverable diagnostic if migration cannot complete.
 
 ## 5. Retention and maintenance
 

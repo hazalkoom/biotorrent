@@ -4,6 +4,9 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Safer shared database use:** Download IDs are allocated atomically in the database and startup migrations are serialized, so the desktop app, remote API and browser helper can share one database without duplicate IDs or migration races. Late transfer events no longer overwrite paused, stopped, completed or failed downloads, and database read/write errors are surfaced instead of silently dropping changes.
+
 ### Security
 - **Safer remote downloads:** Links submitted through the opt-in LAN Remote API can no longer reach local, private, or cloud-metadata addresses; the same check is re-applied after DNS resolution and on every redirect.
 - **Remote access tokens are no longer reprinted on every start:** They are created once, stored in an owner-only file next to your data, and shown only the first time (or when you pass `--remote-print-tokens`).
