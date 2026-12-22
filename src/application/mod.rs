@@ -408,6 +408,42 @@ pub trait DownloadStore {
     fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
         Ok(UiPreferences::default())
     }
+
+    /// Persists a new [`ScheduleRule`] and returns the assigned durable ID (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
+        Ok(rule.id)
+    }
+
+    /// Updates `enabled` on an existing persisted [`ScheduleRule`] (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn update_schedule_enabled(&mut self, _id: u64, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads all persisted [`ScheduleRule`] entries (defaults to empty for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes a persisted [`ScheduleRule`] by `id` (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable deletion fails.
+    fn delete_schedule(&mut self, _id: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Uses a startup default when optional persisted state cannot be loaded, retaining the first
@@ -491,6 +527,14 @@ impl<S: DownloadStore> AppService<S> {
             UiPreferences::default(),
             &mut last_storage_error,
         );
+        let schedules =
+            load_or_default(store.load_schedules(), Vec::new(), &mut last_storage_error);
+        let next_schedule_id = schedules
+            .iter()
+            .map(|r| r.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         let tmdb_token = load_or_default(store.load_tmdb_token(), None, &mut last_storage_error);
         Self {
             store,
@@ -502,8 +546,8 @@ impl<S: DownloadStore> AppService<S> {
             connection_config,
             ui_preferences,
             tmdb_token,
-            schedules: Vec::new(),
-            next_schedule_id: 1,
+            schedules,
+            next_schedule_id,
             last_storage_error,
             final_paths: HashMap::new(),
         }
@@ -870,26 +914,36 @@ impl<S: DownloadStore> AppService<S> {
         &self.schedules
     }
 
-    /// Registers a new [`ScheduleRule`] and returns its assigned local ID.
+    /// Registers and persists a new [`ScheduleRule`], returning its assigned ID.
     pub fn add_schedule(&mut self, mut rule: ScheduleRule) -> u64 {
-        let id = self.next_schedule_id;
-        self.next_schedule_id += 1;
-        rule.id = id;
+        rule.id = self.next_schedule_id;
+        match self.store.save_schedule(&rule) {
+            Ok(saved_id) if saved_id > 0 => rule.id = saved_id,
+            Ok(_) => {}
+            Err(err) => self.record_result(Err(err)),
+        }
+        self.next_schedule_id = self.next_schedule_id.max(rule.id.saturating_add(1));
+        let id = rule.id;
         self.schedules.push(rule);
         id
     }
 
-    /// Toggles `enabled` on the schedule rule matching `id`.
+    /// Toggles `enabled` on the schedule rule matching `id` and persists the change.
     pub fn toggle_schedule(&mut self, id: u64) {
         if let Some(rule) = self.schedules.iter_mut().find(|r| r.id == id) {
-            rule.enabled = !rule.enabled;
+            let new_enabled = !rule.enabled;
+            rule.enabled = new_enabled;
+            let res = self.store.update_schedule_enabled(id, new_enabled);
+            self.record_result(res);
         }
     }
 
-    /// Removes the schedule rule matching `id`, returning `true` if one was removed.
+    /// Removes and deletes the schedule rule matching `id`, returning `true` if one was removed.
     pub fn remove_schedule(&mut self, id: u64) -> bool {
         if let Some(idx) = self.schedules.iter().position(|r| r.id == id) {
             self.schedules.remove(idx);
+            let res = self.store.delete_schedule(id);
+            self.record_result(res);
             true
         } else {
             false

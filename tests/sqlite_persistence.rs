@@ -710,3 +710,56 @@ fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
     assert_eq!(service.ui_preferences().upload_limit_bps, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
+    use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
+
+    let (dir, db_path) = temp_db_path("service_schedules");
+    let (id1, id2) = {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        let id1 = service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Night Owl"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(23, 0).expect("time"),
+            end: LocalTime::new(6, 0).expect("time"),
+            action: ScheduleAction::Allow,
+        });
+        let id2 = service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Evening Peak"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(19, 0).expect("time"),
+            end: LocalTime::new(23, 0).expect("time"),
+            action: ScheduleAction::Pause,
+        });
+        service.toggle_schedule(id1);
+        (id1, id2)
+    };
+
+    {
+        let reopened = SqliteStore::open(&db_path).expect("reopen db");
+        let mut service = AppService::new(reopened);
+        assert_eq!(service.schedules().len(), 2);
+        let s1 = service
+            .schedules()
+            .iter()
+            .find(|r| r.id == id1)
+            .expect("rule 1");
+        assert!(!s1.enabled);
+        assert_eq!(s1.name, "Night Owl");
+        assert!(service.remove_schedule(id2));
+        assert_eq!(service.schedules().len(), 1);
+    }
+
+    let final_store = SqliteStore::open(&db_path).expect("reopen db again");
+    let service = AppService::new(final_store);
+    assert_eq!(service.schedules().len(), 1);
+    assert_eq!(service.schedules()[0].id, id1);
+    assert!(!service.schedules()[0].enabled);
+    let _ = std::fs::remove_dir_all(&dir);
+}

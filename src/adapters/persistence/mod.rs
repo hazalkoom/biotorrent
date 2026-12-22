@@ -660,11 +660,7 @@ impl DownloadStore for SqliteStore {
             .map(|v| v.to_string())
             .unwrap_or_default();
         let warning = policy.warning_percent.clamp(1, 100).to_string();
-        let auto_pause = if policy.auto_pause_on_limit {
-            "1"
-        } else {
-            "0"
-        };
+        let auto_pause = if policy.auto_pause_on_limit { "1" } else { "0" };
         self.set_settings(&[
             ("quota.monthly_limit_bytes", &monthly),
             ("quota.warning_percent", &warning),
@@ -778,6 +774,28 @@ impl DownloadStore for SqliteStore {
             download_limit_bps,
             upload_limit_bps,
         })
+    }
+
+    fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
+        SqliteStore::save_schedule(self, rule)
+    }
+
+    fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE schedules SET enabled = ?1 WHERE id = ?2",
+                params![i64::from(enabled), id as i64],
+            )
+            .map_err(|err| format!("failed to update schedule {id}: {err}"))?;
+        Ok(())
+    }
+
+    fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
+        SqliteStore::load_schedules(self)
+    }
+
+    fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
+        SqliteStore::delete_schedule(self, id)
     }
 }
 

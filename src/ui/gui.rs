@@ -33,7 +33,7 @@ use crate::domain::network::{
 };
 use crate::domain::quota::{QuotaStatus, RateLimit};
 use crate::domain::schedule::{
-    ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy,
+    ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday,
 };
 use crate::domain::{
     Download, DownloadId, DownloadKind, DownloadStatus, HttpResumeMeta, Priority, TorrentFileEntry,
@@ -342,6 +342,8 @@ pub struct DesktopApp<S: DownloadStore> {
     last_persist_at: Instant,
     last_speed_sample_at: Instant,
     last_kill_switch_check: Instant,
+    last_schedule_check: Instant,
+    active_schedule_action: Option<ScheduleAction>,
     speed_history: VecDeque<u64>,
     detected_interfaces: Vec<NetworkInterfaceInfo>,
     revealed_source_url: Option<String>,
@@ -425,6 +427,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             last_persist_at: Instant::now(),
             last_speed_sample_at: Instant::now(),
             last_kill_switch_check: Instant::now(),
+            last_schedule_check: Instant::now(),
+            active_schedule_action: None,
             speed_history: VecDeque::with_capacity(MAX_SPEED_SAMPLES),
             detected_interfaces: Vec::new(),
             revealed_source_url: None,
@@ -843,9 +847,65 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    /// Enforces configured schedule rules for the given `(weekday, time)`.
+    ///
+    /// Applies runtime speed caps without overwriting the user's persisted [`UiPreferences`] so
+    /// leaving a `Limited` window restores the user's own limits automatically.
+    pub fn enforce_schedule_at(&mut self, weekday: Weekday, time: LocalTime) {
+        let action = self.service.evaluate_schedule(weekday, time);
+        if self.active_schedule_action == Some(action) && action != ScheduleAction::Pause {
+            return;
+        }
+        match action {
+            ScheduleAction::Pause => {
+                if !self.active_cancels.is_empty() {
+                    self.pause_all_active();
+                    self.status_message =
+                        Some(String::from("Transfers paused by active schedule."));
+                }
+            }
+            ScheduleAction::Limited {
+                download_bps,
+                upload_bps,
+            } => {
+                let prefs = self.service.ui_preferences();
+                let eff_down = min_optional_limit(prefs.download_limit_bps, download_bps);
+                let eff_up = min_optional_limit(prefs.upload_limit_bps, upload_bps);
+                self.rate_limit_tx.send_replace(eff_down);
+                self.upload_limit_bps = eff_up;
+                if let Some(adapter) = self.torrent_adapter.get() {
+                    adapter.set_rate_limits(eff_down, eff_up);
+                }
+            }
+            ScheduleAction::Allow => {
+                if matches!(
+                    self.active_schedule_action,
+                    Some(ScheduleAction::Limited { .. })
+                ) {
+                    let prefs = self.service.ui_preferences();
+                    self.rate_limit_tx.send_replace(prefs.download_limit_bps);
+                    self.upload_limit_bps = prefs.upload_limit_bps;
+                    if let Some(adapter) = self.torrent_adapter.get() {
+                        adapter.set_rate_limits(prefs.download_limit_bps, prefs.upload_limit_bps);
+                    }
+                }
+            }
+        }
+        self.active_schedule_action = Some(action);
+    }
+
     /// Drains background transfer/telemetry events and enforces periodic policies while active.
     pub fn tick_background(&mut self) -> bool {
         let mut changed = self.drain_transfer_events();
+        if !self.service.schedules().is_empty()
+            && self.last_schedule_check.elapsed() >= Duration::from_secs(30)
+        {
+            self.last_schedule_check = Instant::now();
+            if let Some((weekday, time)) = current_utc_weekday_and_time() {
+                self.enforce_schedule_at(weekday, time);
+                changed = true;
+            }
+        }
         if !self.active_cancels.is_empty() {
             if self.last_speed_sample_at.elapsed() >= Duration::from_secs(1) {
                 let total_bps: u64 = self
@@ -2196,6 +2256,35 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     });
 }
 
+fn min_optional_limit(user: Option<u64>, schedule: Option<u64>) -> Option<u64> {
+    match (user, schedule) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn current_utc_weekday_and_time() -> Option<(Weekday, LocalTime)> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let days = secs / 86_400;
+    // 1970-01-01 was a Thursday.
+    let weekday = match (days + 3) % 7 {
+        0 => Weekday::Mon,
+        1 => Weekday::Tue,
+        2 => Weekday::Wed,
+        3 => Weekday::Thu,
+        4 => Weekday::Fri,
+        5 => Weekday::Sat,
+        _ => Weekday::Sun,
+    };
+    let minutes = ((secs % 86_400) / 60) as u16;
+    LocalTime::from_minutes(minutes).map(|time| (weekday, time))
+}
+
 fn build_artwork_resolver(
     data_dir: &Path,
     proxy_url: Option<&str>,
@@ -2727,5 +2816,63 @@ mod tests {
         assert!(!app.auto_fetch_artwork);
         assert_eq!(*app.rate_limit_tx.borrow(), Some(1_048_576));
         assert_eq!(app.upload_limit_bps, Some(262_144));
+    }
+
+    #[test]
+    fn enforce_schedule_at_pauses_limits_and_restores_user_limits() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(2_000_000));
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(800_000));
+
+        // 09:00-12:00 limited to 500 KB/s down, 200 KB/s up.
+        app.service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Work"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(9, 0).expect("time"),
+            end: LocalTime::new(12, 0).expect("time"),
+            action: ScheduleAction::Limited {
+                download_bps: Some(500_000),
+                upload_bps: Some(200_000),
+            },
+        });
+        // 19:00-22:00 paused.
+        app.service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Peak"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(19, 0).expect("time"),
+            end: LocalTime::new(22, 0).expect("time"),
+            action: ScheduleAction::Pause,
+        });
+
+        app.enforce_schedule_at(Weekday::Mon, LocalTime::new(10, 0).expect("time"));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+        assert_eq!(app.upload_limit_bps, Some(200_000));
+        // Persisted user preferences must remain untouched.
+        assert_eq!(
+            app.service.ui_preferences().download_limit_bps,
+            Some(2_000_000)
+        );
+        assert_eq!(app.service.ui_preferences().upload_limit_bps, Some(800_000));
+
+        // Outside the Limited window, user limits are restored.
+        app.enforce_schedule_at(Weekday::Mon, LocalTime::new(13, 0).expect("time"));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(2_000_000));
+        assert_eq!(app.upload_limit_bps, Some(800_000));
+
+        // During Pause window, active transfers are paused.
+        let dl_id = app
+            .service
+            .add_http_download("https://example.com/sched.bin", None)
+            .expect("add");
+        app.service.start_download(dl_id).expect("start");
+        let (tx, rx) = watch::channel(false);
+        app.active_cancels.insert(dl_id, tx);
+        app.enforce_schedule_at(Weekday::Mon, LocalTime::new(20, 0).expect("time"));
+        assert!(app.active_cancels.is_empty());
+        assert!(*rx.borrow());
     }
 }
