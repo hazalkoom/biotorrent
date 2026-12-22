@@ -328,6 +328,7 @@ pub struct DesktopApp<S: DownloadStore> {
     artwork_resolver: Option<ArtworkResolver>,
     artwork_shared: Arc<Mutex<ArtworkLookup>>,
     torrent_adapter: Arc<OnceCell<TorrentAdapter>>,
+    torrent_adapter_stale: bool,
     event_tx: mpsc::Sender<TransferEvent>,
     event_rx: mpsc::Receiver<TransferEvent>,
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
@@ -402,6 +403,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             artwork_resolver,
             artwork_shared,
             torrent_adapter: Arc::new(OnceCell::new()),
+            torrent_adapter_stale: false,
             event_tx,
             event_rx,
             telemetry_tx,
@@ -1308,10 +1310,18 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn maybe_reset_stale_torrent_adapter(&mut self) {
+        if self.torrent_adapter_stale && self.active_cancels.is_empty() {
+            self.torrent_adapter = Arc::new(OnceCell::new());
+            self.torrent_adapter_stale = false;
+        }
+    }
+
     fn cancel_task(&mut self, id: DownloadId) {
         if let Some(cancel_tx) = self.active_cancels.remove(&id) {
             let _ = cancel_tx.send(true);
         }
+        self.maybe_reset_stale_torrent_adapter();
     }
 
     fn start_task(&mut self, id: DownloadId) {
@@ -1441,6 +1451,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         events_tx: mpsc::Sender<TransferEvent>,
         runtime: &tokio::runtime::Handle,
     ) {
+        self.maybe_reset_stale_torrent_adapter();
         let cell = Arc::clone(&self.torrent_adapter);
         let telemetry_tx = self.telemetry_tx.clone();
         let conn_config = self.service.connection_config();
@@ -1560,6 +1571,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
             }
         }
+        self.maybe_reset_stale_torrent_adapter();
         if saw_event {
             self.enforce_quota_policy();
             if self.last_persist_at.elapsed() >= Duration::from_secs(2) {
@@ -1675,8 +1687,10 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.rebuild_artwork_resolver();
         if self.active_cancels.is_empty() {
             self.torrent_adapter = Arc::new(OnceCell::new());
+            self.torrent_adapter_stale = false;
             self.status_message = Some(String::from("Network privacy policy saved."));
         } else {
+            self.torrent_adapter_stale = true;
             self.status_message = Some(String::from(
                 "Policy saved. Pause active torrents to apply new binding/proxy.",
             ));
@@ -1697,11 +1711,16 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
         )
         .ok();
-        if self.torrent_adapter.get().is_none() {
+        if self.active_cancels.is_empty() {
+            if self.torrent_adapter.get().is_some() {
+                self.torrent_adapter = Arc::new(OnceCell::new());
+            }
+            self.torrent_adapter_stale = false;
             self.status_message = Some(String::from("Speed & connection settings saved."));
         } else {
+            self.torrent_adapter_stale = true;
             self.status_message = Some(String::from(
-                "Settings saved. Restart BioTorrent to apply torrent listener/upload changes.",
+                "Settings saved. Pause active torrents to apply new listener/upload settings.",
             ));
         }
     }
@@ -2636,5 +2655,30 @@ mod tests {
         assert!(app.service.list_downloads().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_policy_saved_during_active_transfer_recreates_torrent_adapter_after_pause() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let (tx, _rx) = watch::channel(false);
+        app.active_cancels.insert(DownloadId::new(1), tx);
+
+        let before_ptr = Arc::as_ptr(&app.torrent_adapter);
+        app.apply_network_policy(
+            false,
+            String::new(),
+            String::from("socks5h://127.0.0.1:1080"),
+            true,
+        );
+        assert!(app.torrent_adapter_stale);
+        assert_eq!(Arc::as_ptr(&app.torrent_adapter), before_ptr);
+
+        app.cancel_task(DownloadId::new(1));
+        assert!(!app.torrent_adapter_stale);
+        assert_ne!(
+            Arc::as_ptr(&app.torrent_adapter),
+            before_ptr,
+            "torrent adapter cell must be replaced once active transfers pause"
+        );
     }
 }
