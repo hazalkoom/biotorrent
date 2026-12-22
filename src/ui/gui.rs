@@ -53,7 +53,7 @@ const STYLES_CSS: &[u8] = include_bytes!("../../assets/ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../../assets/ui/app.js");
 const HERO_JPG: &[u8] = include_bytes!("../../assets/ui/hero.jpg");
 
-type TorrentTelemetry = (DownloadId, usize, u64, Vec<u64>);
+type TorrentTelemetry = (DownloadId, usize, u64, Vec<u64>, u64);
 
 #[derive(Debug)]
 enum UserEvent {
@@ -1523,10 +1523,16 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn drain_transfer_events(&mut self) -> bool {
         let mut saw_event = false;
-        while let Ok((id, peers, up_bps, file_progress)) = self.telemetry_rx.try_recv() {
+        while let Ok((id, peers, up_bps, file_progress, uploaded_delta)) =
+            self.telemetry_rx.try_recv()
+        {
             self.torrent_telemetry.insert(id, (peers, up_bps));
             if !file_progress.is_empty() {
                 self.torrent_file_progress.insert(id, file_progress);
+            }
+            if uploaded_delta > 0 {
+                self.service
+                    .record_upload_bytes(DownloadKind::Torrent, uploaded_delta);
             }
             saw_event = true;
         }
@@ -1784,6 +1790,7 @@ async fn poll_torrent_loop(
     events_tx: mpsc::Sender<TransferEvent>,
 ) {
     let mut last_fetched: u64 = adapter.stats_snapshot(id).map_or(0, |s| s.fetched_bytes);
+    let mut last_uploaded: u64 = adapter.stats_snapshot(id).map_or(0, |s| s.uploaded_bytes);
     let mut live_base_verified: Option<u64> = None;
     loop {
         if *cancel_rx.borrow() {
@@ -1793,6 +1800,12 @@ async fn poll_torrent_loop(
             let final_delta = snap
                 .as_ref()
                 .map_or(0, |s| s.fetched_bytes.saturating_sub(last_fetched));
+            let final_uploaded_delta = snap
+                .as_ref()
+                .map_or(0, |s| s.uploaded_bytes.saturating_sub(last_uploaded));
+            if final_uploaded_delta > 0 {
+                let _ = telemetry_tx.try_send((id, 0, 0, Vec::new(), final_uploaded_delta));
+            }
             let _ = events_tx
                 .send(TransferEvent::Paused {
                     id,
@@ -1807,6 +1820,8 @@ async fn poll_torrent_loop(
         if let Some(snap) = adapter.stats_snapshot(id) {
             let delta = snap.fetched_bytes.saturating_sub(last_fetched);
             last_fetched = snap.fetched_bytes;
+            let uploaded_delta = snap.uploaded_bytes.saturating_sub(last_uploaded);
+            last_uploaded = snap.uploaded_bytes;
             if snap.is_checking {
                 poll_ms = 150;
                 live_base_verified = None;
@@ -1835,6 +1850,7 @@ async fn poll_torrent_loop(
                 snap.peers_live,
                 snap.upload_speed_bps,
                 snap.file_progress.clone(),
+                uploaded_delta,
             ));
             let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
                 id,

@@ -610,3 +610,23 @@ fn duplicate_primary_key_save_fails_without_polluting_memory() {
     assert_eq!(store.list()[0].name(), "first.bin");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn persists_uploaded_bytes_in_quota_across_restarts() {
+    let (dir, db_path) = temp_db_path("quota_upload");
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.record_upload_bytes(DownloadKind::Torrent, 2_048);
+        service.record_upload_bytes(DownloadKind::Http, 512);
+        assert_eq!(service.quota().torrent_up_bytes, 2_048);
+        assert_eq!(service.quota().http_up_bytes, 512);
+    }
+
+    let reopened = SqliteStore::open(&db_path).expect("reopen db");
+    let service = AppService::new(reopened);
+    assert_eq!(service.quota().torrent_up_bytes, 2_048);
+    assert_eq!(service.quota().http_up_bytes, 512);
+    assert_eq!(service.quota().total_bytes(), 2_560);
+    let _ = std::fs::remove_dir_all(&dir);
+}

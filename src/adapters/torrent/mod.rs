@@ -50,6 +50,8 @@ pub struct TorrentStatsSnapshot {
     pub bytes_total: u64,
     /// Cumulative network bytes fetched over peer connections during this session.
     pub fetched_bytes: u64,
+    /// Cumulative payload bytes uploaded to peers during this session.
+    pub uploaded_bytes: u64,
     /// True while verifying existing payload pieces on disk before transferring.
     pub is_checking: bool,
     /// Current download rate in bytes per second.
@@ -574,15 +576,17 @@ impl TorrentAdapter {
         let handle = self.session.get(rqbit_id.into())?;
         let stats = handle.stats();
 
-        let (download_speed_bps, upload_speed_bps, peers_live, fetched_bytes) = match &stats.live {
-            Some(live) => (
-                live.download_speed.as_bytes(),
-                live.upload_speed.as_bytes(),
-                live.snapshot.peer_stats.live,
-                live.snapshot.fetched_bytes,
-            ),
-            None => (0, 0, 0, 0),
-        };
+        let (download_speed_bps, upload_speed_bps, peers_live, fetched_bytes, uploaded_bytes) =
+            match &stats.live {
+                Some(live) => (
+                    live.download_speed.as_bytes(),
+                    live.upload_speed.as_bytes(),
+                    live.snapshot.peer_stats.live,
+                    live.snapshot.fetched_bytes,
+                    live.snapshot.uploaded_bytes,
+                ),
+                None => (0, 0, 0, 0, 0),
+            };
         let is_checking = matches!(stats.state, TorrentStatsState::Initializing { .. });
 
         Some(TorrentStatsSnapshot {
@@ -590,6 +594,7 @@ impl TorrentAdapter {
             bytes_done: stats.progress_bytes,
             bytes_total: stats.total_bytes,
             fetched_bytes,
+            uploaded_bytes,
             is_checking,
             download_speed_bps,
             upload_speed_bps,

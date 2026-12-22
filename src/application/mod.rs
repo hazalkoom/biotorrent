@@ -671,6 +671,16 @@ impl<S: DownloadStore> AppService<S> {
         self.record_result(res);
     }
 
+    /// Records uploaded payload bytes in the bandwidth quota tracker and persists the update.
+    pub fn record_upload_bytes(&mut self, kind: DownloadKind, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.quota.record(kind, TrafficDirection::Upload, bytes);
+        let res = self.store.save_quota(&self.quota);
+        self.record_result(res);
+    }
+
     /// Returns the active [`QueuePolicy`].
     pub const fn queue_policy(&self) -> QueuePolicy {
         self.queue_policy
@@ -1452,5 +1462,33 @@ mod tests {
             .expect("delete");
         assert!(!payload_dir.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_upload_bytes_updates_quota_and_triggers_exceeded_status() {
+        let mut service = AppService::new(TestStore::default());
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: Some(1_000),
+            warning_percent: 80,
+            auto_pause_on_limit: true,
+        });
+
+        service.record_upload_bytes(DownloadKind::Torrent, 0);
+        assert_eq!(service.quota().torrent_up_bytes, 0);
+        assert_eq!(service.quota_status(), QuotaStatus::Ok);
+
+        service.record_upload_bytes(DownloadKind::Torrent, 600);
+        assert_eq!(service.quota().torrent_up_bytes, 600);
+        assert_eq!(service.quota().http_up_bytes, 0);
+
+        service.record_upload_bytes(DownloadKind::Http, 400);
+        assert_eq!(service.quota().http_up_bytes, 400);
+        assert_eq!(
+            service.quota_status(),
+            QuotaStatus::Exceeded {
+                used_bytes: 1_000,
+                limit_bytes: 1_000,
+            }
+        );
     }
 }
