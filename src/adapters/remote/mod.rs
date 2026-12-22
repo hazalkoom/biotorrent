@@ -316,7 +316,7 @@ fn app_error_status(err: &AppError) -> StatusCode {
     match err {
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::Domain(inner) => domain_error_status(inner),
-        AppError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        AppError::Storage(_) | AppError::Cleanup(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

@@ -7,6 +7,9 @@ pub mod media_title;
 pub mod network;
 pub mod quota;
 pub mod schedule;
+pub mod transfer;
+
+pub use transfer::{HttpResumeMeta, TransferEvent, TransferProgress};
 
 use std::fmt;
 use std::path::{Path, PathBuf};

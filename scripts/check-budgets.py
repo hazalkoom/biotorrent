@@ -34,6 +34,7 @@ BANNED_CODE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 SPAWN_RE = re.compile(r"\btokio::spawn\s*\(")
 UI_BOUNDARY_RE = re.compile(r"\b(?:reqwest|librqbit|sqlx)\b")
+APP_BOUNDARY_RE = re.compile(r"\bcrate::adapters\b")
 
 
 def repo_root() -> Path:
@@ -66,16 +67,19 @@ def check_line_violations(
     code: str,
     prev_raw: str,
     is_ui_or_domain: bool,
+    is_app_or_domain: bool,
 ) -> list[str]:
     """Return all budget violations detected on a single source line."""
     found: list[str] = []
     for pattern, label in BANNED_CODE_PATTERNS:
         if pattern.search(code):
             found.append(f"{rel}:{lineno}: disallowed {label} in runtime code")
-    if SPAWN_RE.search(code) and (is_ui_or_domain or "budget-bounded:" not in prev_raw):
+    if SPAWN_RE.search(code) and (is_ui_or_domain or is_app_or_domain or "budget-bounded:" not in prev_raw):
         found.append(f"{rel}:{lineno}: unguarded tokio::spawn (requires '// budget-bounded:' rationale)")
-    if is_ui_or_domain and UI_BOUNDARY_RE.search(code):
+    if (is_ui_or_domain or is_app_or_domain) and UI_BOUNDARY_RE.search(code):
         found.append(f"{rel}:{lineno}: engine/network crate leaked across boundary")
+    if is_app_or_domain and APP_BOUNDARY_RE.search(code):
+        found.append(f"{rel}:{lineno}: disallowed adapter import in domain/application layer")
     return found
 
 
@@ -83,6 +87,7 @@ def scan_rust_file(path: Path, root: Path) -> list[str]:
     """Scan non-test production code in a Rust file for budget violations."""
     rel = path.relative_to(root).as_posix()
     is_ui_or_domain = rel.startswith("src/ui/") or rel.startswith("src/domain/")
+    is_app_or_domain = rel.startswith("src/application/") or rel.startswith("src/domain/")
     violations: list[str] = []
     prev_raw = ""
 
@@ -92,7 +97,9 @@ def scan_rust_file(path: Path, root: Path) -> list[str]:
             break
         code = strip_line_comment(raw_line)
         if code.strip():
-            violations.extend(check_line_violations(rel, lineno, code, prev_raw, is_ui_or_domain))
+            violations.extend(
+                check_line_violations(rel, lineno, code, prev_raw, is_ui_or_domain, is_app_or_domain)
+            )
         prev_raw = raw_line
     return violations
 
