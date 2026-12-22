@@ -462,7 +462,11 @@ impl<S: DownloadStore> UiBridge<S> {
         } else {
             RemoveMode::KeepFiles
         };
-        match self.service.remove_download(target, mode) {
+        match self.service.remove_download_in_dir(
+            target,
+            mode,
+            std::path::Path::new(&self.save_dir),
+        ) {
             Ok(_) => {
                 self.torrent_files.remove(&target);
                 self.torrent_telemetry.remove(&target);
@@ -849,5 +853,81 @@ mod tests {
             after.revealed_source_url.is_none(),
             "the revealed source must be delivered exactly once"
         );
+    }
+
+    fn unique_bridge_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-bridge-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn bridge_remove_delete_files_true_cleans_http_and_torrent_artifacts() {
+        let dir = unique_bridge_dir("delete-true");
+        let http_part = dir.join("movie.mkv.part");
+        let http_segs = dir.join("movie.mkv.part.segs");
+        let torrent_dir = dir.join("Pack");
+        std::fs::write(&http_part, b"part").expect("write part");
+        std::fs::write(&http_segs, b"segs").expect("write segs");
+        std::fs::create_dir_all(&torrent_dir).expect("create torrent dir");
+        std::fs::write(torrent_dir.join("file.bin"), b"bytes").expect("write torrent file");
+
+        let mut bridge = UiBridge::new(
+            AppService::new(InMemoryStore::new()),
+            dir.to_string_lossy().into_owned(),
+        );
+        let _ = bridge.handle_json_command(
+            r#"{"cmd":"add_download","input":"https://example.com/movie.mkv","kind":"http"}"#,
+        );
+        let _ = bridge.handle_json_command(
+            r#"{"cmd":"add_download","input":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Pack","kind":"torrent"}"#,
+        );
+
+        let snap: UiStateSnapshot = serde_json::from_str(
+            &bridge.handle_json_command(r#"{"cmd":"remove","id":1,"delete_files":true}"#),
+        )
+        .expect("snapshot");
+        assert!(snap.last_error.is_none());
+        assert!(!http_part.exists());
+        assert!(!http_segs.exists());
+
+        let snap2: UiStateSnapshot = serde_json::from_str(
+            &bridge.handle_json_command(r#"{"cmd":"remove","id":2,"delete_files":true}"#),
+        )
+        .expect("snapshot");
+        assert!(snap2.last_error.is_none());
+        assert!(snap2.downloads.is_empty());
+        assert!(!torrent_dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_remove_delete_files_false_keeps_files() {
+        let dir = unique_bridge_dir("delete-false");
+        let http_part = dir.join("keep.mkv.part");
+        std::fs::write(&http_part, b"keep").expect("write part");
+
+        let mut bridge = UiBridge::new(
+            AppService::new(InMemoryStore::new()),
+            dir.to_string_lossy().into_owned(),
+        );
+        let _ = bridge.handle_json_command(
+            r#"{"cmd":"add_download","input":"https://example.com/keep.mkv","kind":"http"}"#,
+        );
+        let snap: UiStateSnapshot = serde_json::from_str(
+            &bridge.handle_json_command(r#"{"cmd":"remove","id":1,"delete_files":false}"#),
+        )
+        .expect("snapshot");
+        assert!(snap.last_error.is_none());
+        assert!(snap.downloads.is_empty());
+        assert!(http_part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::domain::HttpResumeMeta;
 use crate::adapters::secrets::{CredentialStore, FileSecretStore};
 use crate::application::DownloadStore;
+use crate::domain::HttpResumeMeta;
 use crate::domain::network::{
     ConnectionConfig, NetworkPolicy, redact_source_url, validate_proxy_url,
 };

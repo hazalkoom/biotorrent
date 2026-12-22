@@ -24,11 +24,11 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::{Mutex, mpsc, watch};
 use url::Url;
 
-pub use crate::domain::{HttpResumeMeta, TransferEvent, TransferProgress};
 use crate::domain::network::{screen_remote_http_url, validate_proxy_url};
 use crate::domain::{
     DownloadId, finalize_part_file_no_overwrite, plan_http_segments, sanitize_filename,
 };
+pub use crate::domain::{HttpResumeMeta, TransferEvent, TransferProgress};
 
 const SINGLE_STREAM_BUF_BYTES: usize = 512 * 1024;
 const SEGMENT_BUF_BYTES: usize = 256 * 1024;

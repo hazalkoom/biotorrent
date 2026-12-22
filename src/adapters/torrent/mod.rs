@@ -481,6 +481,14 @@ impl TorrentAdapter {
             .map_err(|err| format!("failed to resume torrent: {err}"))
     }
 
+    /// Returns `true` when this adapter currently holds a live `librqbit` handle for `id`.
+    pub fn has_handle(&self, id: DownloadId) -> bool {
+        self.handles
+            .lock()
+            .map(|map| map.contains_key(&id))
+            .unwrap_or(false)
+    }
+
     /// Removes a torrent from the session and optionally deletes its downloaded files.
     ///
     /// # Errors

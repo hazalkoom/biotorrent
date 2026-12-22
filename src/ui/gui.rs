@@ -332,6 +332,8 @@ pub struct DesktopApp<S: DownloadStore> {
     event_rx: mpsc::Receiver<TransferEvent>,
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
     telemetry_rx: mpsc::Receiver<TorrentTelemetry>,
+    cleanup_err_tx: mpsc::Sender<String>,
+    cleanup_err_rx: mpsc::Receiver<String>,
     rate_limit_tx: watch::Sender<Option<u64>>,
     upload_limit_bps: Option<u64>,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
@@ -350,6 +352,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     pub fn new(service: AppService<S>) -> Self {
         let (event_tx, event_rx) = mpsc::channel(128);
         let (telemetry_tx, telemetry_rx) = mpsc::channel(64);
+        let (cleanup_err_tx, cleanup_err_rx) = mpsc::channel(16);
         let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
         let runtime = tokio::runtime::Runtime::new().ok();
         let net_policy = service.network_policy().clone();
@@ -403,6 +406,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             event_rx,
             telemetry_tx,
             telemetry_rx,
+            cleanup_err_tx,
+            cleanup_err_rx,
             rate_limit_tx,
             upload_limit_bps: None,
             active_cancels: HashMap::new(),
@@ -1205,26 +1210,37 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn remove_download(&mut self, id: DownloadId, delete_files: bool) {
         self.cancel_task(id);
-        self.resume_meta.remove(&id);
-        self.torrent_files.remove(&id);
-        self.torrent_telemetry.remove(&id);
-        self.torrent_file_progress.remove(&id);
-        if let Ok(mut guard) = self.artwork_shared.lock() {
-            guard.titles.remove(&id);
-        }
-        if let (Some(adapter), Some(runtime)) = (self.torrent_adapter.get().cloned(), &self.runtime)
-        {
-            runtime.spawn(async move {
-                let _ = adapter.remove(id, delete_files).await;
-            });
-        }
         let mode = if delete_files {
             RemoveMode::DeleteFiles
         } else {
             RemoveMode::KeepFiles
         };
-        match self.service.remove_download(id, mode) {
+        let live_torrent = self
+            .torrent_adapter
+            .get()
+            .filter(|adapter| adapter.has_handle(id))
+            .cloned();
+        let remove_res = if let (Some(adapter), Some(runtime)) = (live_torrent, &self.runtime) {
+            let err_tx = self.cleanup_err_tx.clone();
+            runtime.spawn(async move {
+                if let Err(err) = adapter.remove(id, delete_files).await {
+                    let _ = err_tx.try_send(err);
+                }
+            });
+            self.service.remove_download(id, RemoveMode::KeepFiles)
+        } else {
+            self.service
+                .remove_download_in_dir(id, mode, Path::new(&self.save_dir))
+        };
+        match remove_res {
             Ok(_) => {
+                self.resume_meta.remove(&id);
+                self.torrent_files.remove(&id);
+                self.torrent_telemetry.remove(&id);
+                self.torrent_file_progress.remove(&id);
+                if let Ok(mut guard) = self.artwork_shared.lock() {
+                    guard.titles.remove(&id);
+                }
                 if self.selected_id == Some(id) {
                     self.selected_id = self.service.list_downloads().first().map(Download::id);
                 }
@@ -1545,6 +1561,10 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.last_persist_at = Instant::now();
             }
             self.start_next_queued();
+        }
+        while let Ok(err) = self.cleanup_err_rx.try_recv() {
+            self.last_error = Some(err);
+            saw_event = true;
         }
         if let Some(err) = self.service.take_storage_error() {
             self.last_error = Some(err);
@@ -2559,5 +2579,46 @@ mod tests {
                 .has_tmdb_token(),
             "saving network policy with a proxy must still retain the configured TMDB token"
         );
+    }
+
+    #[test]
+    fn desktop_app_remove_delete_files_cleans_http_part_and_sidecar() {
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-gui-delete-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let del_part = dir.join("delete-me.bin.part");
+        let del_segs = dir.join("delete-me.bin.part.segs");
+        let keep_part = dir.join("keep-me.bin.part");
+        std::fs::write(&del_part, b"del").expect("write del part");
+        std::fs::write(&del_segs, b"segs").expect("write del segs");
+        std::fs::write(&keep_part, b"keep").expect("write keep part");
+
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.save_dir = dir.to_string_lossy().into_owned();
+        app.handle_ipc_json(
+            r#"{"cmd":"add_download","input":"https://example.com/delete-me.bin","kind":"http"}"#,
+        );
+        app.handle_ipc_json(
+            r#"{"cmd":"add_download","input":"https://example.com/keep-me.bin","kind":"http"}"#,
+        );
+
+        app.remove_download(DownloadId::new(1), true);
+        assert!(app.last_error.is_none());
+        assert!(!del_part.exists());
+        assert!(!del_segs.exists());
+
+        app.remove_download(DownloadId::new(2), false);
+        assert!(app.last_error.is_none());
+        assert!(keep_part.exists());
+        assert!(app.service.list_downloads().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

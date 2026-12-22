@@ -9,8 +9,10 @@
 //! - [`AppService`] is like your Express service layer (`downloadService.ts`), which validates
 //!   inputs and calls the repository, while keeping HTTP/UI framework details outside.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use crate::domain::network::{
     ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
@@ -32,8 +34,87 @@ use crate::domain::{
 pub enum RemoveMode {
     /// Remove the task entry from the queue while keeping any files on disk.
     KeepFiles,
-    /// Remove the task entry and delete any associated files on disk (wired in 0.0.3+).
+    /// Remove the task entry and delete any associated files on disk.
     DeleteFiles,
+}
+
+/// Port for deleting a download task's local files when removed with [`RemoveMode::DeleteFiles`].
+pub trait FileCleaner {
+    /// Removes on-disk artifacts associated with `download` under `save_dir`.
+    ///
+    /// `final_path` carries the exact resolved destination path recorded on completion (for
+    /// example a collision-renamed file like `sample (1).bin`), when known.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if an existing file or directory cannot be removed. Missing files
+    /// must be treated as already deleted (`Ok(())`).
+    fn delete_download_files(
+        &self,
+        download: &Download,
+        save_dir: &Path,
+        final_path: Option<&Path>,
+    ) -> Result<(), String>;
+}
+
+/// Default local-filesystem implementation of [`FileCleaner`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LocalFileCleaner;
+
+fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to delete '{}': {err}", path.display())),
+    }
+}
+
+impl FileCleaner for LocalFileCleaner {
+    fn delete_download_files(
+        &self,
+        download: &Download,
+        save_dir: &Path,
+        final_path: Option<&Path>,
+    ) -> Result<(), String> {
+        let safe_name = crate::domain::sanitize_filename(download.name());
+        match download.kind() {
+            DownloadKind::Http => {
+                let mut candidates: Vec<PathBuf> = Vec::with_capacity(5);
+                if let Some(tracked) = final_path {
+                    candidates.push(tracked.to_path_buf());
+                }
+                candidates.push(save_dir.join(&safe_name));
+                candidates.push(save_dir.join(format!("{safe_name}.part")));
+                candidates.push(save_dir.join(format!("{safe_name}.part.segs")));
+                candidates.push(save_dir.join(format!("{safe_name}.part.segs.tmp")));
+                let mut seen: Vec<PathBuf> = Vec::with_capacity(candidates.len());
+                for candidate in candidates {
+                    if seen.contains(&candidate) {
+                        continue;
+                    }
+                    remove_file_if_exists(&candidate)?;
+                    seen.push(candidate);
+                }
+                Ok(())
+            }
+            DownloadKind::Torrent => {
+                let target = save_dir.join(&safe_name);
+                let meta = match std::fs::symlink_metadata(&target) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+                    Err(err) => {
+                        return Err(format!("failed to inspect '{}': {err}", target.display()));
+                    }
+                };
+                if meta.file_type().is_dir() {
+                    std::fs::remove_dir_all(&target)
+                        .map_err(|err| format!("failed to delete '{}': {err}", target.display()))
+                } else {
+                    remove_file_if_exists(&target)
+                }
+            }
+        }
+    }
 }
 
 /// Errors returned by application-layer use cases.
@@ -48,6 +129,8 @@ pub enum AppError {
     NotFound(DownloadId),
     /// Reading from or writing to durable storage failed.
     Storage(String),
+    /// Removing associated on-disk files failed or lacked a target save directory.
+    Cleanup(String),
 }
 
 impl fmt::Display for AppError {
@@ -56,6 +139,7 @@ impl fmt::Display for AppError {
             Self::Domain(err) => write!(f, "{err}"),
             Self::NotFound(id) => write!(f, "download {id} was not found"),
             Self::Storage(err) => write!(f, "storage error: {err}"),
+            Self::Cleanup(err) => write!(f, "file cleanup error: {err}"),
         }
     }
 }
@@ -261,6 +345,7 @@ pub struct AppService<S: DownloadStore> {
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
     last_storage_error: Option<String>,
+    final_paths: HashMap<DownloadId, PathBuf>,
 }
 
 impl<S: DownloadStore> AppService<S> {
@@ -299,6 +384,7 @@ impl<S: DownloadStore> AppService<S> {
             schedules: Vec::new(),
             next_schedule_id: 1,
             last_storage_error,
+            final_paths: HashMap::new(),
         }
     }
 
@@ -486,9 +572,9 @@ impl<S: DownloadStore> AppService<S> {
             }
             TransferEvent::Completed {
                 id,
+                final_path,
                 bytes_total,
                 downloaded_delta,
-                ..
             } => {
                 let Some(dl) = self.store.get_mut(*id) else {
                     return false;
@@ -498,6 +584,7 @@ impl<S: DownloadStore> AppService<S> {
                 }
                 let kind = dl.kind();
                 dl.mark_completed(*bytes_total);
+                self.final_paths.insert(*id, final_path.clone());
                 if *downloaded_delta > 0 {
                     self.quota
                         .record(kind, TrafficDirection::Download, *downloaded_delta);
@@ -771,22 +858,86 @@ impl<S: DownloadStore> AppService<S> {
 
     /// Removes a download task from the store using the caller's explicit [`RemoveMode`].
     ///
-    /// In Milestone 0.0.2 there are no on-disk files yet; Milestone 0.0.3+ will delegate
-    /// `RemoveMode::DeleteFiles` to the filesystem adapter after removing metadata.
+    /// [`RemoveMode::DeleteFiles`] requires a save directory and returns [`AppError::Cleanup`]
+    /// here rather than silently keeping files on disk; use [`Self::remove_download_in_dir`] or
+    /// [`Self::remove_download_with_cleanup`] when deleting files.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NotFound`] if `id` does not exist or [`AppError::Storage`] if durable
-    /// deletion fails.
+    /// Returns [`AppError::NotFound`] if `id` does not exist, [`AppError::Cleanup`] when
+    /// [`RemoveMode::DeleteFiles`] is requested without a save directory, or [`AppError::Storage`]
+    /// if durable deletion fails.
     pub fn remove_download(
         &mut self,
         id: DownloadId,
-        _mode: RemoveMode,
+        mode: RemoveMode,
     ) -> Result<Download, AppError> {
-        self.store
+        if mode == RemoveMode::DeleteFiles {
+            return Err(AppError::Cleanup(String::from(
+                "DeleteFiles requires a save directory; use remove_download_in_dir",
+            )));
+        }
+        let removed = self
+            .store
             .remove(id)
             .map_err(AppError::Storage)?
-            .ok_or(AppError::NotFound(id))
+            .ok_or(AppError::NotFound(id))?;
+        self.final_paths.remove(&id);
+        Ok(removed)
+    }
+
+    /// Removes a download task and, for [`RemoveMode::DeleteFiles`], deletes associated files
+    /// under `save_dir` using the default [`LocalFileCleaner`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist, [`AppError::Cleanup`] if file
+    /// deletion fails (leaving the task intact in the store), or [`AppError::Storage`] if durable
+    /// deletion fails.
+    pub fn remove_download_in_dir(
+        &mut self,
+        id: DownloadId,
+        mode: RemoveMode,
+        save_dir: &Path,
+    ) -> Result<Download, AppError> {
+        self.remove_download_with_cleanup(id, mode, save_dir, &LocalFileCleaner)
+    }
+
+    /// Removes a download task and, for [`RemoveMode::DeleteFiles`], delegates file deletion to
+    /// `cleaner` before removing the task from storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`] if `id` does not exist, [`AppError::Cleanup`] if `cleaner`
+    /// fails (preserving the task in the store), or [`AppError::Storage`] if durable deletion
+    /// fails.
+    pub fn remove_download_with_cleanup(
+        &mut self,
+        id: DownloadId,
+        mode: RemoveMode,
+        save_dir: &Path,
+        cleaner: &dyn FileCleaner,
+    ) -> Result<Download, AppError> {
+        let download = self
+            .store
+            .list()
+            .iter()
+            .find(|d| d.id() == id)
+            .cloned()
+            .ok_or(AppError::NotFound(id))?;
+        if mode == RemoveMode::DeleteFiles {
+            let final_path = self.final_paths.get(&id).map(PathBuf::as_path);
+            cleaner
+                .delete_download_files(&download, save_dir, final_path)
+                .map_err(AppError::Cleanup)?;
+        }
+        let removed = self
+            .store
+            .remove(id)
+            .map_err(AppError::Storage)?
+            .ok_or(AppError::NotFound(id))?;
+        self.final_paths.remove(&id);
+        Ok(removed)
     }
 
     /// Returns all registered downloads as an immutable slice.
@@ -1149,5 +1300,157 @@ mod tests {
             assert_eq!(service.list_downloads()[0].bytes_done(), before_bytes);
             assert_eq!(service.quota().total_bytes(), before_quota);
         }
+    }
+
+    fn unique_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-app-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    struct FailingCleaner;
+
+    impl FileCleaner for FailingCleaner {
+        fn delete_download_files(
+            &self,
+            _download: &Download,
+            _save_dir: &Path,
+            _final_path: Option<&Path>,
+        ) -> Result<(), String> {
+            Err(String::from("permission denied"))
+        }
+    }
+
+    #[test]
+    fn remove_download_rejects_delete_files_without_save_dir() {
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        let err = service
+            .remove_download(id, RemoveMode::DeleteFiles)
+            .expect_err("DeleteFiles without save_dir must fail");
+        assert!(matches!(err, AppError::Cleanup(_)));
+        assert_eq!(service.list_downloads().len(), 1);
+    }
+
+    #[test]
+    fn remove_download_in_dir_delete_files_removes_http_artifacts_and_final_path() {
+        let dir = unique_test_dir("http-delete");
+        let tracked = dir.join("sample (1).bin");
+        let plain = dir.join("sample.bin");
+        let part = dir.join("sample.bin.part");
+        let segs = dir.join("sample.bin.part.segs");
+        let segs_tmp = dir.join("sample.bin.part.segs.tmp");
+        for path in [&tracked, &plain, &part, &segs, &segs_tmp] {
+            std::fs::write(path, b"data").expect("write artifact");
+        }
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        assert!(service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: tracked.clone(),
+            bytes_total: 4,
+            downloaded_delta: 4,
+        }));
+
+        service
+            .remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir)
+            .expect("delete files");
+        assert!(service.list_downloads().is_empty());
+        for path in [&tracked, &plain, &part, &segs, &segs_tmp] {
+            assert!(!path.exists(), "expected {} to be deleted", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_download_in_dir_keep_files_preserves_http_artifacts() {
+        let dir = unique_test_dir("http-keep");
+        let plain = dir.join("keep.bin");
+        let part = dir.join("keep.bin.part");
+        let segs = dir.join("keep.bin.part.segs");
+        for path in [&plain, &part, &segs] {
+            std::fs::write(path, b"keep").expect("write artifact");
+        }
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/keep.bin", None)
+            .expect("add");
+        service
+            .remove_download_in_dir(id, RemoveMode::KeepFiles, &dir)
+            .expect("keep files");
+        assert!(service.list_downloads().is_empty());
+        for path in [&plain, &part, &segs] {
+            assert!(path.exists(), "expected {} to remain", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_download_in_dir_delete_files_is_idempotent_when_files_missing() {
+        let dir = unique_test_dir("http-missing");
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/ghost.bin", None)
+            .expect("add");
+        service
+            .remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir)
+            .expect("missing files should still succeed");
+        assert!(service.list_downloads().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_download_with_cleanup_preserves_task_when_cleaner_fails() {
+        let dir = unique_test_dir("cleaner-fail");
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_http_download("https://example.com/locked.bin", None)
+            .expect("add");
+        let err = service
+            .remove_download_with_cleanup(id, RemoveMode::DeleteFiles, &dir, &FailingCleaner)
+            .expect_err("cleaner error must propagate");
+        assert!(matches!(err, AppError::Cleanup(msg) if msg.contains("permission denied")));
+        assert_eq!(service.list_downloads().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_download_in_dir_delete_files_removes_offline_torrent_directory() {
+        let dir = unique_test_dir("torrent-delete");
+        let payload_dir = dir.join("ShowPack");
+        std::fs::create_dir_all(&payload_dir).expect("create torrent dir");
+        std::fs::write(payload_dir.join("ep1.mkv"), b"video").expect("write ep1");
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("ShowPack", DownloadKind::Torrent)
+            .expect("add");
+        service
+            .remove_download_in_dir(id, RemoveMode::KeepFiles, &dir)
+            .expect("keep");
+        assert!(payload_dir.exists());
+
+        let id2 = service
+            .add_download("ShowPack", DownloadKind::Torrent)
+            .expect("add again");
+        service
+            .remove_download_in_dir(id2, RemoveMode::DeleteFiles, &dir)
+            .expect("delete");
+        assert!(!payload_dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
