@@ -38,6 +38,33 @@ pub enum RemoveMode {
     DeleteFiles,
 }
 
+/// User-configurable UI and global rate-limit preferences persisted across restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPreferences {
+    /// UI theme identifier (`"dark"` or `"light"`).
+    pub theme: String,
+    /// Optional custom download directory override (`None` = OS default Downloads folder).
+    pub save_dir: Option<String>,
+    /// Whether automatic cover-artwork lookup is enabled.
+    pub auto_fetch_artwork: bool,
+    /// Optional global download speed cap in bytes per second (`None` = unlimited).
+    pub download_limit_bps: Option<u64>,
+    /// Optional global upload speed cap in bytes per second (`None` = unlimited).
+    pub upload_limit_bps: Option<u64>,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: String::from("dark"),
+            save_dir: None,
+            auto_fetch_artwork: true,
+            download_limit_bps: None,
+            upload_limit_bps: None,
+        }
+    }
+}
+
 /// Port for deleting a download task's local files when removed with [`RemoveMode::DeleteFiles`].
 pub trait FileCleaner {
     /// Removes on-disk artifacts associated with `download` under `save_dir`.
@@ -309,6 +336,78 @@ pub trait DownloadStore {
     fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
         Ok(ConnectionConfig::default())
     }
+
+    /// Persists the user's monthly [`QuotaPolicy`] (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_quota_policy(&mut self, _policy: &QuotaPolicy) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads persisted monthly [`QuotaPolicy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_quota_policy(&self) -> Result<QuotaPolicy, String> {
+        Ok(QuotaPolicy::default())
+    }
+
+    /// Persists the user's queue concurrency [`QueuePolicy`] (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_queue_policy(&mut self, _policy: QueuePolicy) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads persisted queue concurrency [`QueuePolicy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_queue_policy(&self) -> Result<QueuePolicy, String> {
+        Ok(QueuePolicy::default())
+    }
+
+    /// Persists the user's post-completion [`SeedingPolicy`] (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_seeding_policy(&mut self, _policy: SeedingPolicy) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads persisted post-completion [`SeedingPolicy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_seeding_policy(&self) -> Result<SeedingPolicy, String> {
+        Ok(SeedingPolicy::default())
+    }
+
+    /// Persists UI and global rate-limit [`UiPreferences`] (no-op for memory stores).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_ui_preferences(&mut self, _prefs: &UiPreferences) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads persisted UI and global rate-limit [`UiPreferences`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
+        Ok(UiPreferences::default())
+    }
 }
 
 /// Uses a startup default when optional persisted state cannot be loaded, retaining the first
@@ -341,6 +440,7 @@ pub struct AppService<S: DownloadStore> {
     seeding_policy: SeedingPolicy,
     network_policy: NetworkPolicy,
     connection_config: ConnectionConfig,
+    ui_preferences: UiPreferences,
     tmdb_token: Option<String>,
     schedules: Vec<ScheduleRule>,
     next_schedule_id: u64,
@@ -371,15 +471,36 @@ impl<S: DownloadStore> AppService<S> {
             &mut last_storage_error,
         )
         .normalized();
+        let quota_policy = load_or_default(
+            store.load_quota_policy(),
+            QuotaPolicy::default(),
+            &mut last_storage_error,
+        );
+        let queue_policy = load_or_default(
+            store.load_queue_policy(),
+            QueuePolicy::default(),
+            &mut last_storage_error,
+        );
+        let seeding_policy = load_or_default(
+            store.load_seeding_policy(),
+            SeedingPolicy::default(),
+            &mut last_storage_error,
+        );
+        let ui_preferences = load_or_default(
+            store.load_ui_preferences(),
+            UiPreferences::default(),
+            &mut last_storage_error,
+        );
         let tmdb_token = load_or_default(store.load_tmdb_token(), None, &mut last_storage_error);
         Self {
             store,
             quota,
-            quota_policy: QuotaPolicy::default(),
-            queue_policy: QueuePolicy::default(),
-            seeding_policy: SeedingPolicy::default(),
+            quota_policy,
+            queue_policy,
+            seeding_policy,
             network_policy,
             connection_config,
+            ui_preferences,
             tmdb_token,
             schedules: Vec::new(),
             next_schedule_id: 1,
@@ -649,14 +770,47 @@ impl<S: DownloadStore> AppService<S> {
         &self.quota
     }
 
+    /// Returns the active [`UiPreferences`].
+    pub const fn ui_preferences(&self) -> &UiPreferences {
+        &self.ui_preferences
+    }
+
+    /// Updates and persists [`UiPreferences`], recording any storage error on [`Self::last_storage_error`].
+    pub fn set_ui_preferences(&mut self, prefs: UiPreferences) {
+        let normalized = UiPreferences {
+            theme: if prefs.theme.eq_ignore_ascii_case("light") {
+                String::from("light")
+            } else {
+                String::from("dark")
+            },
+            save_dir: prefs
+                .save_dir
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            auto_fetch_artwork: prefs.auto_fetch_artwork,
+            download_limit_bps: prefs.download_limit_bps.filter(|&v| v > 0),
+            upload_limit_bps: prefs.upload_limit_bps.filter(|&v| v > 0),
+        };
+        let res = self.store.save_ui_preferences(&normalized);
+        self.record_result(res);
+        self.ui_preferences = normalized;
+    }
+
     /// Returns the active [`QuotaPolicy`].
     pub const fn quota_policy(&self) -> &QuotaPolicy {
         &self.quota_policy
     }
 
-    /// Updates the [`QuotaPolicy`].
+    /// Updates and persists the [`QuotaPolicy`].
     pub fn set_quota_policy(&mut self, policy: QuotaPolicy) {
-        self.quota_policy = policy;
+        let normalized = QuotaPolicy {
+            monthly_limit_bytes: policy.monthly_limit_bytes.filter(|&v| v > 0),
+            warning_percent: policy.warning_percent.clamp(1, 100),
+            auto_pause_on_limit: policy.auto_pause_on_limit,
+        };
+        let res = self.store.save_quota_policy(&normalized);
+        self.record_result(res);
+        self.quota_policy = normalized;
     }
 
     /// Evaluates current quota usage against the active [`QuotaPolicy`].
@@ -686,9 +840,12 @@ impl<S: DownloadStore> AppService<S> {
         self.queue_policy
     }
 
-    /// Updates maximum simultaneous active downloads (clamped `>= 1`).
+    /// Updates and persists maximum simultaneous active downloads (clamped `>= 1`).
     pub fn set_max_concurrent(&mut self, max_concurrent: usize) {
-        self.queue_policy = QueuePolicy::new(max_concurrent);
+        let policy = QueuePolicy::new(max_concurrent);
+        let res = self.store.save_queue_policy(policy);
+        self.record_result(res);
+        self.queue_policy = policy;
     }
 
     /// Returns queued [`DownloadId`]s eligible to start under the current [`QueuePolicy`].
@@ -701,8 +858,10 @@ impl<S: DownloadStore> AppService<S> {
         self.seeding_policy
     }
 
-    /// Updates the post-completion [`SeedingPolicy`].
+    /// Updates and persists the post-completion [`SeedingPolicy`].
     pub fn set_seeding_policy(&mut self, policy: SeedingPolicy) {
+        let res = self.store.save_seeding_policy(policy);
+        self.record_result(res);
         self.seeding_policy = policy;
     }
 

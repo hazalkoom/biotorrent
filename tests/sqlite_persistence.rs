@@ -630,3 +630,83 @@ fn persists_uploaded_bytes_in_quota_across_restarts() {
     assert_eq!(service.quota().total_bytes(), 2_560);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
+    use rustorrent::application::UiPreferences;
+    use rustorrent::domain::quota::QuotaPolicy;
+    use rustorrent::domain::schedule::SeedingPolicy;
+
+    let (dir, db_path) = temp_db_path("policies_and_ui_prefs");
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: Some(50 * 1024 * 1024 * 1024),
+            warning_percent: 75,
+            auto_pause_on_limit: false,
+        });
+        service.set_max_concurrent(7);
+        service.set_seeding_policy(SeedingPolicy::SeedUntilStopped);
+        service.set_ui_preferences(UiPreferences {
+            theme: String::from("light"),
+            save_dir: Some(String::from("/tmp/my-downloads")),
+            auto_fetch_artwork: false,
+            download_limit_bps: Some(2_000_000),
+            upload_limit_bps: Some(500_000),
+        });
+    }
+
+    {
+        let reopened = SqliteStore::open(&db_path).expect("reopen db");
+        let mut service = AppService::new(reopened);
+        assert_eq!(
+            service.quota_policy(),
+            &QuotaPolicy {
+                monthly_limit_bytes: Some(50 * 1024 * 1024 * 1024),
+                warning_percent: 75,
+                auto_pause_on_limit: false,
+            }
+        );
+        assert_eq!(service.queue_policy().max_concurrent(), 7);
+        assert_eq!(service.seeding_policy(), SeedingPolicy::SeedUntilStopped);
+        assert_eq!(
+            service.ui_preferences(),
+            &UiPreferences {
+                theme: String::from("light"),
+                save_dir: Some(String::from("/tmp/my-downloads")),
+                auto_fetch_artwork: false,
+                download_limit_bps: Some(2_000_000),
+                upload_limit_bps: Some(500_000),
+            }
+        );
+
+        // Clearing optional limits back to None and clamping max_concurrent must persist too.
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: None,
+            warning_percent: 90,
+            auto_pause_on_limit: true,
+        });
+        service.set_max_concurrent(0);
+        service.set_ui_preferences(UiPreferences {
+            theme: String::from("dark"),
+            save_dir: None,
+            auto_fetch_artwork: true,
+            download_limit_bps: None,
+            upload_limit_bps: None,
+        });
+    }
+
+    let reopened = SqliteStore::open(&db_path).expect("reopen db again");
+    let service = AppService::new(reopened);
+    assert_eq!(service.quota_policy().monthly_limit_bytes, None);
+    assert_eq!(service.quota_policy().warning_percent, 90);
+    assert!(service.quota_policy().auto_pause_on_limit);
+    assert_eq!(service.queue_policy().max_concurrent(), 1);
+    assert_eq!(service.ui_preferences().theme, "dark");
+    assert_eq!(service.ui_preferences().save_dir, None);
+    assert!(service.ui_preferences().auto_fetch_artwork);
+    assert_eq!(service.ui_preferences().download_limit_bps, None);
+    assert_eq!(service.ui_preferences().upload_limit_bps, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

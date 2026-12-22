@@ -26,7 +26,7 @@ use crate::adapters::os::{
     register_linux_mime_defaults, set_linux_autostart,
 };
 use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
-use crate::application::{AppService, DownloadStore, RemoveMode};
+use crate::application::{AppService, DownloadStore, RemoveMode, UiPreferences};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
 use crate::domain::network::{
     ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
@@ -354,15 +354,23 @@ impl<S: DownloadStore> DesktopApp<S> {
         let (event_tx, event_rx) = mpsc::channel(128);
         let (telemetry_tx, telemetry_rx) = mpsc::channel(64);
         let (cleanup_err_tx, cleanup_err_rx) = mpsc::channel(16);
-        let (rate_limit_tx, _rate_limit_rx) = watch::channel(None);
+        let prefs = service.ui_preferences().clone();
+        let initial_theme = if prefs.theme.eq_ignore_ascii_case("light") {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        let (rate_limit_tx, _rate_limit_rx) = watch::channel(prefs.download_limit_bps);
         let runtime = tokio::runtime::Runtime::new().ok();
         let net_policy = service.network_policy().clone();
         let downloader = HttpDownloader::with_proxy(net_policy.proxy_url.as_deref()).ok();
         let os_paths = AppPaths::resolve();
-        let save_dir = os_paths
-            .default_downloads_dir
-            .to_string_lossy()
-            .into_owned();
+        let save_dir = prefs.save_dir.unwrap_or_else(|| {
+            os_paths
+                .default_downloads_dir
+                .to_string_lossy()
+                .into_owned()
+        });
         let artwork_resolver = build_artwork_resolver(
             &os_paths.data_dir,
             net_policy.proxy_url.as_deref(),
@@ -384,11 +392,11 @@ impl<S: DownloadStore> DesktopApp<S> {
         Self {
             service,
             active_section: String::from("all"),
-            theme: ThemeMode::Dark,
+            theme: initial_theme,
             search_query: String::new(),
             save_dir,
             os_paths,
-            auto_fetch_artwork: true,
+            auto_fetch_artwork: prefs.auto_fetch_artwork,
             selected_id,
             pending_torrent: None,
             torrent_files,
@@ -411,7 +419,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             cleanup_err_tx,
             cleanup_err_rx,
             rate_limit_tx,
-            upload_limit_bps: None,
+            upload_limit_bps: prefs.upload_limit_bps,
             active_cancels: HashMap::new(),
             resume_meta,
             last_persist_at: Instant::now(),
@@ -460,11 +468,15 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             DesktopCommand::SetSearch { query } => self.search_query = query,
             DesktopCommand::ToggleTheme => self.toggle_theme(),
-            DesktopCommand::SetAutoFetchArtwork { enabled } => self.auto_fetch_artwork = enabled,
+            DesktopCommand::SetAutoFetchArtwork { enabled } => {
+                self.auto_fetch_artwork = enabled;
+                self.persist_ui_preferences();
+            }
             DesktopCommand::SetSaveDir { path } => {
                 let trimmed = path.trim();
                 if !trimmed.is_empty() {
                     self.save_dir = trimmed.to_owned();
+                    self.persist_ui_preferences();
                 }
             }
             DesktopCommand::Select { id } => self.selected_id = Some(DownloadId::new(id)),
@@ -751,6 +763,20 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn persist_ui_preferences(&mut self) {
+        let theme = match self.theme {
+            ThemeMode::Dark => String::from("dark"),
+            ThemeMode::Light => String::from("light"),
+        };
+        self.service.set_ui_preferences(UiPreferences {
+            theme,
+            save_dir: Some(self.save_dir.clone()),
+            auto_fetch_artwork: self.auto_fetch_artwork,
+            download_limit_bps: *self.rate_limit_tx.borrow(),
+            upload_limit_bps: self.upload_limit_bps,
+        });
+    }
+
     /// Updates the global HTTP + BitTorrent download rate limit (`bytes/sec`, `0` = unlimited).
     pub fn set_global_rate_limit(&mut self, limit: RateLimit) {
         let opt = limit.as_option();
@@ -758,6 +784,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         if let Some(adapter) = self.torrent_adapter.get() {
             adapter.set_download_limit(opt);
         }
+        self.persist_ui_preferences();
     }
 
     /// Updates the global BitTorrent upload rate limit (`bytes/sec`, `0` = unlimited).
@@ -767,6 +794,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         if let Some(adapter) = self.torrent_adapter.get() {
             adapter.set_upload_limit(opt);
         }
+        self.persist_ui_preferences();
     }
 
     /// Toggles between [`ThemeMode::Dark`] and [`ThemeMode::Light`].
@@ -775,6 +803,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             ThemeMode::Dark => ThemeMode::Light,
             ThemeMode::Light => ThemeMode::Dark,
         };
+        self.persist_ui_preferences();
     }
 
     /// Appends one aggregate download speed sample (`bytes/sec`) to the 40-sample ring buffer.
@@ -2680,5 +2709,23 @@ mod tests {
             before_ptr,
             "torrent adapter cell must be replaced once active transfers pause"
         );
+    }
+
+    #[test]
+    fn desktop_app_restores_persisted_ui_preferences_on_startup() {
+        let mut service = AppService::new(InMemoryStore::new());
+        service.set_ui_preferences(UiPreferences {
+            theme: String::from("light"),
+            save_dir: Some(String::from("/tmp/biotorrent-custom")),
+            auto_fetch_artwork: false,
+            download_limit_bps: Some(1_048_576),
+            upload_limit_bps: Some(262_144),
+        });
+        let app = DesktopApp::new(service);
+        assert_eq!(app.theme, ThemeMode::Light);
+        assert_eq!(app.save_dir, "/tmp/biotorrent-custom");
+        assert!(!app.auto_fetch_artwork);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1_048_576));
+        assert_eq!(app.upload_limit_bps, Some(262_144));
     }
 }
