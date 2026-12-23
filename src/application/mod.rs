@@ -409,7 +409,8 @@ pub trait DownloadStore {
         Ok(UiPreferences::default())
     }
 
-    /// Persists a new [`ScheduleRule`] and returns the assigned durable ID (no-op for memory stores).
+    /// Persists a new [`ScheduleRule`] and returns a unique, nonzero ID.
+    /// Memory stores use the ID proposed by [`AppService`].
     ///
     /// # Errors
     ///
@@ -563,10 +564,12 @@ impl<S: DownloadStore> AppService<S> {
         self.last_storage_error.take()
     }
 
-    fn record_result(&mut self, res: Result<(), String>) {
+    fn record_result(&mut self, res: Result<(), String>) -> bool {
         if let Err(err) = res {
             self.last_storage_error = Some(err);
+            return false;
         }
+        true
     }
 
     /// Returns the active [`ConnectionConfig`].
@@ -819,8 +822,9 @@ impl<S: DownloadStore> AppService<S> {
         &self.ui_preferences
     }
 
-    /// Updates and persists [`UiPreferences`], recording any storage error on [`Self::last_storage_error`].
-    pub fn set_ui_preferences(&mut self, prefs: UiPreferences) {
+    /// Applies normalized preferences only after saving. On failure, returns `false`
+    /// and records the error in [`Self::last_storage_error`].
+    pub fn set_ui_preferences(&mut self, prefs: UiPreferences) -> bool {
         let normalized = UiPreferences {
             theme: if prefs.theme.eq_ignore_ascii_case("light") {
                 String::from("light")
@@ -836,8 +840,11 @@ impl<S: DownloadStore> AppService<S> {
             upload_limit_bps: prefs.upload_limit_bps.filter(|&v| v > 0),
         };
         let res = self.store.save_ui_preferences(&normalized);
-        self.record_result(res);
+        if !self.record_result(res) {
+            return false;
+        }
         self.ui_preferences = normalized;
+        true
     }
 
     /// Returns the active [`QuotaPolicy`].
@@ -845,16 +852,20 @@ impl<S: DownloadStore> AppService<S> {
         &self.quota_policy
     }
 
-    /// Updates and persists the [`QuotaPolicy`].
-    pub fn set_quota_policy(&mut self, policy: QuotaPolicy) {
+    /// Applies the normalized quota policy only if the store accepts it.
+    /// Returns `false` on failure and records [`Self::last_storage_error`].
+    pub fn set_quota_policy(&mut self, policy: QuotaPolicy) -> bool {
         let normalized = QuotaPolicy {
             monthly_limit_bytes: policy.monthly_limit_bytes.filter(|&v| v > 0),
             warning_percent: policy.warning_percent.clamp(1, 100),
             auto_pause_on_limit: policy.auto_pause_on_limit,
         };
         let res = self.store.save_quota_policy(&normalized);
-        self.record_result(res);
+        if !self.record_result(res) {
+            return false;
+        }
         self.quota_policy = normalized;
+        true
     }
 
     /// Evaluates current quota usage against the active [`QuotaPolicy`].
@@ -862,11 +873,16 @@ impl<S: DownloadStore> AppService<S> {
         self.quota.evaluate(&self.quota_policy)
     }
 
-    /// Resets quota counters to zero and persists the reset.
-    pub fn reset_quota(&mut self) {
-        self.quota.reset();
-        let res = self.store.save_quota(&self.quota);
-        self.record_result(res);
+    /// Resets counters only after persisting the reset. Returns `false` on failure
+    /// and records [`Self::last_storage_error`].
+    pub fn reset_quota(&mut self) -> bool {
+        let reset = QuotaTracker::default();
+        let res = self.store.save_quota(&reset);
+        if !self.record_result(res) {
+            return false;
+        }
+        self.quota = reset;
+        true
     }
 
     /// Records uploaded payload bytes in the bandwidth quota tracker and persists the update.
@@ -884,12 +900,16 @@ impl<S: DownloadStore> AppService<S> {
         self.queue_policy
     }
 
-    /// Updates and persists maximum simultaneous active downloads (clamped `>= 1`).
-    pub fn set_max_concurrent(&mut self, max_concurrent: usize) {
-        let policy = QueuePolicy::new(max_concurrent);
+    /// Saves and applies a limit of 1 to 16 active downloads. Returns `false` on
+    /// failure and records [`Self::last_storage_error`].
+    pub fn set_max_concurrent(&mut self, max_concurrent: usize) -> bool {
+        let policy = QueuePolicy::new(max_concurrent.clamp(1, 16));
         let res = self.store.save_queue_policy(policy);
-        self.record_result(res);
+        if !self.record_result(res) {
+            return false;
+        }
         self.queue_policy = policy;
+        true
     }
 
     /// Returns queued [`DownloadId`]s eligible to start under the current [`QueuePolicy`].
@@ -902,11 +922,15 @@ impl<S: DownloadStore> AppService<S> {
         self.seeding_policy
     }
 
-    /// Updates and persists the post-completion [`SeedingPolicy`].
-    pub fn set_seeding_policy(&mut self, policy: SeedingPolicy) {
+    /// Saves and applies the post-completion [`SeedingPolicy`]. Returns `false` on
+    /// failure and records [`Self::last_storage_error`].
+    pub fn set_seeding_policy(&mut self, policy: SeedingPolicy) -> bool {
         let res = self.store.save_seeding_policy(policy);
-        self.record_result(res);
+        if !self.record_result(res) {
+            return false;
+        }
         self.seeding_policy = policy;
+        true
     }
 
     /// Returns all configured [`ScheduleRule`]s.
@@ -914,40 +938,54 @@ impl<S: DownloadStore> AppService<S> {
         &self.schedules
     }
 
-    /// Registers and persists a new [`ScheduleRule`], returning its assigned ID.
+    /// Registers a saved [`ScheduleRule`] and returns its assigned ID. On failure,
+    /// returns the unassigned ID `0` and records [`Self::last_storage_error`].
     pub fn add_schedule(&mut self, mut rule: ScheduleRule) -> u64 {
         rule.id = self.next_schedule_id;
-        match self.store.save_schedule(&rule) {
-            Ok(saved_id) if saved_id > 0 => rule.id = saved_id,
-            Ok(_) => {}
-            Err(err) => self.record_result(Err(err)),
-        }
-        self.next_schedule_id = self.next_schedule_id.max(rule.id.saturating_add(1));
-        let id = rule.id;
+        let id = match self.store.save_schedule(&rule) {
+            Ok(id) if id != 0 && !self.schedules.iter().any(|saved| saved.id == id) => id,
+            Ok(id) => {
+                self.last_storage_error = Some(format!("Invalid or duplicate schedule ID {id}"));
+                return 0;
+            }
+            Err(err) => {
+                self.last_storage_error = Some(err);
+                return 0;
+            }
+        };
+        rule.id = id;
+        self.next_schedule_id = self.next_schedule_id.max(id.saturating_add(1));
         self.schedules.push(rule);
         id
     }
 
-    /// Toggles `enabled` on the schedule rule matching `id` and persists the change.
-    pub fn toggle_schedule(&mut self, id: u64) {
-        if let Some(rule) = self.schedules.iter_mut().find(|r| r.id == id) {
-            let new_enabled = !rule.enabled;
-            rule.enabled = new_enabled;
-            let res = self.store.update_schedule_enabled(id, new_enabled);
-            self.record_result(res);
+    /// Toggles a rule only after saving the change. Returns `false` for a missing
+    /// rule or a write failure, recording storage errors in [`Self::last_storage_error`].
+    pub fn toggle_schedule(&mut self, id: u64) -> bool {
+        let Some(rule) = self.schedules.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        let enabled = !rule.enabled;
+        if let Err(err) = self.store.update_schedule_enabled(id, enabled) {
+            self.last_storage_error = Some(err);
+            return false;
         }
+        rule.enabled = enabled;
+        true
     }
 
-    /// Removes and deletes the schedule rule matching `id`, returning `true` if one was removed.
+    /// Removes a rule only after deleting it from storage. Returns `false` for a missing
+    /// rule or a write failure, recording storage errors in [`Self::last_storage_error`].
     pub fn remove_schedule(&mut self, id: u64) -> bool {
-        if let Some(idx) = self.schedules.iter().position(|r| r.id == id) {
-            self.schedules.remove(idx);
-            let res = self.store.delete_schedule(id);
-            self.record_result(res);
-            true
-        } else {
-            false
+        let Some(idx) = self.schedules.iter().position(|r| r.id == id) else {
+            return false;
+        };
+        let res = self.store.delete_schedule(id);
+        if !self.record_result(res) {
+            return false;
         }
+        self.schedules.remove(idx);
+        true
     }
 
     /// Evaluates active schedule rules at `(weekday, time)`.
@@ -1404,7 +1442,7 @@ mod tests {
 
         let mut service = AppService::new(TestStore::default());
         assert_eq!(service.seeding_policy(), SeedingPolicy::SeedUntilStopped);
-        service.set_seeding_policy(SeedingPolicy::StopOnCompletion);
+        assert!(service.set_seeding_policy(SeedingPolicy::StopOnCompletion));
         assert_eq!(service.seeding_policy(), SeedingPolicy::StopOnCompletion);
 
         let id = service.add_schedule(ScheduleRule {
@@ -1420,13 +1458,36 @@ mod tests {
             service.evaluate_schedule(Weekday::Mon, LocalTime::new(20, 0).expect("t")),
             ScheduleAction::Pause
         );
-        service.toggle_schedule(id);
+        assert!(service.toggle_schedule(id));
         assert_eq!(
             service.evaluate_schedule(Weekday::Mon, LocalTime::new(20, 0).expect("t")),
             ScheduleAction::Allow
         );
         assert!(service.remove_schedule(id));
         assert!(service.schedules().is_empty());
+        assert!(!service.toggle_schedule(id));
+        assert!(!service.remove_schedule(id));
+        assert_eq!(service.last_storage_error(), None);
+    }
+
+    #[test]
+    fn schedule_id_exhaustion_never_reuses_an_active_id() {
+        let mut service = AppService::new(TestStore::default());
+        service.next_schedule_id = u64::MAX;
+        let rule = ScheduleRule {
+            id: 0,
+            name: String::from("Pause"),
+            enabled: true,
+            weekdays_mask: crate::domain::schedule::ALL_WEEKDAYS,
+            start: LocalTime::new(9, 0).expect("time"),
+            end: LocalTime::new(17, 0).expect("time"),
+            action: ScheduleAction::Pause,
+        };
+        assert_eq!(service.add_schedule(rule.clone()), u64::MAX);
+        assert_eq!(service.add_schedule(rule), 0);
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.schedules().len(), 1);
+        assert_eq!(service.schedules()[0].id, u64::MAX);
     }
 
     #[test]

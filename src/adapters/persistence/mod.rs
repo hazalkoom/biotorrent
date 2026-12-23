@@ -118,7 +118,7 @@ impl SqliteStore {
     ///
     /// # Errors
     ///
-    /// Returns an error string if the SQLite write fails.
+    /// Returns an error string if the SQLite write fails or is ignored.
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
         self.set_settings(&[(key, value)])
     }
@@ -129,12 +129,16 @@ impl SqliteStore {
             .transaction()
             .map_err(|err| format!("failed to start settings transaction: {err}"))?;
         for (key, value) in pairs {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )
-            .map_err(|err| format!("failed to save setting '{key}': {err}"))?;
+            let saved = tx
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .map_err(|err| format!("failed to save setting '{key}': {err}"))?;
+            if saved != 1 {
+                return Err(format!("failed to save setting '{key}': no row written"));
+            }
         }
         tx.commit()
             .map_err(|err| format!("failed to commit settings transaction: {err}"))
@@ -161,7 +165,7 @@ impl SqliteStore {
     ///
     /// # Errors
     ///
-    /// Returns an error string if the SQLite insert fails.
+    /// Returns an error string if the SQLite insert fails or inserts no row.
     pub fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
         let (action_str, dl_bps, ul_bps) = match rule.action {
             ScheduleAction::Allow => ("Allow", None, None),
@@ -175,7 +179,8 @@ impl SqliteStore {
                 upload_bps.map(|v| v as i64),
             ),
         };
-        self.conn
+        let inserted = self
+            .conn
             .execute(
                 "INSERT INTO schedules (
                     name, enabled, weekdays_mask, start_minute, end_minute,
@@ -193,6 +198,10 @@ impl SqliteStore {
                 ],
             )
             .map_err(|err| format!("failed to insert schedule: {err}"))?;
+        // An ignored insert leaves last_insert_rowid pointing to an earlier row.
+        if inserted != 1 {
+            return Err(String::from("failed to insert schedule: no row inserted"));
+        }
         Ok(self.conn.last_insert_rowid().max(0) as u64)
     }
 
@@ -261,11 +270,15 @@ impl SqliteStore {
     ///
     /// # Errors
     ///
-    /// Returns an error string if the SQLite delete fails.
+    /// Returns an error string if the SQLite delete fails or deletes no row.
     pub fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
-        self.conn
+        let deleted = self
+            .conn
             .execute("DELETE FROM schedules WHERE id = ?1", params![id as i64])
             .map_err(|err| format!("failed to delete schedule {id}: {err}"))?;
+        if deleted != 1 {
+            return Err(format!("failed to delete schedule {id}: no row deleted"));
+        }
         Ok(())
     }
 }
@@ -500,7 +513,8 @@ impl DownloadStore for SqliteStore {
 
     fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
         let now = now_epoch_ms();
-        self.conn
+        let saved = self
+            .conn
             .execute(
                 "INSERT INTO quota_usage (
                     id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
@@ -520,6 +534,9 @@ impl DownloadStore for SqliteStore {
                 ],
             )
             .map_err(|err| format!("failed to save quota usage: {err}"))?;
+        if saved != 1 {
+            return Err(String::from("failed to save quota usage: no row written"));
+        }
         Ok(())
     }
 
@@ -781,12 +798,16 @@ impl DownloadStore for SqliteStore {
     }
 
     fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
-        self.conn
+        let updated = self
+            .conn
             .execute(
                 "UPDATE schedules SET enabled = ?1 WHERE id = ?2",
                 params![i64::from(enabled), id as i64],
             )
             .map_err(|err| format!("failed to update schedule {id}: {err}"))?;
+        if updated != 1 {
+            return Err(format!("failed to update schedule {id}: no row updated"));
+        }
         Ok(())
     }
 

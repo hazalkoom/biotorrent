@@ -1,8 +1,8 @@
 //! Native `wry` + `tao` WebView desktop shell for BioTorrent.
 //!
 //! Renders the embedded HTML/CSS/JS Ember Glassmorphism frontend over a custom `biotorrent://`
-//! protocol with zero open TCP ports, zero bundled Chromium, and zero idle CPU (`ControlFlow::Wait`
-//! whenever no active transfers are running).
+//! protocol with zero open TCP ports and zero bundled Chromium. While idle the event loop
+//! sleeps until the next schedule check, or indefinitely when no rules are enabled.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::{Datelike, Timelike};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -48,6 +49,8 @@ use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
 
 const MAX_SPEED_SAMPLES: usize = 40;
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const SCHEDULE_PAUSE_MESSAGE: &str = "Transfers paused by active schedule.";
 const INDEX_HTML: &[u8] = include_bytes!("../../assets/ui/index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../../assets/ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../../assets/ui/app.js");
@@ -342,8 +345,8 @@ pub struct DesktopApp<S: DownloadStore> {
     last_persist_at: Instant,
     last_speed_sample_at: Instant,
     last_kill_switch_check: Instant,
-    last_schedule_check: Instant,
-    active_schedule_action: Option<ScheduleAction>,
+    next_schedule_check: Option<Instant>,
+    active_schedule_action: ScheduleAction,
     speed_history: VecDeque<u64>,
     detected_interfaces: Vec<NetworkInterfaceInfo>,
     revealed_source_url: Option<String>,
@@ -391,7 +394,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             titles,
         }));
 
-        Self {
+        let mut app = Self {
             service,
             active_section: String::from("all"),
             theme: initial_theme,
@@ -427,13 +430,15 @@ impl<S: DownloadStore> DesktopApp<S> {
             last_persist_at: Instant::now(),
             last_speed_sample_at: Instant::now(),
             last_kill_switch_check: Instant::now(),
-            last_schedule_check: Instant::now(),
-            active_schedule_action: None,
+            next_schedule_check: None,
+            active_schedule_action: ScheduleAction::Allow,
             speed_history: VecDeque::with_capacity(MAX_SPEED_SAMPLES),
             detected_interfaces: Vec::new(),
             revealed_source_url: None,
             event_proxy: None,
-        }
+        };
+        app.refresh_schedule();
+        app
     }
 
     fn set_event_proxy(&mut self, proxy: EventLoopProxy<UserEvent>) {
@@ -462,6 +467,10 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.last_error = Some(format!("Invalid UI command: {err}"));
             }
         }
+        if let Some(err) = self.service.take_storage_error() {
+            self.last_error = Some(err);
+            self.status_message = None;
+        }
     }
 
     fn apply_command(&mut self, cmd: DesktopCommand) {
@@ -473,14 +482,16 @@ impl<S: DownloadStore> DesktopApp<S> {
             DesktopCommand::SetSearch { query } => self.search_query = query,
             DesktopCommand::ToggleTheme => self.toggle_theme(),
             DesktopCommand::SetAutoFetchArtwork { enabled } => {
-                self.auto_fetch_artwork = enabled;
-                self.persist_ui_preferences();
+                if self.edit_ui_preferences(|prefs| prefs.auto_fetch_artwork = enabled) {
+                    self.auto_fetch_artwork = enabled;
+                }
             }
             DesktopCommand::SetSaveDir { path } => {
                 let trimmed = path.trim();
-                if !trimmed.is_empty() {
+                if !trimmed.is_empty()
+                    && self.edit_ui_preferences(|prefs| prefs.save_dir = Some(trimmed.to_owned()))
+                {
                     self.save_dir = trimmed.to_owned();
-                    self.persist_ui_preferences();
                 }
             }
             DesktopCommand::Select { id } => self.selected_id = Some(DownloadId::new(id)),
@@ -515,22 +526,28 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.set_global_upload_limit(RateLimit::bytes_per_sec(bytes_per_sec.unwrap_or(0)));
             }
             DesktopCommand::SetMaxConcurrent { max } => {
-                self.service.set_max_concurrent(max.clamp(1, 16));
-                self.start_next_queued();
+                if self.service.set_max_concurrent(max.clamp(1, 16)) {
+                    self.start_next_queued();
+                }
             }
             DesktopCommand::SetQuotaPolicy {
                 monthly_limit_bytes,
                 auto_pause_on_limit,
             } => self.update_quota_policy(monthly_limit_bytes, auto_pause_on_limit),
             DesktopCommand::ResetQuota => {
-                self.service.reset_quota();
-                self.status_message = Some(String::from("Monthly quota counters reset."));
+                if self.service.reset_quota() {
+                    self.status_message = Some(String::from("Monthly quota counters reset."));
+                }
             }
             DesktopCommand::SetSeedingPolicy { policy } => self.update_seeding_policy(&policy),
             DesktopCommand::AddSchedulePreset { preset } => self.add_schedule_preset(&preset),
-            DesktopCommand::ToggleSchedule { id } => self.service.toggle_schedule(id),
+            DesktopCommand::ToggleSchedule { id } => {
+                let saved = self.service.toggle_schedule(id);
+                self.finish_schedule_edit(saved);
+            }
             DesktopCommand::RemoveSchedule { id } => {
-                self.service.remove_schedule(id);
+                let saved = self.service.remove_schedule(id);
+                self.finish_schedule_edit(saved);
             }
             DesktopCommand::SaveNetworkPolicy {
                 kill_switch_enabled,
@@ -767,47 +784,41 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
-    fn persist_ui_preferences(&mut self) {
-        let theme = match self.theme {
-            ThemeMode::Dark => String::from("dark"),
-            ThemeMode::Light => String::from("light"),
-        };
-        self.service.set_ui_preferences(UiPreferences {
-            theme,
-            save_dir: Some(self.save_dir.clone()),
-            auto_fetch_artwork: self.auto_fetch_artwork,
-            download_limit_bps: *self.rate_limit_tx.borrow(),
-            upload_limit_bps: self.upload_limit_bps,
-        });
+    fn edit_ui_preferences(&mut self, edit: impl FnOnce(&mut UiPreferences)) -> bool {
+        // Runtime caps and the resolved default folder are not user preferences.
+        let mut prefs = self.service.ui_preferences().clone();
+        edit(&mut prefs);
+        if self.service.set_ui_preferences(prefs) {
+            true
+        } else {
+            self.last_error = self.service.take_storage_error();
+            false
+        }
     }
 
     /// Updates the global HTTP + BitTorrent download rate limit (`bytes/sec`, `0` = unlimited).
     pub fn set_global_rate_limit(&mut self, limit: RateLimit) {
-        let opt = limit.as_option();
-        self.rate_limit_tx.send_replace(opt);
-        if let Some(adapter) = self.torrent_adapter.get() {
-            adapter.set_download_limit(opt);
+        if self.edit_ui_preferences(|prefs| prefs.download_limit_bps = limit.as_option()) {
+            self.apply_effective_limits();
         }
-        self.persist_ui_preferences();
     }
 
     /// Updates the global BitTorrent upload rate limit (`bytes/sec`, `0` = unlimited).
     pub fn set_global_upload_limit(&mut self, limit: RateLimit) {
-        let opt = limit.as_option();
-        self.upload_limit_bps = opt;
-        if let Some(adapter) = self.torrent_adapter.get() {
-            adapter.set_upload_limit(opt);
+        if self.edit_ui_preferences(|prefs| prefs.upload_limit_bps = limit.as_option()) {
+            self.apply_effective_limits();
         }
-        self.persist_ui_preferences();
     }
 
     /// Toggles between [`ThemeMode::Dark`] and [`ThemeMode::Light`].
     pub fn toggle_theme(&mut self) {
-        self.theme = match self.theme {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
+        let (theme, name) = match self.theme {
+            ThemeMode::Dark => (ThemeMode::Light, "light"),
+            ThemeMode::Light => (ThemeMode::Dark, "dark"),
         };
-        self.persist_ui_preferences();
+        if self.edit_ui_preferences(|prefs| prefs.theme = name.to_owned()) {
+            self.theme = theme;
+        }
     }
 
     /// Appends one aggregate download speed sample (`bytes/sec`) to the 40-sample ring buffer.
@@ -852,59 +863,90 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// Applies runtime speed caps without overwriting the user's persisted [`UiPreferences`] so
     /// leaving a `Limited` window restores the user's own limits automatically.
     pub fn enforce_schedule_at(&mut self, weekday: Weekday, time: LocalTime) {
-        let action = self.service.evaluate_schedule(weekday, time);
-        if self.active_schedule_action == Some(action) && action != ScheduleAction::Pause {
-            return;
-        }
-        match action {
-            ScheduleAction::Pause => {
-                if !self.active_cancels.is_empty() {
-                    self.pause_all_active();
-                    self.status_message =
-                        Some(String::from("Transfers paused by active schedule."));
-                }
+        self.active_schedule_action = self.service.evaluate_schedule(weekday, time);
+        if self.active_schedule_action == ScheduleAction::Pause {
+            if self.has_active_transfers() {
+                self.pause_all_active();
+                self.status_message = Some(SCHEDULE_PAUSE_MESSAGE.to_owned());
             }
+        } else if self.status_message.as_deref() == Some(SCHEDULE_PAUSE_MESSAGE) {
+            self.status_message = None;
+        }
+        self.apply_effective_limits();
+    }
+
+    fn apply_effective_limits(&mut self) {
+        let prefs = self.service.ui_preferences();
+        let (down, up) = match self.active_schedule_action {
             ScheduleAction::Limited {
                 download_bps,
                 upload_bps,
-            } => {
-                let prefs = self.service.ui_preferences();
-                let eff_down = min_optional_limit(prefs.download_limit_bps, download_bps);
-                let eff_up = min_optional_limit(prefs.upload_limit_bps, upload_bps);
-                self.rate_limit_tx.send_replace(eff_down);
-                self.upload_limit_bps = eff_up;
-                if let Some(adapter) = self.torrent_adapter.get() {
-                    adapter.set_rate_limits(eff_down, eff_up);
-                }
+            } => (
+                min_optional_limit(prefs.download_limit_bps, download_bps),
+                min_optional_limit(prefs.upload_limit_bps, upload_bps),
+            ),
+            ScheduleAction::Allow | ScheduleAction::Pause => {
+                (prefs.download_limit_bps, prefs.upload_limit_bps)
             }
-            ScheduleAction::Allow => {
-                if matches!(
-                    self.active_schedule_action,
-                    Some(ScheduleAction::Limited { .. })
-                ) {
-                    let prefs = self.service.ui_preferences();
-                    self.rate_limit_tx.send_replace(prefs.download_limit_bps);
-                    self.upload_limit_bps = prefs.upload_limit_bps;
-                    if let Some(adapter) = self.torrent_adapter.get() {
-                        adapter.set_rate_limits(prefs.download_limit_bps, prefs.upload_limit_bps);
-                    }
-                }
-            }
+        };
+        if *self.rate_limit_tx.borrow() == down && self.upload_limit_bps == up {
+            return;
         }
-        self.active_schedule_action = Some(action);
+        self.rate_limit_tx.send_replace(down);
+        self.upload_limit_bps = up;
+        if let Some(adapter) = self.torrent_adapter.get() {
+            adapter.set_rate_limits(down, up);
+        }
     }
 
-    /// Drains background transfer/telemetry events and enforces periodic policies while active.
+    fn refresh_schedule(&mut self) {
+        self.next_schedule_check = self
+            .service
+            .schedules()
+            .iter()
+            .any(|rule| rule.enabled)
+            .then(|| Instant::now() + SCHEDULE_CHECK_INTERVAL);
+        if self.next_schedule_check.is_none()
+            && self.active_schedule_action == ScheduleAction::Allow
+        {
+            return;
+        }
+        if let Some((weekday, time)) = schedule_time(chrono::Local::now().fixed_offset()) {
+            self.enforce_schedule_at(weekday, time);
+        } else {
+            self.last_error = Some(String::from("Invalid local time for schedule evaluation."));
+        }
+    }
+
+    fn schedule_allows_start(&mut self) -> bool {
+        self.refresh_schedule();
+        if self.active_schedule_action == ScheduleAction::Pause {
+            self.status_message = Some(SCHEDULE_PAUSE_MESSAGE.to_owned());
+            return false;
+        }
+        true
+    }
+
+    fn event_loop_control_flow(&self) -> ControlFlow {
+        if self.has_active_transfers() {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
+        } else if let Some(deadline) = self.next_schedule_check {
+            ControlFlow::WaitUntil(deadline)
+        } else {
+            ControlFlow::Wait
+        }
+    }
+
+    /// Drains worker events and checks enabled schedules even when the queue is idle.
     pub fn tick_background(&mut self) -> bool {
         let mut changed = self.drain_transfer_events();
-        if !self.service.schedules().is_empty()
-            && self.last_schedule_check.elapsed() >= Duration::from_secs(30)
+        if self
+            .next_schedule_check
+            .is_some_and(|due| Instant::now() >= due)
         {
-            self.last_schedule_check = Instant::now();
-            if let Some((weekday, time)) = current_utc_weekday_and_time() {
-                self.enforce_schedule_at(weekday, time);
-                changed = true;
-            }
+            let previous = self.active_schedule_action;
+            self.refresh_schedule();
+            changed |= previous != self.active_schedule_action;
         }
         if !self.active_cancels.is_empty() {
             if self.last_speed_sample_at.elapsed() >= Duration::from_secs(1) {
@@ -1414,6 +1456,9 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn start_task(&mut self, id: DownloadId) {
+        if !self.schedule_allows_start() {
+            return;
+        }
         if self.service.network_policy().kill_switch_enabled
             && let KillSwitchDecision::Block { reason } = self
                 .service
@@ -1684,9 +1729,10 @@ impl<S: DownloadStore> DesktopApp<S> {
         let mut policy = self.service.quota_policy().clone();
         policy.monthly_limit_bytes = monthly_limit_bytes;
         policy.auto_pause_on_limit = auto_pause_on_limit;
-        self.service.set_quota_policy(policy);
-        self.enforce_quota_policy();
-        self.status_message = Some(String::from("Quota policy updated."));
+        if self.service.set_quota_policy(policy) {
+            self.enforce_quota_policy();
+            self.status_message = Some(String::from("Quota policy updated."));
+        }
     }
 
     fn update_seeding_policy(&mut self, raw: &str) {
@@ -1698,52 +1744,50 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.service.set_seeding_policy(policy);
     }
 
-    fn add_schedule_preset(&mut self, preset: &str) {
-        match preset {
-            "night_owl" => {
-                if let (Some(start), Some(end)) = (LocalTime::new(23, 0), LocalTime::new(6, 0)) {
-                    self.service.add_schedule(ScheduleRule {
-                        id: 0,
-                        name: String::from("Night Owl"),
-                        enabled: true,
-                        weekdays_mask: ALL_WEEKDAYS,
-                        start,
-                        end,
-                        action: ScheduleAction::Allow,
-                    });
-                }
-            }
-            "work_hours" => {
-                if let (Some(start), Some(end)) = (LocalTime::new(9, 0), LocalTime::new(17, 0)) {
-                    self.service.add_schedule(ScheduleRule {
-                        id: 0,
-                        name: String::from("Work Hours"),
-                        enabled: true,
-                        weekdays_mask: ALL_WEEKDAYS,
-                        start,
-                        end,
-                        action: ScheduleAction::Limited {
-                            download_bps: Some(500 * 1024),
-                            upload_bps: None,
-                        },
-                    });
-                }
-            }
-            "evening_peak" => {
-                if let (Some(start), Some(end)) = (LocalTime::new(19, 0), LocalTime::new(23, 0)) {
-                    self.service.add_schedule(ScheduleRule {
-                        id: 0,
-                        name: String::from("Evening Peak"),
-                        enabled: true,
-                        weekdays_mask: ALL_WEEKDAYS,
-                        start,
-                        end,
-                        action: ScheduleAction::Pause,
-                    });
-                }
-            }
-            _ => {}
+    fn finish_schedule_edit(&mut self, saved: bool) {
+        if saved {
+            self.refresh_schedule();
+        } else {
+            self.last_error = Some(
+                self.service
+                    .take_storage_error()
+                    .unwrap_or_else(|| String::from("Schedule no longer exists.")),
+            );
         }
+    }
+
+    fn add_schedule_preset(&mut self, preset: &str) {
+        let (name, start, end, action) = match preset {
+            "night_owl" => ("Night Owl", 23, 6, ScheduleAction::Allow),
+            "work_hours" => (
+                "Work Hours",
+                9,
+                17,
+                ScheduleAction::Limited {
+                    download_bps: Some(500 * 1024),
+                    upload_bps: None,
+                },
+            ),
+            "evening_peak" => ("Evening Peak", 19, 23, ScheduleAction::Pause),
+            _ => {
+                self.last_error = Some(String::from("Unknown schedule preset."));
+                return;
+            }
+        };
+        let (Some(start), Some(end)) = (LocalTime::new(start, 0), LocalTime::new(end, 0)) else {
+            self.last_error = Some(String::from("Invalid schedule preset hours."));
+            return;
+        };
+        let id = self.service.add_schedule(ScheduleRule {
+            id: 0,
+            name: name.to_owned(),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start,
+            end,
+            action,
+        });
+        self.finish_schedule_edit(id != 0);
     }
 
     fn apply_network_policy(
@@ -2199,12 +2243,6 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
 
     let _web_context = web_context;
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = if app.has_active_transfers() {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
-        } else {
-            ControlFlow::Wait
-        };
-
         match event {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 app.handle_ipc_json(&msg);
@@ -2250,9 +2288,11 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
                 let _ = &_web_context;
                 app.shutdown();
                 *control_flow = ControlFlow::Exit;
+                return;
             }
             _ => {}
         }
+        *control_flow = app.event_loop_control_flow();
     });
 }
 
@@ -2265,24 +2305,18 @@ fn min_optional_limit(user: Option<u64>, schedule: Option<u64>) -> Option<u64> {
     }
 }
 
-fn current_utc_weekday_and_time() -> Option<(Weekday, LocalTime)> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    let days = secs / 86_400;
-    // 1970-01-01 was a Thursday.
-    let weekday = match (days + 3) % 7 {
-        0 => Weekday::Mon,
-        1 => Weekday::Tue,
-        2 => Weekday::Wed,
-        3 => Weekday::Thu,
-        4 => Weekday::Fri,
-        5 => Weekday::Sat,
-        _ => Weekday::Sun,
+fn schedule_time(now: chrono::DateTime<chrono::FixedOffset>) -> Option<(Weekday, LocalTime)> {
+    let weekday = match now.weekday() {
+        chrono::Weekday::Mon => Weekday::Mon,
+        chrono::Weekday::Tue => Weekday::Tue,
+        chrono::Weekday::Wed => Weekday::Wed,
+        chrono::Weekday::Thu => Weekday::Thu,
+        chrono::Weekday::Fri => Weekday::Fri,
+        chrono::Weekday::Sat => Weekday::Sat,
+        chrono::Weekday::Sun => Weekday::Sun,
     };
-    let minutes = ((secs % 86_400) / 60) as u16;
-    LocalTime::from_minutes(minutes).map(|time| (weekday, time))
+    let time = LocalTime::new(now.hour() as u8, now.minute() as u8)?;
+    Some((weekday, time))
 }
 
 fn build_artwork_resolver(
@@ -2420,6 +2454,230 @@ fn pick_torrent_file_dialog() -> Option<PathBuf> {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+    use crate::adapters::InMemoryStore;
+    use crate::adapters::persistence::SqliteStore;
+
+    const LIMITED: ScheduleAction = ScheduleAction::Limited {
+        download_bps: Some(500_000),
+        upload_bps: Some(200_000),
+    };
+
+    fn hour(h: u8) -> LocalTime {
+        LocalTime::new(h, 0).expect("valid hour")
+    }
+
+    fn rule(start: u8, end: u8, action: ScheduleAction) -> ScheduleRule {
+        ScheduleRule {
+            id: 0,
+            name: String::from("Test window"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: hour(start),
+            end: hour(end),
+            action,
+        }
+    }
+
+    fn configured_service<S: DownloadStore>(store: S) -> AppService<S> {
+        let mut service = AppService::new(store);
+        assert!(service.set_ui_preferences(UiPreferences {
+            download_limit_bps: Some(2_000_000),
+            upload_limit_bps: Some(800_000),
+            ..UiPreferences::default()
+        }));
+        service.add_schedule(rule(9, 12, LIMITED));
+        service
+    }
+
+    #[test]
+    fn unrelated_edits_during_a_limit_preserve_user_rates_across_restart() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("biotorrent-schedule-{nanos}"));
+        std::fs::create_dir(&dir).expect("create isolated directory");
+        let path = dir.join("settings.db");
+        let mut app = DesktopApp::new(configured_service(SqliteStore::open(&path).expect("open")));
+        app.enforce_schedule_at(Weekday::Mon, hour(10));
+        app.toggle_theme();
+        app.handle_ipc_json(r#"{"cmd":"set_save_dir","path":"custom"}"#);
+        app.handle_ipc_json(r#"{"cmd":"set_auto_fetch_artwork","enabled":false}"#);
+        assert_eq!(app.snapshot().rate_limit_bps, Some(500_000));
+        drop(app);
+
+        let mut app = DesktopApp::new(AppService::new(SqliteStore::open(&path).expect("reopen")));
+        app.enforce_schedule_at(Weekday::Mon, hour(12));
+        let state = app.snapshot();
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("remove isolated directory");
+        assert_eq!(state.theme, "light");
+        assert_eq!(state.save_dir, "custom");
+        assert!(!state.auto_fetch_artwork);
+        assert_eq!(state.rate_limit_bps, Some(2_000_000));
+        assert_eq!(state.upload_limit_bps, Some(800_000));
+    }
+
+    #[test]
+    fn rate_edits_keep_the_stricter_cap_without_overwriting_the_other_direction() {
+        let mut app = DesktopApp::new(configured_service(InMemoryStore::new()));
+        app.enforce_schedule_at(Weekday::Mon, hour(10));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(3_000_000));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+        assert_eq!(app.service.ui_preferences().upload_limit_bps, Some(800_000));
+        app.set_global_upload_limit(RateLimit::unlimited());
+        assert_eq!(app.upload_limit_bps, Some(200_000));
+        assert_eq!(
+            app.service.ui_preferences().download_limit_bps,
+            Some(3_000_000)
+        );
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(50_000));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(50_000));
+        app.enforce_schedule_at(Weekday::Mon, hour(12));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(50_000));
+        assert_eq!(app.upload_limit_bps, None);
+    }
+
+    #[test]
+    fn pause_between_limited_and_allow_restores_the_user_limits() {
+        let mut app = DesktopApp::new(configured_service(InMemoryStore::new()));
+        app.service
+            .add_schedule(rule(12, 14, ScheduleAction::Pause));
+        app.enforce_schedule_at(Weekday::Mon, hour(11));
+        app.enforce_schedule_at(Weekday::Mon, hour(12));
+        app.enforce_schedule_at(Weekday::Mon, hour(14));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(2_000_000));
+        assert_eq!(app.upload_limit_bps, Some(800_000));
+    }
+
+    #[test]
+    fn removing_the_final_rule_immediately_restores_both_limits() {
+        let mut app = DesktopApp::new(configured_service(InMemoryStore::new()));
+        app.enforce_schedule_at(Weekday::Mon, hour(10));
+        let id = app.service.schedules()[0].id;
+        app.apply_command(DesktopCommand::RemoveSchedule { id });
+        assert!(app.service.schedules().is_empty());
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(2_000_000));
+        assert_eq!(app.upload_limit_bps, Some(800_000));
+    }
+
+    fn all_day_service(action: ScheduleAction) -> AppService<InMemoryStore> {
+        // Two half-open windows cover every minute, independent of the host clock.
+        let mut service = AppService::new(InMemoryStore::new());
+        service.add_schedule(rule(0, 12, action));
+        service.add_schedule(rule(12, 0, action));
+        service
+    }
+
+    #[test]
+    fn startup_and_edits_apply_local_rules_without_waiting_for_a_tick() {
+        let mut app = DesktopApp::new(all_day_service(LIMITED));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+        assert_eq!(app.upload_limit_bps, Some(200_000));
+        for id in [1, 2] {
+            app.apply_command(DesktopCommand::ToggleSchedule { id });
+        }
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
+        assert_eq!(app.upload_limit_bps, None);
+        assert_eq!(app.event_loop_control_flow(), ControlFlow::Wait);
+        for id in [1, 2] {
+            app.apply_command(DesktopCommand::ToggleSchedule { id });
+        }
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+    }
+
+    #[test]
+    fn adding_and_removing_the_first_preset_controls_idle_wakeups() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.handle_ipc_json(r#"{"cmd":"add_schedule_preset","preset":"work_hours"}"#);
+        assert_eq!(app.service.schedules().len(), 1);
+        assert!(matches!(
+            app.event_loop_control_flow(),
+            ControlFlow::WaitUntil(_)
+        ));
+        app.handle_ipc_json(r#"{"cmd":"remove_schedule","id":1}"#);
+        assert_eq!(app.event_loop_control_flow(), ControlFlow::Wait);
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
+    }
+
+    #[test]
+    fn invalid_schedule_edits_report_an_error_without_changing_active_limits() {
+        let mut app = DesktopApp::new(all_day_service(LIMITED));
+        for command in [
+            r#"{"cmd":"add_schedule_preset","preset":"unknown"}"#,
+            r#"{"cmd":"toggle_schedule","id":999}"#,
+            r#"{"cmd":"remove_schedule","id":999}"#,
+        ] {
+            app.handle_ipc_json(command);
+            assert!(app.snapshot().last_error.is_some(), "{command}");
+            assert_eq!(app.service.schedules().len(), 2);
+            assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+            assert_eq!(app.upload_limit_bps, Some(200_000));
+        }
+    }
+
+    #[test]
+    fn idle_controller_wakes_to_follow_enabled_rules() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        assert_eq!(app.event_loop_control_flow(), ControlFlow::Wait);
+        app.service.add_schedule(rule(0, 12, LIMITED));
+        app.service.add_schedule(rule(12, 0, LIMITED));
+        let due = Instant::now();
+        app.next_schedule_check = Some(due);
+        assert_eq!(app.event_loop_control_flow(), ControlFlow::WaitUntil(due));
+        assert!(app.tick_background());
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(500_000));
+        assert_eq!(app.upload_limit_bps, Some(200_000));
+        assert!(!app.has_active_transfers());
+        assert!(app.next_schedule_check.is_some_and(|next| next > due));
+        assert!(!app.tick_background());
+    }
+
+    #[test]
+    fn schedule_clock_uses_the_local_weekday_and_minute_across_offset_changes() {
+        for (timestamp, day, h, m) in [
+            ("2026-12-28T00:15:42+03:00", Weekday::Mon, 0, 15),
+            ("2026-12-27T23:45:59-08:00", Weekday::Sun, 23, 45),
+            // A repeated wall-clock hour on the same day matches the same rule twice.
+            ("2026-11-01T01:30:00-04:00", Weekday::Sun, 1, 30),
+            ("2026-11-01T01:30:00-05:00", Weekday::Sun, 1, 30),
+        ] {
+            let now =
+                chrono::DateTime::parse_from_rfc3339(timestamp).expect("valid offset timestamp");
+            assert_eq!(
+                schedule_time(now),
+                Some((day, LocalTime::new(h, m).expect("valid minute")))
+            );
+        }
+    }
+
+    #[test]
+    fn a_manual_start_rechecks_the_window_before_advancing_the_queue() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_http_download("http://127.0.0.1/test", None)
+            .expect("queue");
+        app.runtime = None;
+        app.service.add_schedule(rule(0, 12, ScheduleAction::Pause));
+        app.service.add_schedule(rule(12, 0, ScheduleAction::Pause));
+        app.apply_command(DesktopCommand::Start { id: id.as_u64() });
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Queued
+        );
+        assert!(!app.has_active_transfers());
+        assert!(
+            app.status_message
+                .as_deref()
+                .is_some_and(|s| s.contains("schedule"))
+        );
     }
 }
 
