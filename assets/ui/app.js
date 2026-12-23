@@ -231,9 +231,10 @@
 
     const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
     const active = isActiveStatus(dl.status);
+    const toggleLabel = active ? "Pause" : "Resume";
     const toggleBtnHtml =
       dl.status !== "Completed"
-        ? `<button class="accent-pill" id="btn-insp-toggle">${active ? "Pause" : "Resume"}</button>`
+        ? `<button class="accent-pill" id="btn-insp-toggle">${toggleLabel}</button>`
         : "";
     const filesHtml = dl.files?.length
         ? `<div class="file-summary-box">
@@ -1070,50 +1071,65 @@
       if (picker) send({ cmd: "pick_local_artwork", id: picker.download_id });
     };
 
+  function handleEscapeKey() {
+    closeContextMenu();
+    closeAddModal();
+    closeRemoveModal();
+    if (state?.artwork_picker) send({ cmd: "close_artwork_picker" });
+    if (state?.pending_torrent) send({ cmd: "cancel_pending_torrent" });
+  }
+
+  function handleCtrlShortcut(e) {
+    const key = e.key.toLowerCase();
+    if (key === "n") {
+      e.preventDefault();
+      openAddModal();
+      return true;
+    }
+    if (key === "o") {
+      e.preventDefault();
+      send({ cmd: "browse_torrent" });
+      return true;
+    }
+    if (key === "f") {
+      e.preventDefault();
+      document.getElementById("search-input").focus();
+      return true;
+    }
+    return false;
+  }
+
+  function handleSelectedDownloadKey(e) {
+    if (!state?.selected_id) return;
+    const dl = state.downloads.find((d) => d.id === state.selected_id);
+    if (!dl) return;
+    if (e.key === " ") {
+      e.preventDefault();
+      const canPause = ["Downloading", "Checking", "Queued"].includes(dl.status);
+      const canStart = ["Paused", "Stopped", "Failed"].includes(dl.status);
+      if (canPause) send({ cmd: "pause", id: dl.id });
+      else if (canStart) send({ cmd: "start", id: dl.id });
+    } else if (e.key === "Delete") {
+      e.preventDefault();
+      openRemoveModal(dl.id, dl.name);
+    }
+  }
+
+  function handleGlobalKeydown(e) {
+    if (e.key === "Escape") {
+      handleEscapeKey();
+      return;
+    }
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if ((e.ctrlKey || e.metaKey) && handleCtrlShortcut(e)) return;
+    handleSelectedDownloadKey(e);
+  }
+
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#context-menu")) closeContextMenu();
     });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        closeContextMenu();
-        closeAddModal();
-        closeRemoveModal();
-        if (state?.artwork_picker) send({ cmd: "close_artwork_picker" });
-        if (state?.pending_torrent) send({ cmd: "cancel_pending_torrent" });
-        return;
-      }
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        openAddModal();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
-        e.preventDefault();
-        send({ cmd: "browse_torrent" });
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        document.getElementById("search-input").focus();
-        return;
-      }
-      if (!state?.selected_id) return;
-      const dl = state.downloads.find((d) => d.id === state.selected_id);
-      if (!dl) return;
-      if (e.key === " ") {
-        e.preventDefault();
-        if (dl.status === "Downloading" || dl.status === "Checking" || dl.status === "Queued") {
-          send({ cmd: "pause", id: dl.id });
-        } else if (dl.status === "Paused" || dl.status === "Stopped" || dl.status === "Failed") {
-          send({ cmd: "start", id: dl.id });
-        }
-      } else if (e.key === "Delete") {
-        e.preventDefault();
-        openRemoveModal(dl.id, dl.name);
-      }
-    });
+    document.addEventListener("keydown", handleGlobalKeydown);
   }
 
   document.addEventListener("DOMContentLoaded", () => {
