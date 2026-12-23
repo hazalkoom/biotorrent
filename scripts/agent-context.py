@@ -37,6 +37,85 @@ def resolve_repo_output(root: Path, raw_output: Path) -> Path:
     return resolved_out
 
 
+def append_diff_sections(lines: list[str], base_ref: str, max_diff_lines: int) -> None:
+    diff_stat = run_git("diff", "--stat", f"{base_ref}...HEAD", check=False)
+    changed = run_git("diff", "--name-status", f"{base_ref}...HEAD", check=False)
+    committed_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, f"{base_ref}...HEAD", check=False)
+    staged_diff = run_git("diff", "--cached", "--no-ext-diff", UNIFIED_DIFF, check=False)
+    unstaged_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, check=False)
+    lines += [
+        "## Change summary versus base",
+        TEXT_FENCE,
+        diff_stat or "(no committed diff)",
+        "```",
+        "",
+        "## Changed paths",
+        TEXT_FENCE,
+        changed or "(none in committed branch diff)",
+        "```",
+    ]
+    remaining = max(0, max_diff_lines)
+    for title, diff_text in (
+        ("Committed branch diff", committed_diff),
+        ("Staged worktree diff", staged_diff),
+        ("Unstaged worktree diff", unstaged_diff),
+    ):
+        diff_lines = diff_text.splitlines()
+        capped = diff_lines[:remaining]
+        remaining -= len(capped)
+        lines += ["", f"## {title}", "```diff", *capped, "```"]
+        if len(diff_lines) > len(capped):
+            lines += [f"Diff truncated; remaining lines omitted from this report: {len(diff_lines) - len(capped)}."]
+        if remaining <= 0:
+            lines += ["", "Maximum diff line budget reached; inspect the actual Git diffs and relevant source/test files directly."]
+            break
+
+
+def build_report(base_ref: str, max_diff_lines: int) -> tuple[Path, str]:
+    root = Path(run_git("rev-parse", "--show-toplevel"))
+    branch = run_git("branch", "--show-current")
+    status = run_git("status", "--short", "--branch")
+    files = run_git("ls-files")
+    recent = run_git("log", "-8", "--oneline", "--decorate", check=False)
+    base_exists = (
+        subprocess.run(["git", "rev-parse", "--verify", "--", base_ref], capture_output=True).returncode
+        == 0
+    )
+    lines: list[str] = [
+        "# Agent context report",
+        "",
+        f"Repository: `{root}`",
+        f"Branch: `{branch or '(detached HEAD)'}`",
+        f"Base: `{base_ref}` ({'available' if base_exists else 'not available'})",
+        "",
+        "## Working tree",
+        TEXT_FENCE,
+        status or "(clean)",
+        "```",
+        "",
+        "## Recent commits",
+        TEXT_FENCE,
+        recent or "(none)",
+        "```",
+        "",
+        "## Tracked file inventory",
+        TEXT_FENCE,
+        files or "(no tracked files)",
+        "```",
+        "",
+    ]
+    if base_exists:
+        append_diff_sections(lines, base_ref, max_diff_lines)
+    else:
+        lines += ["Base ref unavailable. Fetch the remote base or pass a valid `--base` ref to include a branch diff."]
+    lines += [
+        "",
+        "> This report is an index, not proof of understanding. Read AGENTS.md, the relevant docs, source, tests, call sites and history before editing.",
+        "",
+    ]
+    return root, "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="origin/main", help="Base ref for diff (default: origin/main)")
@@ -46,81 +125,7 @@ def main() -> int:
 
     try:
         base_ref = validate_git_ref(args.base)
-        root = Path(run_git("rev-parse", "--show-toplevel"))
-        branch = run_git("branch", "--show-current")
-        status = run_git("status", "--short", "--branch")
-        files = run_git("ls-files")
-        recent = run_git("log", "-8", "--oneline", "--decorate", check=False)
-        base_exists = (
-            subprocess.run(["git", "rev-parse", "--verify", "--", base_ref], capture_output=True).returncode
-            == 0
-        )
-
-        lines: list[str] = [
-            "# Agent context report",
-            "",
-            f"Repository: `{root}`",
-            f"Branch: `{branch or '(detached HEAD)'}`",
-            f"Base: `{base_ref}` ({'available' if base_exists else 'not available'})",
-            "",
-            "## Working tree",
-            TEXT_FENCE,
-            status or "(clean)",
-            "```",
-            "",
-            "## Recent commits",
-            TEXT_FENCE,
-            recent or "(none)",
-            "```",
-            "",
-            "## Tracked file inventory",
-            TEXT_FENCE,
-            files or "(no tracked files)",
-            "```",
-            "",
-        ]
-
-        if base_exists:
-            diff_stat = run_git("diff", "--stat", f"{base_ref}...HEAD", check=False)
-            changed = run_git("diff", "--name-status", f"{base_ref}...HEAD", check=False)
-            committed_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, f"{base_ref}...HEAD", check=False)
-            staged_diff = run_git("diff", "--cached", "--no-ext-diff", UNIFIED_DIFF, check=False)
-            unstaged_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, check=False)
-            lines += [
-                "## Change summary versus base",
-                TEXT_FENCE,
-                diff_stat or "(no committed diff)",
-                "```",
-                "",
-                "## Changed paths",
-                TEXT_FENCE,
-                changed or "(none in committed branch diff)",
-                "```",
-            ]
-            remaining = max(0, args.max_diff_lines)
-            for title, diff_text in (
-                ("Committed branch diff", committed_diff),
-                ("Staged worktree diff", staged_diff),
-                ("Unstaged worktree diff", unstaged_diff),
-            ):
-                diff_lines = diff_text.splitlines()
-                capped = diff_lines[:remaining]
-                remaining -= len(capped)
-                lines += ["", f"## {title}", "```diff", *capped, "```"]
-                if len(diff_lines) > len(capped):
-                    lines += [f"Diff truncated; remaining lines omitted from this report: {len(diff_lines) - len(capped)}."]
-                if remaining <= 0:
-                    lines += ["", "Maximum diff line budget reached; inspect the actual Git diffs and relevant source/test files directly."]
-                    break
-        else:
-            lines += ["Base ref unavailable. Fetch the remote base or pass a valid `--base` ref to include a branch diff."]
-
-        lines += [
-            "",
-            "> This report is an index, not proof of understanding. Read AGENTS.md, the relevant docs, source, tests, call sites and history before editing.",
-            "",
-        ]
-        report = "\n".join(lines)
+        root, report = build_report(base_ref, args.max_diff_lines)
         if args.output:
             out_path = resolve_repo_output(root, args.output)
             out_path.write_text(report, encoding="utf-8")

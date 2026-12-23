@@ -35,33 +35,36 @@ def strip_code_fences(text: str) -> str:
     return re.sub(r"```.*?```", "", text, flags=re.DOTALL)
 
 
-def main() -> int:
-    failures: list[str] = []
-    for rel in REQUIRED:
-        if not (ROOT / rel).is_file():
-            failures.append(f"Missing required file: {rel}")
-
+def validate_markdown_file(md: Path, root: Path, failures: list[str]) -> int:
     checked = 0
-    for md in ROOT.rglob("*.md"):
-        if any(part in {".git", "target", "dist"} for part in md.parts):
+    resolved_root = root.resolve()
+    text = strip_code_fences(md.read_text(encoding="utf-8"))
+    for raw_target in LINK_RE.findall(text):
+        target = raw_target.strip().split()[0].strip("<>")
+        if not target or re.match(r"^(https?://|mailto:|#)", target, flags=re.I):
             continue
-        text = strip_code_fences(md.read_text(encoding="utf-8"))
-        for raw_target in LINK_RE.findall(text):
-            target = raw_target.strip().split()[0].strip("<>")
-            if not target or re.match(r"^(https?://|mailto:|#)", target, flags=re.I):
-                continue
-            path_part = target.split("#", 1)[0].split("?", 1)[0]
-            if not path_part:
-                continue
-            checked += 1
-            target_path = (md.parent / path_part).resolve()
-            try:
-                target_path.relative_to(ROOT.resolve())
-            except ValueError:
-                failures.append(f"Link escapes repository: {md.relative_to(ROOT)} -> {target}")
-                continue
-            if not target_path.exists():
-                failures.append(f"Broken local link: {md.relative_to(ROOT)} -> {target}")
+        path_part = target.split("#", 1)[0].split("?", 1)[0]
+        if not path_part:
+            continue
+        checked += 1
+        target_path = (md.parent / path_part).resolve()
+        try:
+            target_path.relative_to(resolved_root)
+        except ValueError:
+            failures.append(f"Link escapes repository: {md.relative_to(root)} -> {target}")
+            continue
+        if not target_path.exists():
+            failures.append(f"Broken local link: {md.relative_to(root)} -> {target}")
+    return checked
+
+
+def main() -> int:
+    failures = [f"Missing required file: {rel}" for rel in REQUIRED if not (ROOT / rel).is_file()]
+    checked = sum(
+        validate_markdown_file(md, ROOT, failures)
+        for md in ROOT.rglob("*.md")
+        if not any(part in {".git", "target", "dist"} for part in md.parts)
+    )
 
     if failures:
         print("Documentation validation FAILED:")
