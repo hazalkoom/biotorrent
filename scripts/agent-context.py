@@ -43,7 +43,7 @@ def append_diff_sections(lines: list[str], base_ref: str, max_diff_lines: int) -
     committed_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, f"{base_ref}...HEAD", check=False)
     staged_diff = run_git("diff", "--cached", "--no-ext-diff", UNIFIED_DIFF, check=False)
     unstaged_diff = run_git("diff", "--no-ext-diff", UNIFIED_DIFF, check=False)
-    lines += [
+    lines.extend([
         "## Change summary versus base",
         TEXT_FENCE,
         diff_stat or "(no committed diff)",
@@ -53,7 +53,7 @@ def append_diff_sections(lines: list[str], base_ref: str, max_diff_lines: int) -
         TEXT_FENCE,
         changed or "(none in committed branch diff)",
         "```",
-    ]
+    ])
     remaining = max(0, max_diff_lines)
     for title, diff_text in (
         ("Committed branch diff", committed_diff),
@@ -63,11 +63,11 @@ def append_diff_sections(lines: list[str], base_ref: str, max_diff_lines: int) -
         diff_lines = diff_text.splitlines()
         capped = diff_lines[:remaining]
         remaining -= len(capped)
-        lines += ["", f"## {title}", "```diff", *capped, "```"]
+        lines.extend(["", f"## {title}", "```diff", *capped, "```"])
         if len(diff_lines) > len(capped):
-            lines += [f"Diff truncated; remaining lines omitted from this report: {len(diff_lines) - len(capped)}."]
+            lines.append(f"Diff truncated; remaining lines omitted from this report: {len(diff_lines) - len(capped)}.")
         if remaining <= 0:
-            lines += ["", "Maximum diff line budget reached; inspect the actual Git diffs and relevant source/test files directly."]
+            lines.extend(["", "Maximum diff line budget reached; inspect the actual Git diffs and relevant source/test files directly."])
             break
 
 

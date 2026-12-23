@@ -1071,6 +1071,12 @@
       if (picker) send({ cmd: "pick_local_artwork", id: picker.download_id });
     };
 
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#context-menu")) closeContextMenu();
+    });
+    document.addEventListener("keydown", handleGlobalKeydown);
+  }
+
   function handleEscapeKey() {
     closeContextMenu();
     closeAddModal();
@@ -1124,12 +1130,6 @@
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if ((e.ctrlKey || e.metaKey) && handleCtrlShortcut(e)) return;
     handleSelectedDownloadKey(e);
-  }
-
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest("#context-menu")) closeContextMenu();
-    });
-    document.addEventListener("keydown", handleGlobalKeydown);
   }
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -635,25 +635,24 @@ async fn read_next_chunk(
     stall_timeout: Duration,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> ChunkStep<impl AsRef<[u8]> + use<>> {
-    loop {
+    let chunk_step = loop {
         if *cancel_rx.borrow() {
             return ChunkStep::Canceled;
         }
-        let chunk_step = tokio::select! {
+        tokio::select! {
             _ = cancel_rx.changed() => {
                 if *cancel_rx.borrow() {
                     return ChunkStep::Canceled;
                 }
-                continue;
             }
-            timed = tokio::time::timeout(stall_timeout, response.chunk()) => timed,
-        };
-        return match chunk_step {
-            Err(_) => ChunkStep::Stalled,
-            Ok(Ok(Some(chunk))) => ChunkStep::Chunk(chunk),
-            Ok(Ok(None)) => ChunkStep::Eof,
-            Ok(Err(err)) => ChunkStep::StreamErr(err),
-        };
+            timed = tokio::time::timeout(stall_timeout, response.chunk()) => break timed,
+        }
+    };
+    match chunk_step {
+        Err(_) => ChunkStep::Stalled,
+        Ok(Ok(Some(chunk))) => ChunkStep::Chunk(chunk),
+        Ok(Ok(None)) => ChunkStep::Eof,
+        Ok(Err(err)) => ChunkStep::StreamErr(err),
     }
 }
 
