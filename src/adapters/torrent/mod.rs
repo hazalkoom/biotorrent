@@ -48,9 +48,9 @@ pub struct TorrentStatsSnapshot {
     pub bytes_done: u64,
     /// Total expected payload bytes.
     pub bytes_total: u64,
-    /// Cumulative network bytes fetched over peer connections during this session.
+    /// Bytes fetched during this torrent's current live run. Resets on pause and resume.
     pub fetched_bytes: u64,
-    /// Cumulative payload bytes uploaded to peers during this session.
+    /// Bytes uploaded during this torrent's current live run. Resets on pause and resume.
     pub uploaded_bytes: u64,
     /// True while verifying existing payload pieces on disk before transferring.
     pub is_checking: bool,
@@ -570,6 +570,23 @@ impl TorrentAdapter {
         self.set_upload_limit(up_bps);
     }
 
+    /// Returns cumulative peer payload bytes as `(downloaded, uploaded)` for this session.
+    ///
+    /// Totals include seeding and survive torrent pauses, resumes and removals. Only
+    /// creating a new session resets them. Verifying files on disk adds no traffic.
+    pub fn session_payload_bytes(&self) -> (u64, u64) {
+        let counters = self.session.stats_snapshot().counters;
+        (counters.fetched_bytes, counters.uploaded_bytes)
+    }
+
+    /// Requests shutdown of a retired session and its background tasks across all clones.
+    ///
+    /// Cancellation is irreversible and idempotent. This returns without waiting for
+    /// the tasks to finish. Use [`Self::pause`] for a transfer that can be resumed.
+    pub fn cancel_session(&self) {
+        self.session.cancellation_token().cancel();
+    }
+
     /// Returns a point-in-time [`TorrentStatsSnapshot`] for `id`, if managed by the session.
     pub fn stats_snapshot(&self, id: DownloadId) -> Option<TorrentStatsSnapshot> {
         let rqbit_id = self.lookup_id(id)?;
@@ -867,8 +884,20 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
+        // librqbit passes an empty path for a torrent's own root, but our storage
+        // writes directly into the user's shared download directory.
+        if path.as_os_str().is_empty() {
+            return Ok(());
+        }
         let full_path = self.output_folder.join(path);
-        let _ = std::fs::remove_dir(full_path);
+        if let Err(err) = std::fs::remove_dir(full_path)
+            && !matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            )
+        {
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -932,5 +961,60 @@ impl SelectiveFilesystemStorage {
             file.write_all(buf)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, SelectiveFilesystemStorage, TorrentAdapter, TorrentStorage};
+
+    #[test]
+    fn selective_cleanup_removes_only_empty_subdirectories() {
+        let root =
+            std::env::temp_dir().join(format!("rustorrent-storage-cleanup-{}", std::process::id()));
+        std::fs::create_dir(&root).expect("create test directory");
+        let storage = SelectiveFilesystemStorage {
+            output_folder: root.clone(),
+            selected_files: Default::default(),
+            file_paths: Default::default(),
+            slots: Default::default(),
+        };
+        let season = Path::new("season");
+        let sibling = season.join("other.txt");
+        std::fs::create_dir(root.join(season)).expect("create season directory");
+        std::fs::write(root.join(&sibling), b"keep").expect("write sibling");
+
+        storage.remove_directory_if_empty(season).expect("nonempty");
+        assert!(storage.remove_directory_if_empty(&sibling).is_err());
+        assert_eq!(
+            std::fs::read(root.join(&sibling)).expect("read sibling"),
+            b"keep"
+        );
+
+        std::fs::remove_file(root.join(sibling)).expect("remove sibling");
+        storage.remove_directory_if_empty(season).expect("empty");
+        assert!(!root.join(season).exists());
+        storage.remove_directory_if_empty(season).expect("missing");
+        std::fs::remove_dir(root).expect("clean up fixture");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_retired_session_signals_its_children_across_clones() {
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .expect("create session");
+        let child = adapter.session.cancellation_token().child_token();
+        assert!(!child.is_cancelled());
+
+        adapter.clone().cancel_session();
+        assert!(child.is_cancelled());
+        adapter.cancel_session();
+        assert!(adapter.session.cancellation_token().is_cancelled());
+
+        let replacement = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .expect("create replacement");
+        assert!(!replacement.session.cancellation_token().is_cancelled());
+        assert_eq!(replacement.session_payload_bytes(), (0, 0));
     }
 }

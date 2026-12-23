@@ -58,6 +58,7 @@ async fn local_session_adds_pauses_resumes_and_removes_synthetic_torrent() {
     let adapter = TorrentAdapter::new(out_dir, true)
         .await
         .expect("create local session");
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
 
     let id = DownloadId::new(1);
     let meta = adapter
@@ -73,9 +74,11 @@ async fn local_session_adds_pauses_resumes_and_removes_synthetic_torrent() {
 
     adapter.pause(id).await.expect("pause");
     adapter.resume(id).await.expect("resume");
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
     adapter.remove(id, false).await.expect("remove");
 
     assert!(adapter.stats_snapshot(id).is_none());
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -140,6 +143,32 @@ async fn only_files_does_not_create_unselected_files_on_disk() {
 
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn deleting_last_selected_file_keeps_the_shared_output_directory() {
+    let dir = temp_torrent_dir("delete-selective");
+    let out_dir = dir.join("out");
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+    let torrent_path = dir.join("season.torrent");
+    std::fs::write(&torrent_path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add selective torrent");
+    assert!(out_dir.join("episode1.mkv").exists());
+
+    adapter.remove(id, true).await.expect("delete files");
+
+    assert!(
+        out_dir.is_dir(),
+        "the shared download directory must survive"
+    );
+    assert_eq!(std::fs::read_dir(&out_dir).expect("list output").count(), 0);
+    std::fs::remove_dir_all(dir).expect("clean up fixture");
 }
 
 #[tokio::test]
@@ -210,6 +239,7 @@ async fn reopening_session_resumes_existing_bytes_on_disk_without_redownloading(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(finished, "librqbit should verify existing bytes on disk");
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
 
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
