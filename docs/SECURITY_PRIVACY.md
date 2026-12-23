@@ -49,7 +49,7 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 
 - Remote server disabled by default and binds to loopback by default.
 - LAN exposure requires an explicit opt-in and authenticated token.
-- Remote API bearer tokens are generated once and kept in an owner-only (`0600`) credential file next to the database so tokens survive restarts; they are not reprinted on every startup and are shown only on first provisioning or when `--remote-print-tokens` is passed explicitly. An OS-keychain-backed credential store is the intended upgrade path.
+- Remote API bearer tokens are generated once and stored solely in an owner-only (`0600`) credential file next to the database so tokens survive restarts; raw tokens and credential file paths are never printed to stdout/stderr logs. An OS-keychain-backed credential store is the intended upgrade path.
 - Revoke tokens, separate read-only vs control permissions, rate-limit login/token attempts and reject oversized requests.
 - Use TLS on untrusted networks; preferred first internet-access path is a VPN or user-managed reverse proxy.
 - Do not expose a public unauthenticated endpoint or build a cloud relay without a separate threat model and security review.

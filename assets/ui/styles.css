@@ -1028,8 +1028,8 @@ html, body {
   color: var(--accent-bright);
 }
 .ctx-item.danger:hover {
-  background: rgba(185, 28, 28, 0.25);
-  color: #fca5a5;
+  background: #b91c1c;
+  color: #ffffff;
 }
 .ctx-item:disabled,
 .ctx-item:disabled:hover {
