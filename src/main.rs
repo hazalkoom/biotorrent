@@ -34,7 +34,7 @@ use tokio::sync::{mpsc, watch};
 
 fn main() -> ExitCode {
     if let Err(err) = run() {
-        eprintln!("rustorrent error: {err}");
+        eprintln!("biotorrent error: {err}");
         let paths = AppPaths::resolve();
         let _ = std::fs::create_dir_all(&paths.data_dir);
         let _ = std::fs::write(paths.data_dir.join("startup-error.log"), &err);
@@ -331,7 +331,7 @@ fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
     runtime.block_on(async move {
         let mut handle = start_remote_server(&config, state).await?;
         eprintln!(
-            "Rustorrent LAN Remote listening on http://{}",
+            "BioTorrent LAN Remote listening on http://{}",
             handle.local_addr
         );
         if newly_provisioned {

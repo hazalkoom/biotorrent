@@ -12,7 +12,7 @@
 - **Interactive `.torrent` File Picker** — Inspects `.torrent` metadata locally before starting, shows the real torrent name and info-hash, lets you pick specific files/episodes, and **never creates 0-byte placeholder files** on disk for unchecked files.
 - **SQLite Persistence & Crash Recovery** — Automatically saves tasks, priorities, resume metadata, bandwidth quotas, and schedules to SQLite and recovers interrupted transfers safely on restart.
 - **Queue, Speed Caps, Quotas & Schedules** — Set concurrency and rate limits, get quota warnings, and pause or limit transfers on a local schedule.
-- **Browser Integration** — Firefox & Chromium WebExtension (`browser-extension/`) with an explicit **Download with Rustorrent** context menu communicating over bounded Native Messaging (`--native-host`).
+- **Browser Integration** — Firefox & Chromium WebExtension (`browser-extension/`) with an explicit **Download with BioTorrent** context menu communicating over bounded Native Messaging (`--native-host`).
 - **Opt-In LAN Remote Management** — Disabled by default; `--remote-api` starts a local/LAN web UI and REST API secured by constant-time Bearer tokens (`ReadOnly` and `Control` scopes), instant revocation, and rate limiting.
 - **Cross-Platform** — Builds and runs on **Windows 10/11**, **Linux (Fedora / X11 & Wayland)**, and **macOS**.
 

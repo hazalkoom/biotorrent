@@ -74,7 +74,7 @@ The goal is many small releases and meaningful commits. Each milestone is a vert
 
 ## 0.0.9 — Browser extension
 
-- WebExtension with explicit “Download with Rustorrent” action.
+- WebExtension with explicit “Download with BioTorrent” action.
 - Native Messaging host, browser-specific manifests and secure local IPC.
 - Firefox, Chrome/Chromium, Brave and Edge compatibility tests where available.
 

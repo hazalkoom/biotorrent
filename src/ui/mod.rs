@@ -20,7 +20,7 @@ pub fn render_summary(downloads: &[Download]) -> String {
         return String::from("No downloads in queue.");
     }
 
-    let mut out = String::from("Rustorrent downloads:\n");
+    let mut out = String::from("BioTorrent downloads:\n");
     for dl in downloads {
         let total = match dl.bytes_total() {
             Some(bytes) => format!("{bytes} B"),

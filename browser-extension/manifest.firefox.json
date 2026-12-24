@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Rustorrent",
+  "name": "BioTorrent",
   "version": "0.1.0",
-  "description": "Explicitly send HTTP, HTTPS, and magnet links to Rustorrent.",
+  "description": "Explicitly send HTTP, HTTPS, and magnet links to BioTorrent.",
   "permissions": ["contextMenus", "nativeMessaging"],
   "background": {
     "scripts": ["src/background.js"]

@@ -33,7 +33,7 @@ Use temporary directories and local-only fixtures:
 
 ### GUI component tests
 
-Use `egui_kittest` (if egui is selected) to verify accessible labels and user interactions:
+Use `UiBridge` / `DesktopApp` IPC snapshot tests and `node --check` to verify accessible labels and user interactions:
 - Adding a URL/torrent.
 - Changing tabs/screens.
 - Pause/resume/remove confirmation.
@@ -98,7 +98,7 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 - `cargo test` initially; `cargo-nextest` for faster/reliable orchestration when the test suite grows. Nextest does not run doctests; run `cargo test --doc` separately.
 - `tempfile` for isolated filesystem tests.
 - `proptest` for properties.
-- `egui_kittest` for egui component interaction tests.
+- `UiBridge` / `DesktopApp` IPC tests for WebView (`tao` + `wry`) interaction and state snapshots.
 - `cargo-llvm-cov` for coverage reports.
 - `cargo-mutants` for mutation testing of high-risk pure logic.
 - `cargo-fuzz` for parser and boundary fuzzing on supported Unix-like CI/nightly jobs.

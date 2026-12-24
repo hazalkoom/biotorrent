@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD)
 
-**Product:** Rustorrent (working name)  
+**Product:** BioTorrent (crate: `rustorrent`)  
 **Status:** Draft baseline from product discovery  
 **Last updated:** 2026-12-15
 
@@ -46,7 +46,7 @@ Rustorrent is a simple, lightweight desktop download manager for ordinary users 
 - Drag and drop `.torrent` files or supported URLs into the application.
 - Paste a direct HTTP/HTTPS URL.
 - Open a torrent or direct-download URL.
-- Browser integration for Firefox and Chromium-family browsers (including Brave, subject to compatibility tests): an explicit “Download with Rustorrent” action. Automatic interception of every download is not required for the first extension release.
+- Browser integration for Firefox and Chromium-family browsers (including Brave, subject to compatibility tests): an explicit “Download with BioTorrent” action. Automatic interception of every download is not required for the first extension release.
 
 ### 4.4 Core controls
 
