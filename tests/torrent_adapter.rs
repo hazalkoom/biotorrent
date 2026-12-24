@@ -442,10 +442,7 @@ async fn with_policies_fails_explicitly_when_requested_listen_port_is_occupied()
     let listener = std::net::TcpListener::bind("0.0.0.0:0").expect("bind occupied port");
     let occupied_port = listener.local_addr().expect("local addr").port();
 
-    let dir = std::env::temp_dir().join(format!(
-        "biotorrent-occupied-port-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("biotorrent-occupied-port-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out_dir = dir.join("out");
     let cfg = ConnectionConfig {
@@ -454,13 +451,8 @@ async fn with_policies_fails_explicitly_when_requested_listen_port_is_occupied()
         enable_upnp: false,
         ..ConnectionConfig::default()
     };
-    let err = match TorrentAdapter::with_policies(
-        out_dir,
-        false,
-        &NetworkPolicy::default(),
-        &cfg,
-    )
-    .await
+    let err = match TorrentAdapter::with_policies(out_dir, false, &NetworkPolicy::default(), &cfg)
+        .await
     {
         Ok(_) => panic!("occupied listen_port must fail instead of silently downgrading"),
         Err(err) => err,
