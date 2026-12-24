@@ -719,7 +719,8 @@ pub(crate) fn section_matches(section: &str, status: DownloadStatus) -> bool {
         ),
         "queued" => status == DownloadStatus::Queued,
         "paused" => status == DownloadStatus::Paused,
-        "completed" | "seeding" => status == DownloadStatus::Completed,
+        "completed" => status == DownloadStatus::Completed,
+        "seeding" => false,
         _ => true,
     }
 }
@@ -740,7 +741,6 @@ pub(crate) fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
             DownloadStatus::Paused => counts.paused += 1,
             DownloadStatus::Completed => {
                 counts.completed += 1;
-                counts.seeding += 1;
             }
             DownloadStatus::Stopped | DownloadStatus::Failed => {}
         }
@@ -934,9 +934,16 @@ mod tests {
             &bridge.handle_json_command(r#"{"cmd":"remove","id":2,"delete_files":true}"#),
         )
         .expect("snapshot");
-        assert!(snap2.last_error.is_none());
-        assert!(snap2.downloads.is_empty());
-        assert!(!torrent_dir.exists());
+        assert!(
+            snap2
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Cannot verify torrent files without a managed session")),
+            "expected managed-session error, got {:?}",
+            snap2.last_error
+        );
+        assert_eq!(snap2.downloads.len(), 1);
+        assert!(torrent_dir.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
