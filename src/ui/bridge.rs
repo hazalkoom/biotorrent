@@ -758,7 +758,10 @@ mod tests {
         use crate::domain::{DownloadKind, TransferEvent};
 
         let mut service = AppService::new(InMemoryStore::new());
-        for (name, kind) in [("file.bin", DownloadKind::Http), ("pack", DownloadKind::Torrent)] {
+        for (name, kind) in [
+            ("file.bin", DownloadKind::Http),
+            ("pack", DownloadKind::Torrent),
+        ] {
             let id = service.add_download(name, kind).expect("add download");
             assert!(service.apply_transfer_event(&TransferEvent::Completed {
                 id,
