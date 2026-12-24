@@ -86,8 +86,8 @@ def check_line_violations(
 def scan_rust_file(path: Path, root: Path) -> list[str]:
     """Scan non-test production code in a Rust file for budget violations."""
     rel = path.relative_to(root).as_posix()
-    is_ui_or_domain = rel.startswith("src/ui/") or rel.startswith("src/domain/")
-    is_app_or_domain = rel.startswith("src/application/") or rel.startswith("src/domain/")
+    is_ui_or_domain = rel.startswith(("src/ui/", "src/domain/"))
+    is_app_or_domain = rel.startswith(("src/application/", "src/domain/"))
     violations: list[str] = []
     prev_raw = ""
 
@@ -137,7 +137,7 @@ def run_bench_check(input_arg: str, root: Path) -> int:
     """Validate benchmark JSON metrics against strict ns/op ceilings."""
     try:
         benchmarks = load_bench_payload(input_arg, root)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"FAIL [bench]: {exc}", file=sys.stderr)
         return 2
 

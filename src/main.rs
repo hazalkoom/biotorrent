@@ -77,8 +77,7 @@ fn run() -> Result<(), String> {
 
     if let Some(pos) = args.iter().position(|arg| arg == "--remote-api") {
         let bind_override = args.get(pos + 1).filter(|s| !s.starts_with("--"));
-        let print_tokens = args.iter().any(|arg| arg == "--remote-print-tokens");
-        return run_remote_api(bind_override.map(String::as_str), print_tokens);
+        return run_remote_api(bind_override.map(String::as_str));
     }
 
     if let Some(pos) = args
@@ -290,9 +289,9 @@ fn provision_remote_tokens(store: &FileSecretStore) -> Result<(String, String, b
 
 /// Runs the opt-in LAN remote management HTTP server until Ctrl-C.
 ///
-/// When `print_tokens` is set the persisted tokens are echoed once for convenience; otherwise raw
-/// secrets are never written to stderr so they cannot leak into logs or terminals (issue #27).
-fn run_remote_api(bind_override: Option<&str>, print_tokens: bool) -> Result<(), String> {
+/// Bearer tokens are stored solely in the owner-only credentials file and are never written to
+/// stdout or stderr logs.
+fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
     let mut config = RemoteConfig {
         enabled: true,
         ..RemoteConfig::default()
@@ -335,16 +334,13 @@ fn run_remote_api(bind_override: Option<&str>, print_tokens: bool) -> Result<(),
             "Rustorrent LAN Remote listening on http://{}",
             handle.local_addr
         );
-        if newly_provisioned || print_tokens {
+        if newly_provisioned {
             eprintln!(
-                "Remote API tokens were provisioned for this device and are shown only now; store them securely:"
+                "Remote API tokens were provisioned and saved to the owner-only credentials file in your BioTorrent data directory."
             );
-            eprintln!("Control Bearer token : {control_secret}");
-            eprintln!("ReadOnly Bearer token: {readonly_secret}");
         } else {
             eprintln!(
-                "Remote API tokens loaded from {} (run `biotorrent --remote-api --remote-print-tokens` to display them).",
-                secret_store.path().display()
+                "Remote API tokens loaded from the owner-only credentials file in your BioTorrent data directory."
             );
         }
         eprintln!("Press Ctrl-C to stop.");
