@@ -4,14 +4,27 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-24
+
+BioTorrent 1.2.0 brings cleaner torrent status controls, faster file verification, reliable saved settings and schedules, and stronger privacy and download safety.
+
+### Improved Torrent & Download Experience
+- **Cleaner Statuses (`Finished`, `Paused`, `Seeding`):** Completed downloads now clearly say **Finished** without showing `0 B/s` download/upload speeds or `"Done left"`, and paused/stopped/queued items show their status cleanly.
+- **Smarter `Pause All` & `Resume All`:** **Pause All** now pauses both active and queued downloads (and stops seeding), and both buttons automatically disable when there is nothing to pause or resume.
+- **Clearer Checksum Checking:** While checking existing files, BioTorrent now shows the checksum verification progress (`Checked X / Y`) and disables **Stop** until checking finishes—then switches back to your selected download size.
+- **Faster File Verification:** Unselected files in multi-file torrents are skipped immediately instead of being hashed, and disk reads/writes use faster lock-free positional I/O.
+- **Accurate Monthly Quota & Saved Settings:** Your monthly quota now counts both downloaded and uploaded torrent traffic, and your preferences, schedules (using your local clock), seeding rules, and network settings all persist cleanly across restarts.
+- **BioTorrent Downloads Folder:** Default downloads now go into your `BioTorrent` downloads folder.
+
 ### Fixed
-- **Torrent verification rejects short payload files:** A missing or truncated file is no longer zero-padded during piece checking, preventing absent all-zero torrent pieces from being marked complete.
-- **Safer shared database use:** Download IDs are allocated atomically in the database and startup migrations are serialized, so the desktop app, remote API and browser helper can share one database without duplicate IDs or migration races. Late transfer events no longer overwrite paused, stopped, completed or failed downloads, and database read/write errors are surfaced instead of silently dropping changes.
+- **Safer File & Torrent Cleanup:** Deleting a download with "Delete files" now reliably cleans up HTTP partial files and torrent folders without ever deleting your shared downloads folder or unverified files.
+- **More Reliable Web Downloads:** Improved handling of server responses, timeouts, and resuming partial downloads without overwriting existing files.
+- **Torrent Verification Rejects Short Payload Files:** Missing or truncated files are no longer zero-padded during piece checking.
+- **Safer Shared Database Use:** Download IDs and startup migrations are serialized across the desktop app, remote API, and browser helper, and late events can no longer overwrite finished or paused downloads.
 
 ### Security
-- **Safer remote downloads:** Links submitted through the opt-in LAN Remote API can no longer reach local, private, or cloud-metadata addresses; the same check is re-applied after DNS resolution and on every redirect.
-- **Remote access tokens are no longer reprinted on every start:** They are created once, stored in an owner-only file next to your data, and shown only the first time (or when you pass `--remote-print-tokens`).
-- **Fewer secrets on disk:** Your TMDB key and raw magnet/signed download links are no longer written into the download database. BioTorrent keeps only a redacted display form there and stores the real value in the owner-only credentials file. Copying a source link is now an explicit, one-time action.
+- **Safer Remote Downloads:** Links submitted through the opt-in LAN Remote API can no longer reach local, private, or cloud-metadata addresses.
+- **Remote Access Tokens & Secrets:** Remote tokens are no longer reprinted on every start, and your TMDB key and raw magnet/signed download links are stored in an owner-only credentials file rather than in the download database.
 
 ## [v1.1.1] - 2026-12-20
 
