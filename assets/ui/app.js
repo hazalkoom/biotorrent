@@ -71,12 +71,102 @@
     return status === "Downloading" || status === "Checking";
   }
 
+  function displayStatusLabel(dl) {
+    if (dl.status === "Completed") {
+      return dl.is_seeding === true ? "Seeding" : "Finished";
+    }
+    return dl.status || "Unknown";
+  }
+
+  function displayStatusClass(dl) {
+    if (dl.status === "Completed" && dl.is_seeding === true) {
+      return "seeding";
+    }
+    return statusClass(dl.status);
+  }
+
+  function renderCardMetrics(dl) {
+    const parts = [`<span class="size-hl">${esc(dl.size_label)}</span>`];
+    if (dl.status === "Completed" && dl.is_seeding === true) {
+      const upStr = formatBytes(dl.upload_bps) + "/s";
+      parts.push(
+        `<span class="status-tag seeding">Seeding</span>`,
+        `<span class="up-hl">↑ ${esc(upStr)}</span>`
+      );
+      return parts.join("<span>·</span>");
+    }
+    if (dl.status === "Completed") {
+      parts.push(`<span class="status-tag finished">Finished</span>`);
+      return parts.join("<span>·</span>");
+    }
+    if (dl.status === "Checking") {
+      parts.push(
+        `<span class="status-tag checking">Checking</span>`,
+        `<span>Verifying pieces...</span>`
+      );
+      return parts.join("<span>·</span>");
+    }
+    if (dl.status === "Downloading") {
+      const speedStr = formatBytes(dl.speed_bps) + "/s";
+      parts.push(`<span class="speed-hl">↓ ${esc(speedStr)}</span>`);
+      if (dl.kind === "Torrent" || (Number(dl.upload_bps) || 0) > 0) {
+        const upStr = formatBytes(dl.upload_bps) + "/s";
+        parts.push(`<span class="up-hl">↑ ${esc(upStr)}</span>`);
+      }
+      parts.push(`<span>${esc(dl.eta_label)} left</span>`);
+      return parts.join("<span>·</span>");
+    }
+    const cls = displayStatusClass(dl);
+    const label = displayStatusLabel(dl);
+    parts.push(`<span class="status-tag ${cls}">${esc(label)}</span>`);
+    return parts.join("<span>·</span>");
+  }
+
+  function renderInspectorMetrics(dl) {
+    if (dl.status === "Downloading" || dl.status === "Checking") {
+      return `
+        <div class="insp-grid">
+          <div class="metric-item"><span class="metric-icon">↓</span><div><div class="metric-val">${formatBytes(dl.speed_bps)}/s</div><div class="metric-lbl">Download</div></div></div>
+          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
+          <div class="metric-item"><span class="metric-icon">◷</span><div><div class="metric-val">${esc(dl.eta_label)}</div><div class="metric-lbl">Left</div></div></div>
+          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
+        </div>
+        <div class="insp-spark">${sparklineSvg(state.speed_history, "inspSparkGrad")}</div>`;
+    }
+    if (dl.status === "Completed" && dl.is_seeding === true) {
+      return `
+        <div class="insp-grid">
+          <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">Seeding</div><div class="metric-lbl">Status</div></div></div>
+          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
+          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
+        </div>`;
+    }
+    return `
+      <div class="insp-grid">
+        <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">${esc(displayStatusLabel(dl))}</div><div class="metric-lbl">Status</div></div></div>
+        <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
+      </div>`;
+  }
+
+  function updateBulkActionButtons() {
+    const counts = state?.counts || {};
+    const canPauseAll = (counts.active || 0) + (counts.queued || 0) + (counts.seeding || 0) > 0;
+    const canResumeAll = (counts.paused || 0) + (counts.queued || 0) > 0;
+    const pauseBtn = document.getElementById("btn-pause-all");
+    const resumeBtn = document.getElementById("btn-resume-all");
+    const removeBtn = document.getElementById("btn-remove-selected");
+    if (pauseBtn) pauseBtn.disabled = !canPauseAll;
+    if (resumeBtn) resumeBtn.disabled = !canResumeAll;
+    if (removeBtn) removeBtn.disabled = !state?.selected_id;
+  }
+
   function statusClass(status) {
     const s = String(status || "").toLowerCase();
     if (s === "completed") return "completed";
     if (s === "paused") return "paused";
     if (s === "queued") return "queued";
     if (s === "failed") return "failed";
+    if (s === "stopped") return "stopped";
     return "downloading";
   }
 
@@ -135,6 +225,7 @@
     };
     document.getElementById("section-heading").textContent =
       `${titles[sec] || "Downloads"} (${state.downloads.length})`;
+    updateBulkActionButtons();
 
     const list = document.getElementById("downloads-list");
     if (!state.downloads.length) {
@@ -154,10 +245,7 @@
         const isSeeding = dl.is_seeding === true;
         const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
         const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
-        const speedStr = formatBytes(dl.speed_bps) + "/s";
-        const upStr = formatBytes(dl.upload_bps) + "/s";
-        const etaText =
-          dl.status === "Checking" ? "Verifying pieces..." : `${dl.eta_label} left`;
+        const metricsHtml = renderCardMetrics(dl);
         const actionSym = active ? "⏸" : "▶";
         const actionTitle = active ? "Pause" : "Resume";
         const completedActionBtn = isSeeding
@@ -176,13 +264,7 @@
               <div class="dl-pct">${pctLabel}</div>
             </div>
             <div class="dl-metrics">
-              <span class="size-hl">${esc(dl.size_label)}</span>
-              <span>·</span>
-              <span class="speed-hl">↓ ${esc(speedStr)}</span>
-              <span>·</span>
-              <span class="up-hl">↑ ${esc(upStr)}</span>
-              <span>·</span>
-              <span>${esc(etaText)}</span>
+              ${metricsHtml}
             </div>
           </div>
           <div class="dl-controls">
@@ -277,7 +359,7 @@
       <div class="insp-hero">
         <img src="${esc(dl.artwork_url)}" alt="" />
         <div class="insp-hero-fade"></div>
-        <div class="status-pill ${statusClass(dl.status)}"><span class="dot"></span>${esc(dl.status)}</div>
+        <div class="status-pill ${displayStatusClass(dl)}"><span class="dot"></span>${esc(displayStatusLabel(dl))}</div>
       </div>
       <div class="insp-content">
         <div class="insp-title">${esc(dl.name)}</div>
@@ -285,13 +367,7 @@
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
           <div class="dl-pct">${pct}%</div>
         </div>
-        <div class="insp-grid">
-          <div class="metric-item"><span class="metric-icon">↓</span><div><div class="metric-val">${formatBytes(dl.speed_bps)}/s</div><div class="metric-lbl">Download</div></div></div>
-          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
-          <div class="metric-item"><span class="metric-icon">◷</span><div><div class="metric-val">${esc(dl.eta_label)}</div><div class="metric-lbl">Left</div></div></div>
-          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
-        </div>
-        <div class="insp-spark">${sparklineSvg(state.speed_history, "inspSparkGrad")}</div>
+        ${renderInspectorMetrics(dl)}
         <div class="insp-stats">
           <div class="insp-stat-row"><span>Peers</span><strong>${dl.peers}</strong></div>
           <div class="insp-stat-row"><span>Priority</span><strong>${esc(dl.priority)}</strong></div>

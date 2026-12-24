@@ -447,6 +447,11 @@ html, body {
   background: var(--surface-hover);
   border-color: var(--border-warm);
 }
+.glass-pill:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 .glass-pill.active {
   background: var(--surface-active);
   border-color: var(--accent);
@@ -568,6 +573,14 @@ html, body {
 .dl-metrics .size-hl { color: var(--accent-bright); font-weight: 600; }
 .dl-metrics .speed-hl { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .dl-metrics .up-hl { color: var(--accent); font-weight: 500; font-variant-numeric: tabular-nums; }
+.dl-metrics .status-tag { font-weight: 600; }
+.dl-metrics .status-tag.finished { color: var(--success); }
+.dl-metrics .status-tag.seeding,
+.dl-metrics .status-tag.checking { color: var(--accent-bright); }
+.dl-metrics .status-tag.paused,
+.dl-metrics .status-tag.stopped,
+.dl-metrics .status-tag.queued { color: var(--text); }
+.dl-metrics .status-tag.failed { color: var(--danger); }
 .dl-controls {
   display: flex;
   align-items: center;
@@ -695,7 +708,8 @@ html, body {
   box-shadow: 0 0 8px var(--accent);
 }
 .status-pill.completed .dot { background: var(--success); box-shadow: 0 0 8px var(--success); }
-.status-pill.paused .dot, .status-pill.queued .dot { background: var(--muted); box-shadow: none; }
+.status-pill.seeding .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.status-pill.paused .dot, .status-pill.queued .dot, .status-pill.stopped .dot { background: var(--muted); box-shadow: none; }
 .status-pill.failed .dot { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
 
 .insp-content {
