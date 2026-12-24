@@ -9,18 +9,28 @@
 
 ## 2. Pull-request CI
 
-Recommended workflow stages:
+Recommended workflow stages (`.github/workflows/ci.yml` runs on `pull_request`, `push` to `main`, and `workflow_dispatch` to avoid duplicate feature-branch runs):
 
 1. Checkout exact commit.
 2. Install pinned stable Rust toolchain; use `Cargo.lock` and locked dependency resolution.
 3. Cache Cargo registry/git/build artifacts.
-4. `cargo fmt --all -- --check`.
-5. `cargo clippy --workspace --all-targets -- -D warnings` (feature set chosen to avoid mutually exclusive platform features).
-6. `cargo test --workspace --locked` or `cargo nextest run --workspace --locked`, plus `cargo test --doc --workspace --locked`.
-7. `cargo build --workspace --locked` on Linux and Windows.
-8. Build docs with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` where practical.
-9. Validate project markdown and templates.
-10. Upload test logs/reports as artifacts on failure when they do not contain secrets or local paths.
+4. `cargo fmt --all -- --check` (Linux).
+5. `cargo clippy --workspace --all-targets --locked -- -D warnings` (strict lints).
+6. `cargo test --workspace --locked` (covers unit, integration, and doc tests).
+7. `python3 -m unittest discover -s scripts -p "test_*.py"`, `node --check assets/ui/app.js`, `node --check browser-extension/src/background.js`, and `--print-firefox-manifest` / `--native-host` smoke checks.
+8. `cargo build --workspace --locked` on Linux, Windows, and macOS.
+9. Build docs with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
+10. Validate project markdown (`python3 scripts/validate-docs.py`) and static architecture budgets (`python3 scripts/check-budgets.py static`).
+11. **Benchmark budget gate:** `cargo bench --bench core_benchmarks --locked -- --json > bench-results.json` followed by `python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md` (no `tee` pipeline masking failures; raw JSON + summary archived as artifacts).
+12. **Coverage baseline:** `cargo llvm-cov --workspace --locked --lcov --output-path lcov.info` with a minimum `50.0%` line-coverage floor.
+
+Reproduce locally:
+```bash
+cargo fmt --all -- --check
+python3 -m unittest discover -s scripts -p "test_*.py"
+bash scripts/dev.sh all
+bash scripts/dev.sh budgets
+```
 
 Initial matrix: `ubuntu-latest` and `windows-latest`, x86-64. Do not claim ARM64 support based only on Linux cross-compilation; test real native runners or reliable target environments before release.
 

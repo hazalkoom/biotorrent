@@ -4,7 +4,7 @@
 [advisories]
 version = 2
 ignore = [
-    { id = "RUSTSEC-2026-0293", reason = "Transitive dependency via librqbit-utp 0.7.0 (pinned to ringbuf 0.4.x; awaiting upstream librqbit upgrade to >=0.5.2)" },
+    { id = "RUSTSEC-2026-0293", reason = "Transitive dependency via librqbit-utp 0.7.0 (ringbuf 0.4.x). Owner: @hazalkoom | Review by: 2027-03-31 | Remove when librqbit upgrades ringbuf >= 0.5.2." },
 ]
 
 [licenses]
