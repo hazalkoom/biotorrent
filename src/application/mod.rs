@@ -124,22 +124,11 @@ impl FileCleaner for LocalFileCleaner {
                 }
                 Ok(())
             }
-            DownloadKind::Torrent => {
-                let target = save_dir.join(&safe_name);
-                let meta = match std::fs::symlink_metadata(&target) {
-                    Ok(meta) => meta,
-                    Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-                    Err(err) => {
-                        return Err(format!("failed to inspect '{}': {err}", target.display()));
-                    }
-                };
-                if meta.file_type().is_dir() {
-                    std::fs::remove_dir_all(&target)
-                        .map_err(|err| format!("failed to delete '{}': {err}", target.display()))
-                } else {
-                    remove_file_if_exists(&target)
-                }
-            }
+            // The engine may store multiple files directly in a shared directory.
+            // A display name cannot identify which files belong to this task.
+            DownloadKind::Torrent => Err(String::from(
+                "Cannot verify torrent files without a managed session. Use Remove and keep files, or delete the files manually.",
+            )),
         }
     }
 }
@@ -711,7 +700,8 @@ impl<S: DownloadStore> AppService<S> {
     }
 
     /// Applies a [`TransferEvent`] from a background worker to the matching domain record
-    /// and updates incremental payload quota counters from actual fetched network bytes only.
+    /// and updates incremental HTTP payload quota counters from actual network bytes. BitTorrent
+    /// payload totals are sampled from monotonic session counters by the desktop controller.
     ///
     /// Stale events targeting tasks in incompatible statuses (for example, late `Progress`
     /// events after `Pause`, `Stop`, `Completed`, or `Failed`) are ignored and return `false`.
@@ -808,8 +798,7 @@ impl<S: DownloadStore> AppService<S> {
             let res = self.store.persist(id);
             self.record_result(res);
         }
-        let quota_res = self.store.save_quota(&self.quota);
-        self.record_result(quota_res);
+        self.persist_quota();
     }
 
     /// Returns current aggregate payload counters.
@@ -885,14 +874,30 @@ impl<S: DownloadStore> AppService<S> {
         true
     }
 
+    /// Accounts for peer traffic since the preceding session sample. The controller
+    /// checkpoints these totals with progress and on worker exit.
+    pub(crate) fn record_torrent_payload(&mut self, downloaded: u64, uploaded: u64) {
+        self.quota.record(
+            DownloadKind::Torrent,
+            TrafficDirection::Download,
+            downloaded,
+        );
+        self.quota
+            .record(DownloadKind::Torrent, TrafficDirection::Upload, uploaded);
+    }
+
+    pub(crate) fn persist_quota(&mut self) {
+        let res = self.store.save_quota(&self.quota);
+        self.record_result(res);
+    }
+
     /// Records uploaded payload bytes in the bandwidth quota tracker and persists the update.
     pub fn record_upload_bytes(&mut self, kind: DownloadKind, bytes: u64) {
         if bytes == 0 {
             return;
         }
         self.quota.record(kind, TrafficDirection::Upload, bytes);
-        let res = self.store.save_quota(&self.quota);
-        self.record_result(res);
+        self.persist_quota();
     }
 
     /// Returns the active [`QueuePolicy`].
@@ -1713,7 +1718,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_download_in_dir_delete_files_removes_offline_torrent_directory() {
+    fn offline_torrent_delete_preserves_the_task_and_unverified_directory() {
         let dir = unique_test_dir("torrent-delete");
         let payload_dir = dir.join("ShowPack");
         std::fs::create_dir_all(&payload_dir).expect("create torrent dir");
@@ -1731,10 +1736,15 @@ mod tests {
         let id2 = service
             .add_download("ShowPack", DownloadKind::Torrent)
             .expect("add again");
-        service
+        let err = service
             .remove_download_in_dir(id2, RemoveMode::DeleteFiles, &dir)
-            .expect("delete");
-        assert!(!payload_dir.exists());
+            .expect_err("a display name is insufficient to identify torrent files");
+        assert!(matches!(err, AppError::Cleanup(_)));
+        assert_eq!(service.list_downloads()[0].id(), id2);
+        assert_eq!(
+            std::fs::read(payload_dir.join("ep1.mkv")).expect("sibling"),
+            b"video"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

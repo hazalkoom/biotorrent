@@ -754,6 +754,35 @@ mod tests {
     use crate::adapters::InMemoryStore;
 
     #[test]
+    fn completed_downloads_without_a_live_engine_are_not_seeding() {
+        use crate::domain::{DownloadKind, TransferEvent};
+
+        let mut service = AppService::new(InMemoryStore::new());
+        for (name, kind) in [("file.bin", DownloadKind::Http), ("pack", DownloadKind::Torrent)] {
+            let id = service.add_download(name, kind).expect("add download");
+            assert!(service.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                final_path: name.into(),
+                bytes_total: 1,
+                downloaded_delta: 1,
+            }));
+        }
+        let mut bridge = UiBridge::new(service, "/tmp/downloads");
+        bridge.apply_command(IpcCommand::SetSection {
+            section: "completed".into(),
+        });
+        let completed = bridge.snapshot();
+        assert_eq!(completed.counts.completed, 2);
+        assert_eq!(completed.downloads.len(), 2);
+        assert_eq!(completed.counts.seeding, 0);
+
+        bridge.apply_command(IpcCommand::SetSection {
+            section: "seeding".into(),
+        });
+        assert!(bridge.snapshot().downloads.is_empty());
+    }
+
+    #[test]
     fn bridge_json_roundtrip_adds_starts_pauses_resumes_and_selects_downloads() {
         let mut bridge = UiBridge::new(AppService::new(InMemoryStore::new()), "/tmp/downloads");
 

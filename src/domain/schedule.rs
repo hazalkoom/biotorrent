@@ -179,8 +179,8 @@ pub fn evaluate_schedules(
 
 /// Post-completion BitTorrent seeding behavior.
 ///
-/// Per `PRODUCT_REQUIREMENTS.md`, seeding continues until manually stopped by default,
-/// with an explicit opt-in to stop automatically at completion.
+/// The policy defaults to seeding until manually stopped. Actual uploads still require
+/// `ConnectionConfig::allow_upload_and_seeding` to be enabled in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SeedingPolicy {
     /// Continue seeding after download finishes until the user pauses/stops it (default).

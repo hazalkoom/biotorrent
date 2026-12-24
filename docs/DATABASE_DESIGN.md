@@ -1,16 +1,13 @@
 # Database design proposal
 
-**Database:** SQLite.  
-**Access layer:** choose SQLx or rusqlite after a focused migration/concurrency prototype; do not use both in the application.
-
-This is a logical model, not a final SQL migration. Final column types, constraints, indexes and cascade rules must be captured in actual migration files and integration-tested.
+BioTorrent uses SQLite through [rusqlite](adr/0004-sqlite-rusqlite.md). The [migrations](../migrations/) define the current schema. Sections with suggested columns describe possible extensions.
 
 ## 1. Data principles
 
 - Persist metadata and state, not downloaded file contents.
 - Use stable UUID/ULID identifiers for application downloads; torrent info hash is a separate unique protocol identifier.
 - Store byte counters as integer bytes (`INTEGER`/`u64` mapping), never float.
-- Store UTC timestamps in a consistent representation (integer epoch milliseconds or RFC3339 text; choose one and document it before first migration).
+- Store timestamps as integer milliseconds since the Unix epoch. Schedule windows use local minutes since midnight.
 - Do not persist volatile peer telemetry at high frequency.
 - Avoid duplicating current state in several tables unless a transaction keeps it consistent.
 - Schema changes are additive migrations where possible; destructive changes need a backup/recovery plan.
@@ -67,23 +64,15 @@ Examples: added, started, paused, resumed, completed, failed, removed, seeding-s
 
 ### `quota_usage`
 
-Aggregated transfer counters by time bucket, direction and source.
-
-Suggested columns: `bucket_start`, `bucket_duration`, `source_kind` (`http`, `torrent`, `other`), `direction` (`download`, `upload`), `bytes_total`.
-
-Unique key: `(bucket_start, bucket_duration, source_kind, direction)`. Increment in batches, not for every packet.
+[Migration 0002](../migrations/0002_quota_usage.sql) stores a single row (`id = 1`) with `http_down_bytes`, `http_up_bytes`, `torrent_down_bytes`, `torrent_up_bytes` and `updated_at`. The monthly limit applies to the sum of all four counters. They accumulate across restarts until the user resets them. The timestamp records the last write and does not trigger a billing period rollover.
 
 ### `schedules`
 
-User-defined schedule/rate profiles.
-
-Suggested columns: `id`, `name`, `enabled`, `weekdays_mask`, `start_local_time`, `end_local_time`, `timezone_id`, `download_limit_bytes_per_sec`, `upload_limit_bytes_per_sec`, `action` (`allow`, `pause`, `limited`), `priority`.
-
-Define behavior for schedules crossing midnight, daylight-saving transitions and timezone changes in application tests.
+[Migration 0003](../migrations/0003_schedules.sql) assigns each rule an increasing `id`. The store reloads rules in ascending ID order so the first enabled match retains precedence after restart. Each row has a `name`, an `enabled` flag and a `weekdays_mask` with Monday in bit 0 and Sunday in bit 6. The `start_minute` and `end_minute` fields range from 0 to 1439 in the computer's local time. The `action` is `Allow`, `Pause` or `Limited`. A limited rule can set `download_limit_bps` and `upload_limit_bps` in bytes per second. A null value leaves that direction uncapped by the rule.
 
 ### `settings`
 
-Key/value settings with a schema/version field, or typed tables for stable settings. Settings include theme, language, default download directory, global rate limits, queue concurrency, seeding default, quota thresholds, startup/tray preferences and remote access enabled state.
+The `settings` table stores text keys and values. The `ui.` keys hold the theme, save directory, automatic artwork preference and saved download and upload limits. Temporary schedule caps stay in memory. The `quota.` keys hold the monthly byte limit, warning percentage and auto-pause preference. The queue uses `queue.max_concurrent`. The upload permission (`conn.allow_upload_and_seeding`) is separate from the completion behavior (`seeding.policy`).
 
 Do not store secrets as plain settings.
 
@@ -110,7 +99,8 @@ remote_credentials (later, optional)
 - Adding a task: insert the download row and protocol-specific row in one transaction.
 - Removing a task: update/remove metadata and record the event in one transaction; file deletion is a separate filesystem operation with explicit user confirmation and recovery logging.
 - Completing a transfer: persist final state and event; only set completed after output finalization checks pass.
-- Quota counter increments: batch and upsert atomically.
+- The store writes each group of related settings in one transaction. `AppService` applies a settings change, schedule edit or manual quota reset only after the write succeeds. A failed write leaves the previous value in effect and reports a storage error.
+- A quota checkpoint upserts all four counters together. A failed checkpoint leaves measured usage in memory for the next save.
 - Download IDs: allocated atomically from a durable `download_id_sequence` row (`UPDATE ... RETURNING`) so processes sharing one database never issue duplicate IDs.
 - Migrations: run before engines start inside a `BEGIN IMMEDIATE` transaction so concurrent openers serialize; re-check each version inside the lock and fail closed with a recoverable diagnostic if migration cannot complete.
 
@@ -122,11 +112,8 @@ remote_credentials (later, optional)
 - WAL checkpoint and vacuum behavior should be measured; avoid frequent full VACUUM.
 - Back up the database before migrations that rebuild tables.
 
-## 6. Questions before the first migration
+## 6. Open design questions
 
-- SQLx vs rusqlite and async/sync access pattern.
-- Timestamp representation and timezone library.
 - Soft delete vs immediate metadata deletion.
 - Whether tracker URLs are persisted or re-derived from `.torrent`/magnet metadata.
-- Whether quota windows are daily, monthly or both in the initial UI.
 - Whether the history is event-sourced enough for UI needs; do not build a full event-sourcing system without a requirement.

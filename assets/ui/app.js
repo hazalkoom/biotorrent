@@ -105,7 +105,7 @@
     document.getElementById("sidebar-down").textContent = "↓ " + formatBytes(state.total_download_bps) + "/s";
     document.getElementById("sidebar-quota").textContent = state.quota_warning
       ? "Quota: " + state.quota_warning
-      : "Month: " + formatBytes(state.month_downloaded_bytes);
+      : "Usage: " + formatBytes(state.month_downloaded_bytes);
   }
 
   function renderViews() {
@@ -151,6 +151,7 @@
       .map((dl) => {
         const selected = state.selected_id === dl.id ? "selected" : "";
         const active = isActiveStatus(dl.status);
+        const isSeeding = dl.is_seeding === true;
         const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
         const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
         const speedStr = formatBytes(dl.speed_bps) + "/s";
@@ -161,7 +162,9 @@
         const actionTitle = active ? "Pause" : "Resume";
         const actionBtn =
           dl.status === "Completed"
-            ? ""
+            ? isSeeding
+              ? `<button class="circle-btn" data-stop-id="${dl.id}" title="Stop seeding">⏹</button>`
+              : ""
             : `<button class="circle-btn" data-toggle-id="${dl.id}" data-active="${active}" title="${actionTitle}">${actionSym}</button>`;
         return `<div class="dl-card ${selected}" data-select-id="${dl.id}">
           <img class="dl-thumb" src="${esc(dl.artwork_url)}" alt="" />
@@ -191,7 +194,7 @@
 
     list.querySelectorAll("[data-select-id]").forEach((card) => {
       card.addEventListener("click", (ev) => {
-        if (ev.target.closest("[data-toggle-id]")) return;
+        if (ev.target.closest("[data-toggle-id]") || ev.target.closest("[data-stop-id]")) return;
         const id = Number(card.dataset.selectId);
         if (ev.target.closest("[data-expand-id]")) {
           detailsExpanded = true;
@@ -213,6 +216,13 @@
         const id = Number(btn.dataset.toggleId);
         const active = btn.dataset.active === "true";
         send({ cmd: active ? "pause" : "start", id });
+      });
+    });
+
+    list.querySelectorAll("[data-stop-id]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        send({ cmd: "stop", id: Number(btn.dataset.stopId) });
       });
     });
   }
@@ -296,7 +306,7 @@
           </div>
           <div class="ctrl-row">
             ${toggleBtnHtml}
-            <button class="glass-pill" id="btn-insp-stop" ${dl.status === "Stopped" || dl.status === "Completed" || dl.status === "Failed" ? "disabled" : ""}>Stop</button>
+            <button class="glass-pill" id="btn-insp-stop" ${dl.status === "Stopped" || (dl.status === "Completed" && dl.is_seeding !== true) || dl.status === "Failed" ? "disabled" : ""}>Stop</button>
             <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
             <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
             <button class="danger-pill" id="btn-insp-remove">Remove</button>
@@ -343,7 +353,7 @@
     el.innerHTML = `
       <div class="panel-card">
         <h3>Bandwidth &amp; Monthly Quota</h3>
-        <div class="muted small">Month Downloaded: <strong>${formatBytes(state.month_downloaded_bytes)}</strong></div>
+        <div class="muted small">Monthly Usage: <strong>${formatBytes(state.month_downloaded_bytes)}</strong></div>
         <label class="field-label">Global Download Speed Limit</label>
         <div class="ctrl-row">
           ${[
@@ -646,7 +656,7 @@
 
   function renderStatusBar() {
     document.getElementById("status-summary").textContent =
-      `${state.counts.active} active downloads · ${state.counts.seeding} seeding · Month: ${formatBytes(state.month_downloaded_bytes)}`;
+      `${state.counts.active} active downloads · ${state.counts.seeding} seeding · Usage: ${formatBytes(state.month_downloaded_bytes)}`;
     const peerDot = document.getElementById("peer-dot");
     const online = state.counts.active > 0 || state.total_peers > 0;
     peerDot.classList.toggle("online", online);
@@ -711,6 +721,7 @@
       dl.status === "Checking" ||
       dl.status === "Queued";
     const canStop =
+      dl.is_seeding === true ||
       dl.status === "Downloading" ||
       dl.status === "Checking" ||
       dl.status === "Paused" ||
