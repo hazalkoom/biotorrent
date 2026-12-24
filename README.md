@@ -8,10 +8,10 @@
 ## Features
 
 - **HTTP/HTTPS Streaming & Safe Resume** — Streams to `.part` files with HTTP `Range` resume support, atomic finalization, and overwrite protection.
-- **BitTorrent & Magnet Links** — Powered by `librqbit` behind an isolated adapter boundary, with live peer counts, upload/download speeds, and configurable seeding policy (`Seed until stopped` or `Stop on completion`).
+- **BitTorrent & Magnet Links** — Live peer counts, transfer speeds, and opt-in uploading and seeding through `librqbit`.
 - **Interactive `.torrent` File Picker** — Inspects `.torrent` metadata locally before starting, shows the real torrent name and info-hash, lets you pick specific files/episodes, and **never creates 0-byte placeholder files** on disk for unchecked files.
 - **SQLite Persistence & Crash Recovery** — Automatically saves tasks, priorities, resume metadata, bandwidth quotas, and schedules to SQLite and recovers interrupted transfers safely on restart.
-- **Queue, Speed Caps, Quotas & Schedules** — Concurrent task queue, live global download speed limit, monthly traffic quota warnings/auto-pause, and day/time-window schedules.
+- **Queue, Speed Caps, Quotas & Schedules** — Set concurrency and rate limits, get quota warnings, and pause or limit transfers on a local schedule.
 - **Browser Integration** — Firefox & Chromium WebExtension (`browser-extension/`) with an explicit **Download with Rustorrent** context menu communicating over bounded Native Messaging (`--native-host`).
 - **Opt-In LAN Remote Management** — Disabled by default; `--remote-api` starts a local/LAN web UI and REST API secured by constant-time Bearer tokens (`ReadOnly` and `Control` scopes), instant revocation, and rate limiting.
 - **Cross-Platform** — Builds and runs on **Windows 10/11**, **Linux (Fedora / X11 & Wayland)**, and **macOS**.
@@ -45,6 +45,20 @@ Launch `biotorrent` (or `cargo run --release`):
 - **HTTP/HTTPS:** Select **HTTP**, paste a URL, and click **Add**.
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
+
+### Desktop transfer settings
+
+Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.
+
+- **Night Owl** allows transfers from 23:00 to 06:00. Outside that window, transfers are still allowed unless another rule applies.
+- **Work Hours** caps downloads at 500 KiB/s from 09:00 to 17:00. A stricter personal limit still applies. When the window ends, BioTorrent restores your latest saved limits.
+- **Evening Peak** pauses active transfers and blocks starts from 19:00 to 23:00. Use **Resume** or **Resume All** after the window ends to restart paused downloads.
+
+The monthly quota counts downloaded and uploaded payload, including torrent seeding. Your provider may also count protocol overhead. With auto-pause enabled, reaching the limit pauses transfers and blocks new starts. Choose **Reset Counters** at the start of your billing period. Counters survive restarts and do not reset automatically.
+
+Torrent uploading is off by default. Enable **Allow torrent uploading & seeding** in **Settings**, then choose **Seed Until Stopped** or **Stop On Completion** in **Quota & Rules**. Stopping a seeder leaves the download marked **Completed**. To apply new torrent connection settings, pause active torrents and stop any seeders. HTTP downloads can keep running.
+
+When removing a torrent, **Delete Files** requires the current session to manage that torrent. If BioTorrent cannot identify the files after a restart, **Keep Files** removes the task and leaves the files on disk.
 
 ### CLI Modes
 ```bash
@@ -87,6 +101,6 @@ BioTorrent follows a ports-and-adapters (hexagonal) layout:
 - `src/domain/` — Pure domain entities, state transitions, filename sanitization, quotas, and schedules.
 - `src/application/` — `AppService` use cases and `DownloadStore` port trait.
 - `src/adapters/` — `http` (`reqwest`), `torrent` (`librqbit` + `SelectiveFilesystemStorage`), `persistence` (`rusqlite` + migrations), `os`, `browser`, and `remote` (`axum`).
-- `src/ui/` — Thin `eframe` / `egui` desktop shell.
+- `src/ui/` — Desktop shell using `tao` and `wry` with the web interface in `assets/ui/`.
 
 Additional engineering docs live under `docs/` ([architecture](docs/TECHNICAL_DESIGN.md), [database](docs/DATABASE_DESIGN.md), [security](docs/SECURITY_PRIVACY.md), [roadmap](docs/ROADMAP.md), [testing](docs/TESTING_STRATEGY.md)). See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contribution and vulnerability reporting guidelines.

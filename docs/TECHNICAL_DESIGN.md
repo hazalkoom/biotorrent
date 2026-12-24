@@ -12,7 +12,7 @@ Do not begin with microservices. The desktop process should work offline, own it
 
 ```text
                   ┌──────────────────────────┐
-                  │      UI (egui/eframe)     │
+                  │       UI (tao/wry)       │
                   └────────────┬─────────────┘
                                │ user intents / view snapshots
                   ┌────────────▼─────────────┐
@@ -151,6 +151,12 @@ A `Download` is the user-facing task with common identity, display name, kind, s
 
 The UI should not pretend every metric applies to every transfer. For example, HTTP downloads have no peers or trackers; torrent uploads/seeding have protocol-specific fields. Capability-aware detail panels show only meaningful data.
 
+### Desktop schedules and speed limits
+
+The desktop checks enabled schedules at startup, after each successful edit, before starting or resuming a transfer, and every 30 seconds even when idle. Disabling the last rule turns off the timer. The desktop supplies the local weekday and minute to the domain. The first enabled match in creation order wins. Windows include the start minute and exclude the end minute. The portion after midnight belongs to the day the window started. If the local time cannot be converted, the desktop reports an invalid local time and leaves the previously evaluated schedule action in effect.
+
+`Allow` and the absence of a match leave the user's limits in effect. `Limited` takes the lower of the saved and scheduled caps for each direction, treating a missing cap as unlimited. Edits update the saved preference and recalculate the effective cap. Leaving the window restores the latest saved limits. `Pause` suspends active transfers and prevents starts. The user resumes paused downloads manually once the restriction ends.
+
 ## 7. HTTP engine design
 
 1. Parse and validate only `http`/`https` URLs in MVP.
@@ -162,7 +168,7 @@ The UI should not pretend every metric applies to every transfer. For example, H
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
 8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
 
-MVP is one stream per HTTP task. Multi-connection segmentation is a later performance experiment, disabled by default until correctness and server compatibility are established.
+At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design
 
@@ -172,16 +178,24 @@ MVP is one stream per HTTP task. Multi-connection segmentation is a later perfor
 - Preserve engine-managed piece verification and storage semantics; do not reimplement them in the app.
 - File selections/priorities are translated at the adapter boundary.
 - Peer and tracker updates are sampled/throttled; never persist large high-frequency peer snapshots.
-- The application owns user seeding policy. Default: seed after completion until manually stopped; allow a setting to stop seeding automatically at completion.
+ Torrent uploading and seeding require explicit permission. With permission, `SeedUntilStopped` keeps a worker active after completion and `StopOnCompletion` pauses the torrent when the selected files finish. Only live seeders appear in the seeding count. Stop commands, Pause All, scheduled pauses, the VPN kill switch and quota auto-pause can end seeding while preserving the completed download.
+- Changes to session settings such as proxy, binding and upload permission take effect in the next session. The desktop waits for the old session's torrent workers to exit before retiring it. HTTP workers can continue independently.
 - Do not expose peer IPs in logs. They may be shown in the advanced UI because the user explicitly requested advanced peer information.
-- Ensure pause/resume/stop semantics match the UI words; verify whether “stop” means stop transfer but keep task, and whether remove preserves data.
+- `Delete Files` delegates torrent cleanup to the adapter managing that torrent. It preserves the shared output directory. Without a managed handle the desktop refuses deletion and keeps the task, since a display name alone cannot identify the payload. `Keep Files` can remove the task offline.
+
+### Payload quota
+
+The desktop adds HTTP payload deltas and changes in the torrent session's cumulative fetched and uploaded byte counters. Those counters include uploads while seeding and survive individual torrent pauses, resumes and removals. A missed telemetry update does not lose bytes because the next sample includes the intervening traffic. Verifying existing files on disk adds no network usage. The total is an estimate because it excludes protocol overhead.
+
+The desktop samples the session before a manual quota reset so it counts only new traffic afterward. Replacing a session resets its sampling baseline while preserving the accumulated quota. With auto-pause enabled, reaching the limit pauses active transfers and blocks both queued and manual starts.
 
 ## 9. SQLite and persistence
 
-- SQLite in WAL mode is a candidate; choose and configure busy timeout and checkpoint behavior based on tests.
+- The SQLite adapter enables WAL mode and sets a five-second busy timeout.
 - Use versioned migrations and transactions.
 - Keep downloaded payload data out of the database; store only metadata and local paths.
-- Persist user settings, download metadata, HTTP resume metadata, torrent metadata/file choices, quota buckets and event/history records.
+- Persist user settings, download metadata, HTTP resume metadata, torrent file choices, aggregate quota counters, schedule rules and event history.
+- On a settings or schedule read error, `AppService` uses defaults for the affected group and reports the error to the desktop. A failed settings write or schedule edit leaves the previous runtime policy in effect.
 - Do not store raw remote-management tokens; store a salted/hashed token verifier or use OS credential storage for secrets.
 - Keep database writes bounded and serialized through a repository layer.
 

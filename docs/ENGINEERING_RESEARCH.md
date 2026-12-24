@@ -116,6 +116,14 @@ References:
 | API compatibility | cargo-semver-checks | Useful if the project exposes a stable Rust library API. |
 | Release | cargo-dist (candidate) | Prototype package formats and platform signing before selection. |
 
+### Local time for desktop schedules
+
+The desktop uses `Instant` to set the next check. Matching a schedule also needs the local weekday and minute, including any daylight saving adjustment. `SystemTime` alone does not provide that calendar conversion. The desktop converts the current time and passes the two values to the domain, so tests can exercise midnight and offset changes without changing the system clock.
+
+[Cargo.toml](../Cargo.toml) selects Jiff 1.1.1 (MIT or Unlicense, minimum Rust 1.85) with default features disabled. `tz-system` detects the computer's time zone, `tzdb-zoneinfo` reads system data on Linux and macOS, and `tzdb-bundle-platform` provides bundled data on Windows. [Cargo.lock](../Cargo.lock) already contained Jiff and its dependencies. Using it directly adds no new packages to the lockfile, though the desktop build now compiles Jiff and its core library.
+
+The project avoids a direct dependency on Chrono because [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) lists it as unmaintained. Chrono 0.4.46 remains a transitive dependency through `librqbit-dht`.
+
 ## 8. Tooling / CI research links
 
 - egui: https://github.com/emilk/egui

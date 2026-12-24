@@ -66,7 +66,7 @@ Rustorrent is a simple, lightweight desktop download manager for ordinary users 
 - Show progress, ETA estimate, download/upload speeds, peers, seeds, peer connection state and transfer rates.
 - Show trackers and tracker status, piece availability/progress and protocol capabilities exposed by the engine.
 - Support DHT, PEX, UDP/HTTP trackers and IPv4/IPv6 where the selected engine and network support them. UPnP/NAT-PMP and proxy support are candidates for later increments; each requires platform and security testing.
-- Seeding policy: after completion, seeding is enabled by default and continues until the user manually stops it. A global/per-torrent option can instead stop seeding when the download completes. Later versions may add ratio/time limits.
+- Seeding policy: after completion, the default policy continues seeding until the user manually stops it. Actual uploading and seeding require the user to enable the separate upload permission in Settings, which is disabled by default. A global/per-torrent option can instead stop seeding when the download completes. Later versions may add ratio/time limits.
 - Torrent creation is deferred until after the main downloader is useful and stable.
 - No built-in media preview.
 

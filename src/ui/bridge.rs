@@ -719,7 +719,8 @@ pub(crate) fn section_matches(section: &str, status: DownloadStatus) -> bool {
         ),
         "queued" => status == DownloadStatus::Queued,
         "paused" => status == DownloadStatus::Paused,
-        "completed" | "seeding" => status == DownloadStatus::Completed,
+        "completed" => status == DownloadStatus::Completed,
+        "seeding" => false,
         _ => true,
     }
 }
@@ -740,7 +741,6 @@ pub(crate) fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
             DownloadStatus::Paused => counts.paused += 1,
             DownloadStatus::Completed => {
                 counts.completed += 1;
-                counts.seeding += 1;
             }
             DownloadStatus::Stopped | DownloadStatus::Failed => {}
         }
@@ -752,6 +752,38 @@ pub(crate) fn compute_counts(downloads: &[Download]) -> SectionCountsDto {
 mod tests {
     use super::*;
     use crate::adapters::InMemoryStore;
+
+    #[test]
+    fn completed_downloads_without_a_live_engine_are_not_seeding() {
+        use crate::domain::{DownloadKind, TransferEvent};
+
+        let mut service = AppService::new(InMemoryStore::new());
+        for (name, kind) in [
+            ("file.bin", DownloadKind::Http),
+            ("pack", DownloadKind::Torrent),
+        ] {
+            let id = service.add_download(name, kind).expect("add download");
+            assert!(service.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                final_path: name.into(),
+                bytes_total: 1,
+                downloaded_delta: 1,
+            }));
+        }
+        let mut bridge = UiBridge::new(service, "/tmp/downloads");
+        bridge.apply_command(IpcCommand::SetSection {
+            section: "completed".into(),
+        });
+        let completed = bridge.snapshot();
+        assert_eq!(completed.counts.completed, 2);
+        assert_eq!(completed.downloads.len(), 2);
+        assert_eq!(completed.counts.seeding, 0);
+
+        bridge.apply_command(IpcCommand::SetSection {
+            section: "seeding".into(),
+        });
+        assert!(bridge.snapshot().downloads.is_empty());
+    }
 
     #[test]
     fn bridge_json_roundtrip_adds_starts_pauses_resumes_and_selects_downloads() {
@@ -902,9 +934,15 @@ mod tests {
             &bridge.handle_json_command(r#"{"cmd":"remove","id":2,"delete_files":true}"#),
         )
         .expect("snapshot");
-        assert!(snap2.last_error.is_none());
-        assert!(snap2.downloads.is_empty());
-        assert!(!torrent_dir.exists());
+        assert!(
+            snap2.last_error.as_deref().is_some_and(
+                |e| e.contains("Cannot verify torrent files without a managed session")
+            ),
+            "expected managed-session error, got {:?}",
+            snap2.last_error
+        );
+        assert_eq!(snap2.downloads.len(), 1);
+        assert!(torrent_dir.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

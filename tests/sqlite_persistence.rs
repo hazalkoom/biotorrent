@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use rustorrent::adapters::http::{HttpResumeMeta, TransferEvent, TransferProgress};
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::{AppService, DownloadStore, RemoveMode};
+use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
 use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
+use rustorrent::ui::gui::DesktopApp;
 
 fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
     let nanos = std::time::SystemTime::now()
@@ -170,7 +172,7 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
         assert_eq!(service.quota().http_down_bytes, 1000);
         assert_eq!(service.quota().total_bytes(), 1000);
 
-        service.reset_quota();
+        assert!(service.reset_quota());
         assert_eq!(service.quota().total_bytes(), 0);
     }
 
@@ -185,8 +187,6 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
 
 #[test]
 fn persists_schedules_across_restarts_and_applies_migration_0003() {
-    use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
-
     let (dir, db_path) = temp_db_path("schedules");
 
     let assigned_id = {
@@ -641,20 +641,20 @@ fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
     {
         let store = SqliteStore::open(&db_path).expect("open db");
         let mut service = AppService::new(store);
-        service.set_quota_policy(QuotaPolicy {
+        assert!(service.set_quota_policy(QuotaPolicy {
             monthly_limit_bytes: Some(50 * 1024 * 1024 * 1024),
             warning_percent: 75,
             auto_pause_on_limit: false,
-        });
-        service.set_max_concurrent(7);
-        service.set_seeding_policy(SeedingPolicy::SeedUntilStopped);
-        service.set_ui_preferences(UiPreferences {
+        }));
+        assert!(service.set_max_concurrent(7));
+        assert!(service.set_seeding_policy(SeedingPolicy::StopOnCompletion));
+        assert!(service.set_ui_preferences(UiPreferences {
             theme: String::from("light"),
             save_dir: Some(String::from("/tmp/my-downloads")),
             auto_fetch_artwork: false,
             download_limit_bps: Some(2_000_000),
             upload_limit_bps: Some(500_000),
-        });
+        }));
     }
 
     {
@@ -669,7 +669,7 @@ fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
             }
         );
         assert_eq!(service.queue_policy().max_concurrent(), 7);
-        assert_eq!(service.seeding_policy(), SeedingPolicy::SeedUntilStopped);
+        assert_eq!(service.seeding_policy(), SeedingPolicy::StopOnCompletion);
         assert_eq!(
             service.ui_preferences(),
             &UiPreferences {
@@ -682,19 +682,19 @@ fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
         );
 
         // Clearing optional limits back to None and clamping max_concurrent must persist too.
-        service.set_quota_policy(QuotaPolicy {
+        assert!(service.set_quota_policy(QuotaPolicy {
             monthly_limit_bytes: None,
             warning_percent: 90,
             auto_pause_on_limit: true,
-        });
-        service.set_max_concurrent(0);
-        service.set_ui_preferences(UiPreferences {
+        }));
+        assert!(service.set_max_concurrent(0));
+        assert!(service.set_ui_preferences(UiPreferences {
             theme: String::from("dark"),
             save_dir: None,
             auto_fetch_artwork: true,
             download_limit_bps: None,
             upload_limit_bps: None,
-        });
+        }));
     }
 
     let reopened = SqliteStore::open(&db_path).expect("reopen db again");
@@ -712,9 +712,280 @@ fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
 }
 
 #[test]
-fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
-    use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
+fn failed_policy_writes_leave_active_policies_unchanged() {
+    use rustorrent::domain::quota::QuotaPolicy;
+    use rustorrent::domain::schedule::SeedingPolicy;
 
+    let (dir, db_path) = temp_db_path("failed_policy_writes");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let original_quota = service.quota_policy().clone();
+        let original_queue = service.queue_policy();
+        let original_seeding = service.seeding_policy();
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_settings BEFORE INSERT ON settings
+             BEGIN SELECT RAISE(ABORT, 'policy rejected'); END;",
+        )
+        .expect("create trigger");
+        assert!(!service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: Some(50),
+            ..QuotaPolicy::default()
+        }));
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.quota_policy(), &original_quota);
+        assert!(!service.set_max_concurrent(1));
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.queue_policy(), original_queue);
+        assert!(!service.set_seeding_policy(SeedingPolicy::StopOnCompletion));
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.seeding_policy(), original_seeding);
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn ignored_setting_write_rolls_back_the_whole_transaction() {
+    use rustorrent::application::UiPreferences;
+
+    let (dir, db_path) = temp_db_path("ignored_setting");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER skip_save_dir BEFORE INSERT ON settings
+             WHEN NEW.key = 'ui.save_dir' BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .expect("create trigger");
+        assert!(!service.set_ui_preferences(UiPreferences {
+            theme: String::from("light"),
+            save_dir: Some(String::from("other")),
+            ..UiPreferences::default()
+        }));
+        let error = service.take_storage_error().expect("error");
+        assert!(error.contains("ui.save_dir"));
+        assert_eq!(service.ui_preferences(), &UiPreferences::default());
+    }
+    let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+    assert_eq!(reopened.ui_preferences(), &UiPreferences::default());
+    drop(reopened);
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn failed_quota_reset_preserves_accounted_bytes_on_retry() {
+    let (dir, db_path) = temp_db_path("failed_reset");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        service.record_upload_bytes(DownloadKind::Torrent, 500);
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_reset BEFORE INSERT ON quota_usage
+             BEGIN SELECT RAISE(ABORT, 'reset rejected'); END;",
+        )
+        .expect("create trigger");
+        assert!(!service.reset_quota());
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.quota().total_bytes(), 500);
+        raw.execute_batch("DROP TRIGGER fail_reset")
+            .expect("allow writes");
+        raw.execute_batch(
+            "CREATE TRIGGER skip_reset BEFORE INSERT ON quota_usage
+             WHEN NEW.torrent_up_bytes = 0 BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .expect("ignore reset");
+        assert!(!service.reset_quota());
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.quota().total_bytes(), 500);
+        service.record_upload_bytes(DownloadKind::Torrent, 1);
+    }
+    let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+    assert_eq!(reopened.quota().total_bytes(), 501);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn maximum_queue_concurrency_matches_after_restart() {
+    let (dir, db_path) = temp_db_path("queue_limit");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        assert!(service.set_max_concurrent(usize::MAX));
+        assert_eq!(service.queue_policy().max_concurrent(), 16);
+    }
+    let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+    assert_eq!(reopened.queue_policy().max_concurrent(), 16);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn failed_ui_preferences_write_preserves_all_settings_in_memory_and_on_restart() {
+    use rustorrent::application::UiPreferences;
+
+    let (dir, db_path) = temp_db_path("failed_preferences");
+    let saved = UiPreferences {
+        theme: String::from("light"),
+        save_dir: Some(String::from("downloads")),
+        auto_fetch_artwork: false,
+        download_limit_bps: Some(1_000),
+        upload_limit_bps: Some(500),
+    };
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        assert!(service.set_ui_preferences(saved.clone()));
+        assert_eq!(service.last_storage_error(), None);
+        // Fail on the last key so the transaction has to roll back earlier changes.
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_preferences BEFORE INSERT ON settings
+             WHEN NEW.key = 'ui.upload_limit_bps'
+             BEGIN SELECT RAISE(ABORT, 'preferences rejected'); END;",
+        )
+        .expect("create trigger");
+        assert!(!service.set_ui_preferences(UiPreferences::default()));
+        let error = service.take_storage_error().expect("error");
+        assert!(error.contains("preferences rejected"), "{error}");
+        assert_eq!(service.ui_preferences(), &saved);
+
+        let mut app = DesktopApp::new(service);
+        for command in [
+            r#"{"cmd":"toggle_theme"}"#,
+            r#"{"cmd":"set_save_dir","path":"other"}"#,
+            r#"{"cmd":"set_auto_fetch_artwork","enabled":true}"#,
+            r#"{"cmd":"set_rate_limit","bytes_per_sec":100}"#,
+            r#"{"cmd":"set_upload_limit","bytes_per_sec":200}"#,
+        ] {
+            app.handle_ipc_json(command);
+            let snapshot = app.snapshot();
+            let error = snapshot.last_error.expect("visible write failure");
+            assert!(error.contains("preferences rejected"), "{command}: {error}");
+            assert_eq!(snapshot.theme, saved.theme);
+            assert_eq!(Some(snapshot.save_dir.as_str()), saved.save_dir.as_deref());
+            assert_eq!(snapshot.auto_fetch_artwork, saved.auto_fetch_artwork);
+            assert_eq!(snapshot.rate_limit_bps, saved.download_limit_bps);
+            assert_eq!(snapshot.upload_limit_bps, saved.upload_limit_bps);
+        }
+    }
+    let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+    assert_eq!(reopened.ui_preferences(), &saved);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+fn evening_pause(id: u64) -> ScheduleRule {
+    ScheduleRule {
+        id,
+        name: String::from("Evening Peak"),
+        enabled: true,
+        weekdays_mask: ALL_WEEKDAYS,
+        start: LocalTime::new(19, 0).expect("time"),
+        end: LocalTime::new(23, 0).expect("time"),
+        action: ScheduleAction::Pause,
+    }
+}
+
+#[test]
+fn failed_schedule_insert_does_not_leave_a_rule_or_collide_with_retry() {
+    let (dir, db_path) = temp_db_path("failed_schedule_insert");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON schedules
+             BEGIN SELECT RAISE(ABORT, 'insert rejected'); END;",
+        )
+        .expect("create trigger");
+        let failed_id = service.add_schedule(evening_pause(0));
+        let error = service.take_storage_error().expect("error");
+        assert!(error.contains("insert rejected"), "{error}");
+        assert!(service.schedules().is_empty());
+        assert_eq!(failed_id, 0);
+
+        raw.execute_batch("DROP TRIGGER fail_insert")
+            .expect("allow insert");
+        let id = service.add_schedule(evening_pause(0));
+        assert!(id > 0);
+        assert_eq!(service.schedules(), &[evening_pause(id)]);
+        assert_eq!(service.last_storage_error(), None);
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn failed_schedule_edits_preserve_the_saved_rule_and_surface_each_error() {
+    let (dir, db_path) = temp_db_path("failed_schedule_edits");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service.add_schedule(evening_pause(0));
+        assert!(id > 0);
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON schedules
+             BEGIN SELECT RAISE(ABORT, 'insert rejected'); END;
+             CREATE TRIGGER fail_update BEFORE UPDATE ON schedules
+             BEGIN SELECT RAISE(ABORT, 'toggle rejected'); END;
+             CREATE TRIGGER fail_delete BEFORE DELETE ON schedules
+             BEGIN SELECT RAISE(ABORT, 'delete rejected'); END;",
+        )
+        .expect("create triggers");
+        assert!(!service.toggle_schedule(id));
+        let error = service.take_storage_error().expect("error");
+        assert!(error.contains("toggle rejected"), "{error}");
+        assert!(service.schedules()[0].enabled);
+        assert!(!service.remove_schedule(id));
+        let error = service.take_storage_error().expect("error");
+        assert!(error.contains("delete rejected"), "{error}");
+        assert_eq!(service.schedules(), &[evening_pause(id)]);
+
+        let mut app = DesktopApp::new(service);
+        let saved = app.snapshot().schedules;
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].enabled);
+        let add = r#"{"cmd":"add_schedule_preset","preset":"work_hours"}"#;
+        let toggle = format!(r#"{{"cmd":"toggle_schedule","id":{id}}}"#);
+        let remove = format!(r#"{{"cmd":"remove_schedule","id":{id}}}"#);
+        for (command, expected) in [
+            (add, "insert rejected"),
+            (toggle.as_str(), "toggle rejected"),
+            (remove.as_str(), "delete rejected"),
+        ] {
+            app.handle_ipc_json(command);
+            let snapshot = app.snapshot();
+            let error = snapshot.last_error.expect("visible write failure");
+            assert!(error.contains(expected), "{command}: {error}");
+            assert_eq!(snapshot.schedules, saved);
+        }
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn ignored_schedule_writes_cannot_reuse_an_id_or_change_an_existing_rule() {
+    let (dir, db_path) = temp_db_path("ignored_schedule_writes");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service.add_schedule(evening_pause(0));
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER skip_insert BEFORE INSERT ON schedules BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TRIGGER skip_update BEFORE UPDATE ON schedules BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TRIGGER skip_delete BEFORE DELETE ON schedules BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .expect("create triggers");
+        assert_eq!(service.add_schedule(evening_pause(0)), 0);
+        assert!(service.take_storage_error().is_some());
+        assert!(!service.toggle_schedule(id));
+        assert!(service.take_storage_error().is_some());
+        assert!(!service.remove_schedule(id));
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.schedules(), &[evening_pause(id)]);
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
     let (dir, db_path) = temp_db_path("service_schedules");
     let (id1, id2) = {
         let store = SqliteStore::open(&db_path).expect("open db");
@@ -728,16 +999,8 @@ fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
             end: LocalTime::new(6, 0).expect("time"),
             action: ScheduleAction::Allow,
         });
-        let id2 = service.add_schedule(ScheduleRule {
-            id: 0,
-            name: String::from("Evening Peak"),
-            enabled: true,
-            weekdays_mask: ALL_WEEKDAYS,
-            start: LocalTime::new(19, 0).expect("time"),
-            end: LocalTime::new(23, 0).expect("time"),
-            action: ScheduleAction::Pause,
-        });
-        service.toggle_schedule(id1);
+        let id2 = service.add_schedule(evening_pause(0));
+        assert!(service.toggle_schedule(id1));
         (id1, id2)
     };
 
