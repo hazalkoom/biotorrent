@@ -493,28 +493,33 @@ impl TorrentAdapter {
 
     /// Removes a torrent from the session and optionally deletes its downloaded files.
     ///
+    /// In-memory handle and selection tracking are removed only after `session.delete` succeeds so
+    /// a failed delete remains retryable.
+    ///
     /// # Errors
     ///
     /// Returns an error string if `librqbit` fails to delete the torrent.
     pub async fn remove(&self, id: DownloadId, delete_files: bool) -> Result<(), String> {
-        let rqbit_id = {
-            let Ok(mut map) = self.handles.lock() else {
-                return Err(String::from("torrent handle map poisoned"));
-            };
-            map.remove(&id)
-        };
-        if let Ok(mut sets) = self.selected_sets.lock() {
-            sets.remove(&id);
-        }
-
+        let rqbit_id = self.lookup_id(id);
         let Some(rqbit_id) = rqbit_id else {
+            if let Ok(mut sets) = self.selected_sets.lock() {
+                sets.remove(&id);
+            }
             return Ok(());
         };
 
         self.session
             .delete(rqbit_id.into(), delete_files)
             .await
-            .map_err(|err| format!("failed to remove torrent: {err}"))
+            .map_err(|err| format!("failed to remove torrent: {err}"))?;
+
+        if let Ok(mut map) = self.handles.lock() {
+            map.remove(&id);
+        }
+        if let Ok(mut sets) = self.selected_sets.lock() {
+            sets.remove(&id);
+        }
+        Ok(())
     }
 
     /// Updates the live set of selected file indices for an active or paused torrent.
@@ -1016,5 +1021,36 @@ mod tests {
             .expect("create replacement");
         assert!(!replacement.session.cancellation_token().is_cancelled());
         assert_eq!(replacement.session_payload_bytes(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn remove_preserves_tracking_when_session_delete_fails() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        use crate::domain::DownloadId;
+
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .expect("create session");
+        let id = DownloadId::new(77);
+        adapter
+            .handles
+            .lock()
+            .expect("handles lock")
+            .insert(id, 999_999);
+        adapter
+            .selected_sets
+            .lock()
+            .expect("selected lock")
+            .insert(id, Arc::new(Mutex::new(Some(HashSet::from([0usize])))));
+
+        let err = adapter
+            .remove(id, false)
+            .await
+            .expect_err("unknown rqbit_id must fail");
+        assert!(err.contains("failed to remove torrent"));
+        assert!(adapter.has_handle(id));
+        assert!(adapter.is_managed(id));
     }
 }
