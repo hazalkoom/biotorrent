@@ -5,6 +5,7 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Torrent verification rejects short payload files:** A missing or truncated file is no longer zero-padded during piece checking, preventing absent all-zero torrent pieces from being marked complete.
 - **Safer shared database use:** Download IDs are allocated atomically in the database and startup migrations are serialized, so the desktop app, remote API and browser helper can share one database without duplicate IDs or migration races. Late transfer events no longer overwrite paused, stopped, completed or failed downloads, and database read/write errors are surfaced instead of silently dropping changes.
 
 ### Security

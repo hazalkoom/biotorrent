@@ -26,6 +26,28 @@ fn synthetic_torrent_bytes() -> Vec<u8> {
     out
 }
 
+const SYNTHETIC_PIECE_LENGTH: u64 = 16 * 1024;
+const SHA1_OF_ZERO_PIECE: [u8; 20] = [
+    0x89, 0x72, 0x56, 0xb6, 0x70, 0x9e, 0x1a, 0x4d, 0xa9, 0xda, 0xba, 0x92, 0xb6, 0xbd, 0xe3, 0x9c,
+    0xcf, 0xcc, 0xd8, 0xc1,
+];
+
+/// Builds a synthetic single-file torrent containing only zero bytes. The length must be an exact
+/// number of pieces so every piece uses the same known SHA-1 digest.
+fn synthetic_zero_torrent_bytes(length: u64) -> Vec<u8> {
+    assert!(length > 0 && length.is_multiple_of(SYNTHETIC_PIECE_LENGTH));
+    let hash_bytes_length = length / SYNTHETIC_PIECE_LENGTH * SHA1_OF_ZERO_PIECE.len() as u64;
+    let mut out = format!(
+        "d4:infod6:lengthi{length}e4:name9:zeros.bin12:piece lengthi{SYNTHETIC_PIECE_LENGTH}e6:pieces{hash_bytes_length}:",
+    )
+    .into_bytes();
+    for _ in 0..length / SYNTHETIC_PIECE_LENGTH {
+        out.extend_from_slice(&SHA1_OF_ZERO_PIECE);
+    }
+    out.extend_from_slice(b"ee");
+    out
+}
+
 fn temp_torrent_dir(label: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -243,6 +265,150 @@ async fn reopening_session_resumes_existing_bytes_on_disk_without_redownloading(
 
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn missing_or_truncated_zero_data_is_not_accepted_as_verified() {
+    for (case, existing_length) in [("missing", None), ("truncated", Some(1u64))] {
+        let dir = temp_torrent_dir(case);
+        std::fs::create_dir_all(&dir).expect("create test directory");
+        let torrent_path = dir.join("zeros.torrent");
+        std::fs::write(
+            &torrent_path,
+            synthetic_zero_torrent_bytes(SYNTHETIC_PIECE_LENGTH),
+        )
+        .expect("write torrent metadata");
+
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&out_dir).expect("create output directory");
+        if let Some(length) = existing_length {
+            std::fs::write(out_dir.join("zeros.bin"), vec![0; length as usize])
+                .expect("write truncated payload");
+        }
+
+        let adapter = TorrentAdapter::new(out_dir.clone(), true)
+            .await
+            .expect("create local session");
+        let id = DownloadId::new(1);
+        adapter
+            .add_torrent_file(id, &torrent_path, Some(vec![0]))
+            .await
+            .expect("add synthetic torrent");
+
+        let mut checked = None;
+        for _ in 0..80 {
+            if let Some(snapshot) = adapter.stats_snapshot(id)
+                && !snapshot.is_checking
+            {
+                checked = Some(snapshot);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let snapshot = checked.expect("initial verification should finish");
+        assert!(
+            !snapshot.finished,
+            "{case} zero bytes must not pass the piece checksum as if the payload existed"
+        );
+        assert_eq!(snapshot.bytes_done, 0);
+
+        adapter.remove(id, false).await.expect("remove torrent");
+        std::fs::remove_dir_all(&dir).expect("remove test directory");
+    }
+}
+
+#[tokio::test]
+async fn complete_zero_data_passes_torrent_piece_verification() {
+    let dir = temp_torrent_dir("valid-zero-payload");
+    std::fs::create_dir_all(&dir).expect("create test directory");
+    let torrent_path = dir.join("zeros.torrent");
+    std::fs::write(
+        &torrent_path,
+        synthetic_zero_torrent_bytes(SYNTHETIC_PIECE_LENGTH),
+    )
+    .expect("write torrent metadata");
+    let out_dir = dir.join("out");
+    std::fs::create_dir_all(&out_dir).expect("create output directory");
+    std::fs::write(
+        out_dir.join("zeros.bin"),
+        vec![0; SYNTHETIC_PIECE_LENGTH as usize],
+    )
+    .expect("write complete payload");
+
+    let adapter = TorrentAdapter::new(out_dir, true)
+        .await
+        .expect("create local session");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add synthetic torrent");
+
+    let mut snapshot = None;
+    for _ in 0..80 {
+        if let Some(current) = adapter.stats_snapshot(id)
+            && !current.is_checking
+        {
+            snapshot = Some(current);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let snapshot = snapshot.expect("initial verification should finish");
+    assert!(snapshot.finished);
+    assert_eq!(snapshot.bytes_done, SYNTHETIC_PIECE_LENGTH);
+
+    adapter.remove(id, false).await.expect("remove torrent");
+    std::fs::remove_dir_all(&dir).expect("remove test directory");
+}
+
+/// Measures engine initialization on a sparse synthetic payload; this is a repeatable local probe,
+/// not a substitute for cold-cache benchmarks on real storage devices.
+#[tokio::test]
+#[ignore = "manual strict torrent verification benchmark; run with --ignored --nocapture"]
+async fn benchmark_strict_torrent_verification_of_256_mib_existing_payload() {
+    const PAYLOAD_LENGTH: u64 = 256 * 1024 * 1024;
+    let dir = temp_torrent_dir("verification-benchmark");
+    std::fs::create_dir_all(&dir).expect("create benchmark directory");
+    let torrent_path = dir.join("zeros.torrent");
+    std::fs::write(&torrent_path, synthetic_zero_torrent_bytes(PAYLOAD_LENGTH))
+        .expect("write torrent metadata");
+    let out_dir = dir.join("out");
+    std::fs::create_dir_all(&out_dir).expect("create output directory");
+    std::fs::File::create(out_dir.join("zeros.bin"))
+        .expect("create sparse payload")
+        .set_len(PAYLOAD_LENGTH)
+        .expect("set sparse payload length");
+
+    let adapter = TorrentAdapter::new(out_dir, true)
+        .await
+        .expect("create local session");
+    let started = std::time::Instant::now();
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add synthetic torrent");
+
+    let mut snapshot = None;
+    for _ in 0..400 {
+        if let Some(current) = adapter.stats_snapshot(id)
+            && !current.is_checking
+        {
+            snapshot = Some(current);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let snapshot = snapshot.expect("benchmark verification should finish within 10 seconds");
+    assert!(snapshot.finished, "sparse zero payload should verify");
+    eprintln!(
+        "strictly verified {PAYLOAD_LENGTH} bytes in {:?}",
+        started.elapsed()
+    );
+
+    adapter.remove(id, false).await.expect("remove torrent");
+    std::fs::remove_dir_all(&dir).expect("remove benchmark directory");
 }
 
 #[tokio::test]

@@ -706,6 +706,17 @@ impl SelectiveFilesystemStorage {
             .open(path)?)
     }
 
+    /// Reads exactly one requested range. EOF is an error rather than implicit zero bytes, or a
+    /// missing all-zero piece could incorrectly pass torrent verification.
+    fn read_exact_at(
+        file: &mut std::fs::File,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> std::io::Result<()> {
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
     fn promote_slot(slot: &mut FileSlot, full_path: &Path) -> anyhow::Result<()> {
         if matches!(slot, FileSlot::Disk { .. }) {
             return Ok(());
@@ -783,18 +794,8 @@ impl TorrentStorage for SelectiveFilesystemStorage {
             Self::promote_slot(slot, &full_path)?;
         }
         match slot {
-            FileSlot::Disk { file } => {
-                file.seek(SeekFrom::Start(offset))?;
-                let mut read = 0usize;
-                while read < buf.len() {
-                    let n = file.read(&mut buf[read..])?;
-                    if n == 0 {
-                        buf[read..].fill(0);
-                        break;
-                    }
-                    read += n;
-                }
-            }
+            FileSlot::Disk { file } => Self::read_exact_at(file, offset, buf)?,
+
             FileSlot::Skipped { boundary, .. } => {
                 buf.fill(0);
                 let req_end = offset.saturating_add(buf.len() as u64);
