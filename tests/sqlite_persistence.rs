@@ -610,3 +610,156 @@ fn duplicate_primary_key_save_fails_without_polluting_memory() {
     assert_eq!(store.list()[0].name(), "first.bin");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn persists_uploaded_bytes_in_quota_across_restarts() {
+    let (dir, db_path) = temp_db_path("quota_upload");
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.record_upload_bytes(DownloadKind::Torrent, 2_048);
+        service.record_upload_bytes(DownloadKind::Http, 512);
+        assert_eq!(service.quota().torrent_up_bytes, 2_048);
+        assert_eq!(service.quota().http_up_bytes, 512);
+    }
+
+    let reopened = SqliteStore::open(&db_path).expect("reopen db");
+    let service = AppService::new(reopened);
+    assert_eq!(service.quota().torrent_up_bytes, 2_048);
+    assert_eq!(service.quota().http_up_bytes, 512);
+    assert_eq!(service.quota().total_bytes(), 2_560);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persists_quota_queue_seeding_and_ui_preferences_across_restarts() {
+    use rustorrent::application::UiPreferences;
+    use rustorrent::domain::quota::QuotaPolicy;
+    use rustorrent::domain::schedule::SeedingPolicy;
+
+    let (dir, db_path) = temp_db_path("policies_and_ui_prefs");
+    {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: Some(50 * 1024 * 1024 * 1024),
+            warning_percent: 75,
+            auto_pause_on_limit: false,
+        });
+        service.set_max_concurrent(7);
+        service.set_seeding_policy(SeedingPolicy::SeedUntilStopped);
+        service.set_ui_preferences(UiPreferences {
+            theme: String::from("light"),
+            save_dir: Some(String::from("/tmp/my-downloads")),
+            auto_fetch_artwork: false,
+            download_limit_bps: Some(2_000_000),
+            upload_limit_bps: Some(500_000),
+        });
+    }
+
+    {
+        let reopened = SqliteStore::open(&db_path).expect("reopen db");
+        let mut service = AppService::new(reopened);
+        assert_eq!(
+            service.quota_policy(),
+            &QuotaPolicy {
+                monthly_limit_bytes: Some(50 * 1024 * 1024 * 1024),
+                warning_percent: 75,
+                auto_pause_on_limit: false,
+            }
+        );
+        assert_eq!(service.queue_policy().max_concurrent(), 7);
+        assert_eq!(service.seeding_policy(), SeedingPolicy::SeedUntilStopped);
+        assert_eq!(
+            service.ui_preferences(),
+            &UiPreferences {
+                theme: String::from("light"),
+                save_dir: Some(String::from("/tmp/my-downloads")),
+                auto_fetch_artwork: false,
+                download_limit_bps: Some(2_000_000),
+                upload_limit_bps: Some(500_000),
+            }
+        );
+
+        // Clearing optional limits back to None and clamping max_concurrent must persist too.
+        service.set_quota_policy(QuotaPolicy {
+            monthly_limit_bytes: None,
+            warning_percent: 90,
+            auto_pause_on_limit: true,
+        });
+        service.set_max_concurrent(0);
+        service.set_ui_preferences(UiPreferences {
+            theme: String::from("dark"),
+            save_dir: None,
+            auto_fetch_artwork: true,
+            download_limit_bps: None,
+            upload_limit_bps: None,
+        });
+    }
+
+    let reopened = SqliteStore::open(&db_path).expect("reopen db again");
+    let service = AppService::new(reopened);
+    assert_eq!(service.quota_policy().monthly_limit_bytes, None);
+    assert_eq!(service.quota_policy().warning_percent, 90);
+    assert!(service.quota_policy().auto_pause_on_limit);
+    assert_eq!(service.queue_policy().max_concurrent(), 1);
+    assert_eq!(service.ui_preferences().theme, "dark");
+    assert_eq!(service.ui_preferences().save_dir, None);
+    assert!(service.ui_preferences().auto_fetch_artwork);
+    assert_eq!(service.ui_preferences().download_limit_bps, None);
+    assert_eq!(service.ui_preferences().upload_limit_bps, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
+    use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
+
+    let (dir, db_path) = temp_db_path("service_schedules");
+    let (id1, id2) = {
+        let store = SqliteStore::open(&db_path).expect("open db");
+        let mut service = AppService::new(store);
+        let id1 = service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Night Owl"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(23, 0).expect("time"),
+            end: LocalTime::new(6, 0).expect("time"),
+            action: ScheduleAction::Allow,
+        });
+        let id2 = service.add_schedule(ScheduleRule {
+            id: 0,
+            name: String::from("Evening Peak"),
+            enabled: true,
+            weekdays_mask: ALL_WEEKDAYS,
+            start: LocalTime::new(19, 0).expect("time"),
+            end: LocalTime::new(23, 0).expect("time"),
+            action: ScheduleAction::Pause,
+        });
+        service.toggle_schedule(id1);
+        (id1, id2)
+    };
+
+    {
+        let reopened = SqliteStore::open(&db_path).expect("reopen db");
+        let mut service = AppService::new(reopened);
+        assert_eq!(service.schedules().len(), 2);
+        let s1 = service
+            .schedules()
+            .iter()
+            .find(|r| r.id == id1)
+            .expect("rule 1");
+        assert!(!s1.enabled);
+        assert_eq!(s1.name, "Night Owl");
+        assert!(service.remove_schedule(id2));
+        assert_eq!(service.schedules().len(), 1);
+    }
+
+    let final_store = SqliteStore::open(&db_path).expect("reopen db again");
+    let service = AppService::new(final_store);
+    assert_eq!(service.schedules().len(), 1);
+    assert_eq!(service.schedules()[0].id, id1);
+    assert!(!service.schedules()[0].enabled);
+    let _ = std::fs::remove_dir_all(&dir);
+}

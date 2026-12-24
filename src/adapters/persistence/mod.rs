@@ -16,13 +16,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::adapters::secrets::{CredentialStore, FileSecretStore};
-use crate::application::DownloadStore;
+use crate::application::{DownloadStore, UiPreferences};
 use crate::domain::HttpResumeMeta;
 use crate::domain::network::{
     ConnectionConfig, NetworkPolicy, redact_source_url, validate_proxy_url,
 };
-use crate::domain::quota::QuotaTracker;
-use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
+use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
+use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
@@ -651,6 +651,151 @@ impl DownloadStore for SqliteStore {
             allow_upload_and_seeding,
         }
         .normalized())
+    }
+
+    fn save_quota_policy(&mut self, policy: &QuotaPolicy) -> Result<(), String> {
+        let monthly = policy
+            .monthly_limit_bytes
+            .filter(|&v| v > 0)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let warning = policy.warning_percent.clamp(1, 100).to_string();
+        let auto_pause = if policy.auto_pause_on_limit { "1" } else { "0" };
+        self.set_settings(&[
+            ("quota.monthly_limit_bytes", &monthly),
+            ("quota.warning_percent", &warning),
+            ("quota.auto_pause_on_limit", auto_pause),
+        ])
+    }
+
+    fn load_quota_policy(&self) -> Result<QuotaPolicy, String> {
+        let def = QuotaPolicy::default();
+        let monthly_limit_bytes = self
+            .get_setting("quota.monthly_limit_bytes")?
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        let warning_percent = self
+            .get_setting("quota.warning_percent")?
+            .and_then(|v| v.parse::<u8>().ok())
+            .map_or(def.warning_percent, |v| v.clamp(1, 100));
+        let auto_pause_on_limit = self
+            .get_setting("quota.auto_pause_on_limit")?
+            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+        Ok(QuotaPolicy {
+            monthly_limit_bytes,
+            warning_percent,
+            auto_pause_on_limit,
+        })
+    }
+
+    fn save_queue_policy(&mut self, policy: QueuePolicy) -> Result<(), String> {
+        let max_c = policy.max_concurrent().clamp(1, 16).to_string();
+        self.set_settings(&[("queue.max_concurrent", &max_c)])
+    }
+
+    fn load_queue_policy(&self) -> Result<QueuePolicy, String> {
+        let max_concurrent = self
+            .get_setting("queue.max_concurrent")?
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or_else(
+                || QueuePolicy::default().max_concurrent(),
+                |v| v.clamp(1, 16),
+            );
+        Ok(QueuePolicy::new(max_concurrent))
+    }
+
+    fn save_seeding_policy(&mut self, policy: SeedingPolicy) -> Result<(), String> {
+        let raw = match policy {
+            SeedingPolicy::StopOnCompletion => "stop_on_completion",
+            SeedingPolicy::SeedUntilStopped => "seed_until_stopped",
+        };
+        self.set_settings(&[("seeding.policy", raw)])
+    }
+
+    fn load_seeding_policy(&self) -> Result<SeedingPolicy, String> {
+        Ok(match self.get_setting("seeding.policy")?.as_deref() {
+            Some("stop_on_completion") => SeedingPolicy::StopOnCompletion,
+            Some("seed_until_stopped") => SeedingPolicy::SeedUntilStopped,
+            _ => SeedingPolicy::default(),
+        })
+    }
+
+    fn save_ui_preferences(&mut self, prefs: &UiPreferences) -> Result<(), String> {
+        let theme = if prefs.theme.eq_ignore_ascii_case("light") {
+            "light"
+        } else {
+            "dark"
+        };
+        let save_dir = prefs.save_dir.as_deref().unwrap_or("");
+        let auto_art = if prefs.auto_fetch_artwork { "1" } else { "0" };
+        let dl_limit = prefs
+            .download_limit_bps
+            .filter(|&v| v > 0)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let ul_limit = prefs
+            .upload_limit_bps
+            .filter(|&v| v > 0)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        self.set_settings(&[
+            ("ui.theme", theme),
+            ("ui.save_dir", save_dir),
+            ("ui.auto_fetch_artwork", auto_art),
+            ("ui.download_limit_bps", &dl_limit),
+            ("ui.upload_limit_bps", &ul_limit),
+        ])
+    }
+
+    fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
+        let theme = match self.get_setting("ui.theme")?.as_deref() {
+            Some(v) if v.eq_ignore_ascii_case("light") => String::from("light"),
+            _ => String::from("dark"),
+        };
+        let save_dir = self
+            .get_setting("ui.save_dir")?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let auto_fetch_artwork = self
+            .get_setting("ui.auto_fetch_artwork")?
+            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+        let download_limit_bps = self
+            .get_setting("ui.download_limit_bps")?
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        let upload_limit_bps = self
+            .get_setting("ui.upload_limit_bps")?
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        Ok(UiPreferences {
+            theme,
+            save_dir,
+            auto_fetch_artwork,
+            download_limit_bps,
+            upload_limit_bps,
+        })
+    }
+
+    fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
+        SqliteStore::save_schedule(self, rule)
+    }
+
+    fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE schedules SET enabled = ?1 WHERE id = ?2",
+                params![i64::from(enabled), id as i64],
+            )
+            .map_err(|err| format!("failed to update schedule {id}: {err}"))?;
+        Ok(())
+    }
+
+    fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
+        SqliteStore::load_schedules(self)
+    }
+
+    fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
+        SqliteStore::delete_schedule(self, id)
     }
 }
 
