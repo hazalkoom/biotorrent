@@ -630,3 +630,83 @@ async fn with_policies_fails_explicitly_when_requested_listen_port_is_occupied()
     drop(listener);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn skipped_zero_file_is_not_verified_as_present_during_initial_check() {
+    let dir = temp_torrent_dir("skipped-zero-check");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let torrent_path = dir.join("show_zero.torrent");
+
+    // Two files (both 16 KiB) where piece 0 spans file 0 and piece 1 spans file 1 (all zeroes).
+    let mut info = Vec::new();
+    info.push(b'd');
+    info.extend_from_slice(&bencode_str(b"files"));
+    info.push(b'l');
+    for name in ["ep1.mkv", "ep2.mkv"] {
+        info.push(b'd');
+        info.extend_from_slice(&bencode_str(b"length"));
+        info.extend_from_slice(format!("i{SYNTHETIC_PIECE_LENGTH}e").as_bytes());
+        info.extend_from_slice(&bencode_str(b"path"));
+        info.push(b'l');
+        info.extend_from_slice(&bencode_str(name.as_bytes()));
+        info.push(b'e');
+        info.push(b'e');
+    }
+    info.push(b'e');
+    info.extend_from_slice(&bencode_str(b"name"));
+    info.extend_from_slice(&bencode_str(b"ShowZero"));
+    info.extend_from_slice(&bencode_str(b"piece length"));
+    info.extend_from_slice(format!("i{SYNTHETIC_PIECE_LENGTH}e").as_bytes());
+    info.extend_from_slice(&bencode_str(b"pieces"));
+    let mut hashes = Vec::with_capacity(40);
+    hashes.extend_from_slice(&SHA1_OF_ZERO_PIECE);
+    hashes.extend_from_slice(&SHA1_OF_ZERO_PIECE);
+    info.extend_from_slice(&bencode_str(&hashes));
+    info.push(b'e');
+
+    let mut root = Vec::new();
+    root.push(b'd');
+    root.extend_from_slice(&bencode_str(b"info"));
+    root.extend_from_slice(&info);
+    root.push(b'e');
+    std::fs::write(&torrent_path, &root).expect("write torrent");
+
+    let out_dir = dir.join("out");
+    std::fs::create_dir_all(&out_dir).expect("mkdir out");
+    std::fs::write(
+        out_dir.join("ep1.mkv"),
+        vec![0u8; SYNTHETIC_PIECE_LENGTH as usize],
+    )
+    .expect("write ep1");
+
+    let adapter = TorrentAdapter::new(out_dir.clone(), true)
+        .await
+        .expect("create session");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &torrent_path, Some(vec![0]))
+        .await
+        .expect("add selective torrent");
+
+    let mut checked = None;
+    for _ in 0..80 {
+        if let Some(snap) = adapter.stats_snapshot(id)
+            && !snap.is_checking
+        {
+            checked = Some(snap);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let snap = checked.expect("initial check should complete");
+    assert!(snap.finished, "selected ep1.mkv exists and is verified");
+    assert!(!out_dir.join("ep2.mkv").exists());
+    assert_eq!(
+        snap.file_progress.first().copied(),
+        Some(SYNTHETIC_PIECE_LENGTH)
+    );
+    assert_eq!(snap.file_progress.get(1).copied(), Some(0));
+
+    adapter.remove(id, false).await.expect("remove");
+    let _ = std::fs::remove_dir_all(&dir);
+}

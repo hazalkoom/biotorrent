@@ -698,19 +698,17 @@ impl Download {
     /// Transitions the task into [`DownloadStatus::Stopped`] while keeping it in the list.
     ///
     /// Unlike `remove`, stopping halts transfer activity without deleting task metadata or files.
-    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Checking`],
-    /// [`DownloadStatus::Downloading`], or [`DownloadStatus::Paused`].
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Downloading`], or
+    /// [`DownloadStatus::Paused`]. Refused while [`DownloadStatus::Checking`] so checksum
+    /// verification cannot be stopped mid-pass.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidTransition`] if the task is already stopped, completed,
-    /// or failed.
+    /// Returns [`DomainError::InvalidTransition`] if the task is checking, already stopped,
+    /// completed, or failed.
     pub fn stop(&mut self) -> Result<(), DomainError> {
         match self.status {
-            DownloadStatus::Queued
-            | DownloadStatus::Checking
-            | DownloadStatus::Downloading
-            | DownloadStatus::Paused => {
+            DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused => {
                 self.speed_bytes_per_sec = 0;
                 self.status = DownloadStatus::Stopped;
                 Ok(())
@@ -1246,7 +1244,17 @@ mod tests {
 
         dl.start().expect("restart");
         dl.set_checking(true);
-        dl.stop().expect("stop from checking");
+        assert_eq!(
+            dl.stop(),
+            Err(DomainError::InvalidTransition {
+                from: DownloadStatus::Checking,
+                to: DownloadStatus::Stopped,
+            })
+        );
+        assert_eq!(dl.status(), DownloadStatus::Checking);
+
+        dl.set_checking(false);
+        dl.stop().expect("stop after checking finishes");
         assert_eq!(dl.status(), DownloadStatus::Stopped);
     }
 
@@ -1460,5 +1468,29 @@ mod tests {
         assert_ne!(a, "sample-copy.bin");
         assert_ne!(a, b);
         assert!(a.ends_with(".bin"));
+    }
+
+    #[test]
+    fn cannot_stop_download_while_checking() {
+        let mut dl = Download::with_url(DownloadId::new(10), "https://example.com/a.bin", None)
+            .expect("valid url");
+        dl.start().expect("start");
+        dl.set_checking(true);
+        assert_eq!(dl.status(), DownloadStatus::Checking);
+
+        let err = dl.stop().expect_err("stop must fail while checking");
+        assert_eq!(
+            err,
+            DomainError::InvalidTransition {
+                from: DownloadStatus::Checking,
+                to: DownloadStatus::Stopped,
+            }
+        );
+        assert_eq!(dl.status(), DownloadStatus::Checking);
+
+        dl.set_checking(false);
+        assert_eq!(dl.status(), DownloadStatus::Downloading);
+        dl.stop().expect("stop allowed once checking finishes");
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
     }
 }

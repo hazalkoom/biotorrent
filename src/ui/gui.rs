@@ -1436,6 +1436,19 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn stop_one(&mut self, id: DownloadId) {
+        if self
+            .service
+            .list_downloads()
+            .iter()
+            .any(|dl| dl.id() == id && dl.status() == DownloadStatus::Checking)
+        {
+            self.last_error = self
+                .service
+                .stop_download(id)
+                .err()
+                .map(|err| err.to_string());
+            return;
+        }
         let was_seeding = self
             .service
             .list_downloads()
@@ -2284,7 +2297,10 @@ async fn poll_torrent_loop(
         if cancelled || (completed && controls.borrow().seeding == SeedingPolicy::StopOnCompletion)
         {
             adapter.pause(id).await?;
-            if !completed && let Some(snap) = adapter.stats_snapshot(id) {
+            if !completed
+                && let Some(snap) = adapter.stats_snapshot(id)
+                && !snap.is_checking
+            {
                 let _ = events_tx
                     .send(TransferEvent::Paused {
                         id,
@@ -3763,5 +3779,44 @@ mod tests {
         assert_eq!(card.card.upload_bps, 0);
         assert_eq!(card.card.peers, 0);
         assert!(!card.is_seeding);
+    }
+
+    #[test]
+    fn stop_one_rejects_checking_without_cancelling_worker() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_http_download("https://example.com/check.iso", None)
+            .expect("add");
+        app.service.start_download(id).expect("start");
+        assert!(
+            app.service
+                .apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done: 256,
+                    bytes_total: Some(1024),
+                    speed_bytes_per_sec: 0,
+                    downloaded_delta: 0,
+                    is_checking: true,
+                }))
+        );
+        let (tx, rx) = watch::channel(false);
+        app.active_cancels.insert(id, tx);
+
+        app.stop_one(id);
+
+        assert!(
+            app.active_cancels.contains_key(&id),
+            "stop_one must not cancel active worker while checking"
+        );
+        assert!(!*rx.borrow());
+        assert!(app.last_error.is_some());
+        let dl = app
+            .service
+            .list_downloads()
+            .iter()
+            .find(|d| d.id() == id)
+            .expect("download");
+        assert_eq!(dl.status(), DownloadStatus::Checking);
     }
 }

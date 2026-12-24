@@ -9,7 +9,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -664,12 +663,125 @@ const MAX_SKIPPED_BOUNDARY_ENTRIES: usize = 64;
 
 enum FileSlot {
     Disk {
-        file: std::fs::File,
+        file: Arc<std::fs::File>,
     },
     Skipped {
         boundary: HashMap<u64, Vec<u8>>,
         cached_bytes: usize,
     },
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ));
+        }
+        offset = offset.saturating_add(n as u64);
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_exact_at(_file: &std::fs::File, _offset: u64, _buf: &mut [u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "positional read is unsupported on this platform",
+    ))
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &std::fs::File, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &std::fs::File, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write whole buffer",
+            ));
+        }
+        offset = offset.saturating_add(n as u64);
+        buf = &buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_all_at(_file: &std::fs::File, _offset: u64, _buf: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "positional write is unsupported on this platform",
+    ))
+}
+
+/// Copies `[offset, offset + buf.len())` from cached skipped-boundary chunks into `buf`
+/// only when the cached chunks contiguously cover the entire requested range.
+fn read_covered_boundary(boundary: &HashMap<u64, Vec<u8>>, offset: u64, buf: &mut [u8]) -> bool {
+    if buf.is_empty() {
+        return true;
+    }
+    if boundary.is_empty() {
+        return false;
+    }
+    let req_end = offset.saturating_add(buf.len() as u64);
+    let mut intervals: Vec<(u64, u64)> = boundary
+        .iter()
+        .filter_map(|(&chunk_off, chunk_data)| {
+            let chunk_end = chunk_off.saturating_add(chunk_data.len() as u64);
+            let start = offset.max(chunk_off);
+            let end = req_end.min(chunk_end);
+            (start < end).then_some((start, end))
+        })
+        .collect();
+    if intervals.is_empty() {
+        return false;
+    }
+    intervals.sort_unstable_by_key(|&(start, _)| start);
+    let mut covered_until = offset;
+    for (start, end) in intervals {
+        if start > covered_until {
+            return false;
+        }
+        covered_until = covered_until.max(end);
+        if covered_until >= req_end {
+            break;
+        }
+    }
+    if covered_until < req_end {
+        return false;
+    }
+    for (&chunk_off, chunk_data) in boundary {
+        let chunk_end = chunk_off.saturating_add(chunk_data.len() as u64);
+        let overlap_start = offset.max(chunk_off);
+        let overlap_end = req_end.min(chunk_end);
+        if overlap_start < overlap_end {
+            let dst_start = (overlap_start - offset) as usize;
+            let src_start = (overlap_start - chunk_off) as usize;
+            let len = (overlap_end - overlap_start) as usize;
+            buf[dst_start..dst_start + len]
+                .copy_from_slice(&chunk_data[src_start..src_start + len]);
+        }
+    }
+    true
 }
 
 struct SelectiveFilesystemStorage {
@@ -706,30 +818,20 @@ impl SelectiveFilesystemStorage {
             .open(path)?)
     }
 
-    /// Reads exactly one requested range. EOF is an error rather than implicit zero bytes, or a
-    /// missing all-zero piece could incorrectly pass torrent verification.
-    fn read_exact_at(
-        file: &mut std::fs::File,
-        offset: u64,
-        buffer: &mut [u8],
-    ) -> std::io::Result<()> {
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buffer)
-    }
-
-    fn promote_slot(slot: &mut FileSlot, full_path: &Path) -> anyhow::Result<()> {
-        if matches!(slot, FileSlot::Disk { .. }) {
-            return Ok(());
+    fn promote_slot(slot: &mut FileSlot, full_path: &Path) -> anyhow::Result<Arc<std::fs::File>> {
+        if let FileSlot::Disk { file } = slot {
+            return Ok(Arc::clone(file));
         }
-        let mut file = Self::open_disk_file(full_path)?;
+        let file = Arc::new(Self::open_disk_file(full_path)?);
         if let FileSlot::Skipped { boundary, .. } = slot {
             for (&off, data) in boundary.iter() {
-                file.seek(SeekFrom::Start(off))?;
-                file.write_all(data)?;
+                write_all_at(&file, off, data)?;
             }
         }
-        *slot = FileSlot::Disk { file };
-        Ok(())
+        *slot = FileSlot::Disk {
+            file: Arc::clone(&file),
+        };
+        Ok(file)
     }
 }
 
@@ -762,7 +864,7 @@ impl TorrentStorage for SelectiveFilesystemStorage {
                 continue;
             }
 
-            let file = Self::open_disk_file(&full_path)?;
+            let file = Arc::new(Self::open_disk_file(&full_path)?);
             next_slots.push(FileSlot::Disk { file });
         }
 
@@ -783,35 +885,34 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         } else {
             None
         };
-        let mut guard = self
-            .slots
-            .lock()
-            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
-        let slot = guard
-            .get_mut(file_id)
-            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
-        if let Some(full_path) = selected_and_path {
-            Self::promote_slot(slot, &full_path)?;
-        }
-        match slot {
-            FileSlot::Disk { file } => Self::read_exact_at(file, offset, buf)?,
-
-            FileSlot::Skipped { boundary, .. } => {
-                buf.fill(0);
-                let req_end = offset.saturating_add(buf.len() as u64);
-                for (&chunk_off, chunk_data) in boundary.iter() {
-                    let chunk_end = chunk_off.saturating_add(chunk_data.len() as u64);
-                    let overlap_start = offset.max(chunk_off);
-                    let overlap_end = req_end.min(chunk_end);
-                    if overlap_start < overlap_end {
-                        let dst_start = (overlap_start - offset) as usize;
-                        let src_start = (overlap_start - chunk_off) as usize;
-                        let len = (overlap_end - overlap_start) as usize;
-                        buf[dst_start..dst_start + len]
-                            .copy_from_slice(&chunk_data[src_start..src_start + len]);
+        let disk_file = {
+            let mut guard = self
+                .slots
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+            let slot = guard
+                .get_mut(file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+            if let Some(full_path) = selected_and_path {
+                Some(Self::promote_slot(slot, &full_path)?)
+            } else {
+                match slot {
+                    FileSlot::Disk { file } => Some(Arc::clone(file)),
+                    FileSlot::Skipped { boundary, .. } => {
+                        if !read_covered_boundary(boundary, offset, buf) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "skipped file not present on disk",
+                            )
+                            .into());
+                        }
+                        None
                     }
                 }
             }
+        };
+        if let Some(file) = disk_file {
+            read_exact_at(&file, offset, buf)?;
         }
         Ok(())
     }
@@ -822,46 +923,49 @@ impl TorrentStorage for SelectiveFilesystemStorage {
         } else {
             None
         };
-        let mut guard = self
-            .slots
-            .lock()
-            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
-        let slot = guard
-            .get_mut(file_id)
-            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
-        if matches!(slot, FileSlot::Skipped { .. }) && selected_and_path.is_some() {
-            drop(guard);
-            // Re-check and promote cleanly using single helper without nested locks.
-            return self.promote_and_write(file_id, offset, buf);
-        }
-        match slot {
-            FileSlot::Disk { file } => {
-                file.seek(SeekFrom::Start(offset))?;
-                file.write_all(buf)?;
+        let disk_file = {
+            let mut guard = self
+                .slots
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+            let slot = guard
+                .get_mut(file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+            if matches!(slot, FileSlot::Skipped { .. }) && selected_and_path.is_some() {
+                drop(guard);
+                // Re-check and promote cleanly using single helper without nested locks.
+                return self.promote_and_write(file_id, offset, buf);
             }
-            FileSlot::Skipped {
-                boundary,
-                cached_bytes,
-            } => {
-                if buf.len() > MAX_SKIPPED_BOUNDARY_BYTES {
-                    return Ok(());
-                }
-                if let Some(prev) = boundary.remove(&offset) {
-                    *cached_bytes = cached_bytes.saturating_sub(prev.len());
-                }
-                while boundary.len() >= MAX_SKIPPED_BOUNDARY_ENTRIES
-                    || cached_bytes.saturating_add(buf.len()) > MAX_SKIPPED_BOUNDARY_BYTES
-                {
-                    let Some(&evict_key) = boundary.keys().min() else {
-                        break;
-                    };
-                    if let Some(evicted) = boundary.remove(&evict_key) {
-                        *cached_bytes = cached_bytes.saturating_sub(evicted.len());
+            match slot {
+                FileSlot::Disk { file } => Some(Arc::clone(file)),
+                FileSlot::Skipped {
+                    boundary,
+                    cached_bytes,
+                } => {
+                    if buf.len() > MAX_SKIPPED_BOUNDARY_BYTES {
+                        return Ok(());
                     }
+                    if let Some(prev) = boundary.remove(&offset) {
+                        *cached_bytes = cached_bytes.saturating_sub(prev.len());
+                    }
+                    while boundary.len() >= MAX_SKIPPED_BOUNDARY_ENTRIES
+                        || cached_bytes.saturating_add(buf.len()) > MAX_SKIPPED_BOUNDARY_BYTES
+                    {
+                        let Some(&evict_key) = boundary.keys().min() else {
+                            break;
+                        };
+                        if let Some(evicted) = boundary.remove(&evict_key) {
+                            *cached_bytes = cached_bytes.saturating_sub(evicted.len());
+                        }
+                    }
+                    *cached_bytes = cached_bytes.saturating_add(buf.len());
+                    boundary.insert(offset, buf.to_vec());
+                    None
                 }
-                *cached_bytes = cached_bytes.saturating_add(buf.len());
-                boundary.insert(offset, buf.to_vec());
             }
+        };
+        if let Some(file) = disk_file {
+            write_all_at(&file, offset, buf)?;
         }
         Ok(())
     }
@@ -958,18 +1062,17 @@ impl SelectiveFilesystemStorage {
         let Some(full_path) = self.file_path_for(file_id) else {
             return Ok(());
         };
-        let mut guard = self
-            .slots
-            .lock()
-            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
-        let slot = guard
-            .get_mut(file_id)
-            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
-        Self::promote_slot(slot, &full_path)?;
-        if let FileSlot::Disk { file } = slot {
-            file.seek(SeekFrom::Start(offset))?;
-            file.write_all(buf)?;
-        }
+        let disk_file = {
+            let mut guard = self
+                .slots
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+            let slot = guard
+                .get_mut(file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+            Self::promote_slot(slot, &full_path)?
+        };
+        write_all_at(&disk_file, offset, buf)?;
         Ok(())
     }
 }
@@ -1097,5 +1200,89 @@ mod tests {
             }
             FileSlot::Disk { .. } => panic!("expected skipped slot"),
         }
+    }
+
+    #[test]
+    fn skipped_slot_pread_fails_when_uncovered_and_succeeds_when_covered() {
+        use super::FileSlot;
+
+        let mut boundary = std::collections::HashMap::new();
+        boundary.insert(0u64, b"hello ".to_vec());
+        boundary.insert(6u64, b"world".to_vec());
+
+        let empty_storage = SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            file_paths: Default::default(),
+            slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
+                boundary: std::collections::HashMap::new(),
+                cached_bytes: 0,
+            }]),
+        };
+        let mut buf = [0u8; 11];
+        assert!(
+            empty_storage.pread_exact(0, 0, &mut buf).is_err(),
+            "uncovered skipped range must fail rather than returning zero bytes"
+        );
+
+        let partial_storage = SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            file_paths: Default::default(),
+            slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
+                boundary: std::collections::HashMap::from([(0u64, b"hello".to_vec())]),
+                cached_bytes: 5,
+            }]),
+        };
+        assert!(partial_storage.pread_exact(0, 0, &mut buf).is_err());
+
+        let covered_storage = SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            file_paths: Default::default(),
+            slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
+                boundary,
+                cached_bytes: 11,
+            }]),
+        };
+        covered_storage
+            .pread_exact(0, 0, &mut buf)
+            .expect("fully covered boundary range should succeed");
+        assert_eq!(&buf, b"hello world");
+    }
+
+    #[test]
+    fn disk_slot_positional_read_and_write_roundtrip() {
+        use super::FileSlot;
+
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-positional-io-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file_path = dir.join("data.bin");
+        let file = std::sync::Arc::new(
+            SelectiveFilesystemStorage::open_disk_file(&file_path).expect("open"),
+        );
+
+        let storage = SelectiveFilesystemStorage {
+            output_folder: dir.clone(),
+            selected_files: Default::default(),
+            file_paths: std::sync::Mutex::new(vec![Some(file_path)]),
+            slots: std::sync::Mutex::new(vec![FileSlot::Disk { file }]),
+        };
+
+        storage.pwrite_all(0, 4, b"RUST").expect("positional write");
+        let mut buf = [0u8; 4];
+        storage
+            .pread_exact(0, 4, &mut buf)
+            .expect("positional read");
+        assert_eq!(&buf, b"RUST");
+        assert!(storage.pread_exact(0, 100, &mut buf).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
