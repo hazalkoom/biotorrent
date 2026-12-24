@@ -12,7 +12,8 @@ from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "check-budgets.py"
 SPEC = importlib.util.spec_from_file_location("check_budgets", SCRIPT_PATH)
-assert SPEC is not None and SPEC.loader is not None
+assert SPEC is not None
+assert SPEC.loader is not None
 check_budgets = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_budgets)
 
