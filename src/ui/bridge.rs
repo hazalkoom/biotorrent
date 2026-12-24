@@ -935,10 +935,9 @@ mod tests {
         )
         .expect("snapshot");
         assert!(
-            snap2
-                .last_error
-                .as_deref()
-                .is_some_and(|e| e.contains("Cannot verify torrent files without a managed session")),
+            snap2.last_error.as_deref().is_some_and(
+                |e| e.contains("Cannot verify torrent files without a managed session")
+            ),
             "expected managed-session error, got {:?}",
             snap2.last_error
         );
