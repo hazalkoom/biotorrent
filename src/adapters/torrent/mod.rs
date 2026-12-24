@@ -274,50 +274,18 @@ impl TorrentAdapter {
             ..Default::default()
         });
 
-        let session = match Session::new_with_opts(output_dir.clone(), build_opts(primary_listen))
+        let session = Session::new_with_opts(output_dir.clone(), build_opts(primary_listen))
             .await
-        {
-            Ok(s) => s,
-            Err(_) if can_listen && cfg.enable_utp => {
-                // Fall back to TCP-only on the requested port if uTP binding fails on this host.
-                let tcp_fallback = Some(ListenerOptions {
-                    mode: ListenerMode::TcpOnly,
-                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, cfg.listen_port)),
-                    enable_upnp_port_forwarding: cfg.enable_upnp,
-                    ..Default::default()
-                });
-                match Session::new_with_opts(output_dir.clone(), build_opts(tcp_fallback)).await {
-                    Ok(s) => s,
-                    Err(_) => {
-                        let ephemeral = Some(ListenerOptions {
-                            mode: ListenerMode::TcpOnly,
-                            listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                            enable_upnp_port_forwarding: false,
-                            ..Default::default()
-                        });
-                        Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
-                            .await
-                            .map_err(|err| {
-                                format!("failed to initialize librqbit session: {err}")
-                            })?
-                    }
+            .map_err(|err| {
+                if can_listen {
+                    format!(
+                        "failed to bind torrent listener on port {} (uTP={}, UPnP={}): {err}",
+                        cfg.listen_port, cfg.enable_utp, cfg.enable_upnp
+                    )
+                } else {
+                    format!("failed to initialize librqbit session: {err}")
                 }
-            }
-            Err(err) if can_listen => {
-                let ephemeral = Some(ListenerOptions {
-                    mode: ListenerMode::TcpOnly,
-                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                    enable_upnp_port_forwarding: false,
-                    ..Default::default()
-                });
-                Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
-                    .await
-                    .map_err(|e| format!("failed to initialize librqbit session: {err} / {e}"))?
-            }
-            Err(err) => {
-                return Err(format!("failed to initialize librqbit session: {err}"));
-            }
-        };
+            })?;
 
         Ok(Self {
             session,
