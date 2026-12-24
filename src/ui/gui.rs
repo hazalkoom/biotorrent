@@ -798,7 +798,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.sync_torrent_file_selection(id);
     }
 
-    /// Pauses all active transfers and persists state.
+    /// Pauses all active or queued transfers and persists state.
     pub fn pause_all_active(&mut self) {
         self.pending_torrent_starts.clear();
         self.stop_seeders();
@@ -806,7 +806,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             .service
             .list_downloads()
             .iter()
-            .filter(|d| d.is_active())
+            .filter(|d| d.is_active() || d.status() == DownloadStatus::Queued)
             .map(Download::id)
             .collect();
         for id in ids {
@@ -1085,12 +1085,13 @@ impl<S: DownloadStore> DesktopApp<S> {
             .collect();
 
         let total_download_bps: u64 = all.iter().map(Download::speed_bytes_per_sec).sum();
-        let total_upload_bps: u64 = self.torrent_telemetry.values().map(|(_, up)| *up).sum();
-        let total_peers: usize = self
-            .torrent_telemetry
-            .values()
-            .map(|(peers, _)| *peers)
-            .sum();
+        let (total_upload_bps, total_peers) = all
+            .iter()
+            .filter(|dl| dl.is_active() || self.is_seeding(dl))
+            .filter_map(|dl| self.torrent_telemetry.get(&dl.id()))
+            .fold((0u64, 0usize), |(up_acc, peers_acc), &(peers, up)| {
+                (up_acc.saturating_add(up), peers_acc.saturating_add(peers))
+            });
         let quota_warning = match self.service.quota_status() {
             QuotaStatus::Warning {
                 used_bytes,
@@ -1946,6 +1947,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 TransferEvent::Completed { id, .. } => {
                     if !self.torrent_workers.contains_key(&id) {
                         self.active_cancels.remove(&id);
+                        self.torrent_telemetry.remove(&id);
                     }
                     self.resume_meta.remove(&id);
                 }
@@ -2154,10 +2156,15 @@ impl<S: DownloadStore> DesktopApp<S> {
     fn build_card_dto(&self, dl: &Download) -> DownloadCardDto {
         let id = dl.id();
         let rev = self.artwork_revisions.get(&id).copied().unwrap_or(0);
+        let telemetry = if dl.is_active() || self.is_seeding(dl) {
+            self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
         build_download_card_dto(
             dl,
             self.torrent_files.get(&id).map(Vec::as_slice),
-            self.torrent_telemetry.get(&id).copied().unwrap_or((0, 0)),
+            telemetry,
             self.torrent_file_progress.get(&id).map(Vec::as_slice),
             format!("artwork/{}?v={rev}", id.as_u64()),
         )
@@ -3657,5 +3664,104 @@ mod tests {
         app.enforce_schedule_at(Weekday::Mon, LocalTime::new(20, 0).expect("time"));
         assert!(app.active_cancels.is_empty());
         assert!(*rx.borrow());
+    }
+
+    #[test]
+    fn pause_all_pauses_active_and_queued_without_touching_finished_and_clears_telemetry() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let active_id = app
+            .service
+            .add_http_download("https://example.com/active.bin", None)
+            .expect("add active");
+        let queued_id = app
+            .service
+            .add_http_download("https://example.com/queued.bin", None)
+            .expect("add queued");
+        let completed_id = app
+            .service
+            .add_http_download("https://example.com/done.bin", None)
+            .expect("add completed");
+
+        app.service.start_download(active_id).expect("start active");
+        app.service
+            .start_download(completed_id)
+            .expect("start completed");
+        assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
+            id: completed_id,
+            final_path: std::path::PathBuf::from("downloads/done.bin"),
+            bytes_total: 1024,
+            downloaded_delta: 0,
+        }));
+
+        app.torrent_telemetry.insert(active_id, (8, 4_096));
+        app.torrent_telemetry.insert(queued_id, (2, 512));
+
+        app.pause_all_active();
+
+        let snap = app.snapshot();
+        assert_eq!(snap.total_upload_bps, 0);
+        assert_eq!(snap.total_peers, 0);
+
+        let active_card = snap
+            .downloads
+            .iter()
+            .find(|d| d.card.id == active_id.as_u64())
+            .expect("active card");
+        assert_eq!(active_card.card.status, "Paused");
+        assert_eq!(active_card.card.speed_bps, 0);
+        assert_eq!(active_card.card.upload_bps, 0);
+        assert!(!active_card.is_seeding);
+
+        let queued_card = snap
+            .downloads
+            .iter()
+            .find(|d| d.card.id == queued_id.as_u64())
+            .expect("queued card");
+        assert_eq!(queued_card.card.status, "Paused");
+        assert_eq!(queued_card.card.speed_bps, 0);
+        assert_eq!(queued_card.card.upload_bps, 0);
+        assert!(!queued_card.is_seeding);
+
+        let completed_card = snap
+            .downloads
+            .iter()
+            .find(|d| d.card.id == completed_id.as_u64())
+            .expect("completed card");
+        assert_eq!(completed_card.card.status, "Completed");
+        assert_eq!(completed_card.card.speed_bps, 0);
+        assert_eq!(completed_card.card.upload_bps, 0);
+        assert!(!completed_card.is_seeding);
+    }
+
+    #[test]
+    fn completed_non_seeding_download_reports_zero_speeds_in_snapshot() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_http_download("https://example.com/finished.iso", None)
+            .expect("add");
+        app.service.start_download(id).expect("start");
+        assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
+            id,
+            final_path: std::path::PathBuf::from("downloads/finished.iso"),
+            bytes_total: 2048,
+            downloaded_delta: 0,
+        }));
+        // Simulate stale telemetry left behind on a non-seeding completed download.
+        app.torrent_telemetry.insert(id, (12, 65_536));
+
+        let snap = app.snapshot();
+        assert_eq!(snap.total_upload_bps, 0);
+        assert_eq!(snap.total_peers, 0);
+        let card = snap
+            .downloads
+            .iter()
+            .find(|d| d.card.id == id.as_u64())
+            .expect("card");
+        assert_eq!(card.card.status, "Completed");
+        assert_eq!(card.card.speed_bps, 0);
+        assert_eq!(card.card.upload_bps, 0);
+        assert_eq!(card.card.peers, 0);
+        assert!(!card.is_seeding);
     }
 }

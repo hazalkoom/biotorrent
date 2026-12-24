@@ -487,12 +487,13 @@ impl<S: DownloadStore> UiBridge<S> {
             .filter(|d| {
                 matches!(
                     d.status(),
-                    DownloadStatus::Downloading | DownloadStatus::Checking
+                    DownloadStatus::Downloading | DownloadStatus::Checking | DownloadStatus::Queued
                 )
             })
             .map(Download::id)
             .collect();
         for id in ids {
+            self.torrent_telemetry.remove(&id);
             let _ = self.service.pause_download(id);
         }
         self.service.persist_all();
@@ -680,6 +681,12 @@ pub(crate) fn build_download_card_dto(
     let eta_label = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
     let category = parse_media_title(dl.name()).category;
 
+    let speed_bps = if dl.is_active() {
+        dl.speed_bytes_per_sec()
+    } else {
+        0
+    };
+
     DownloadCardDto {
         id: id.as_u64(),
         name: dl.name().to_owned(),
@@ -690,7 +697,7 @@ pub(crate) fn build_download_card_dto(
         selected_bytes,
         full_bytes,
         progress_percent,
-        speed_bps: dl.speed_bytes_per_sec(),
+        speed_bps,
         upload_bps,
         peers,
         eta_label,
@@ -967,5 +974,63 @@ mod tests {
         assert!(snap.downloads.is_empty());
         assert!(http_part.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_pause_all_pauses_active_and_queued_and_leaves_completed_untouched() {
+        use crate::domain::TransferEvent;
+
+        let mut service = AppService::new(InMemoryStore::new());
+        let active_id = service
+            .add_http_download("https://example.com/a.bin", None)
+            .expect("add a");
+        let queued_id = service
+            .add_http_download("https://example.com/q.bin", None)
+            .expect("add q");
+        let completed_id = service
+            .add_http_download("https://example.com/c.bin", None)
+            .expect("add c");
+
+        service.start_download(active_id).expect("start a");
+        service.start_download(completed_id).expect("start c");
+        assert!(service.apply_transfer_event(&TransferEvent::Completed {
+            id: completed_id,
+            final_path: std::path::PathBuf::from("downloads/c.bin"),
+            bytes_total: 512,
+            downloaded_delta: 0,
+        }));
+
+        let mut bridge = UiBridge::new(service, "downloads");
+        bridge.torrent_telemetry.insert(active_id, (4, 1_024));
+        bridge.torrent_telemetry.insert(queued_id, (1, 128));
+
+        let snap: UiStateSnapshot =
+            serde_json::from_str(&bridge.handle_json_command(r#"{"cmd":"pause_all"}"#))
+                .expect("snapshot");
+        assert_eq!(snap.total_upload_bps, 0);
+        assert_eq!(snap.total_peers, 0);
+
+        let a = snap
+            .downloads
+            .iter()
+            .find(|d| d.id == active_id.as_u64())
+            .expect("a");
+        let q = snap
+            .downloads
+            .iter()
+            .find(|d| d.id == queued_id.as_u64())
+            .expect("q");
+        let c = snap
+            .downloads
+            .iter()
+            .find(|d| d.id == completed_id.as_u64())
+            .expect("c");
+
+        assert_eq!(a.status, "Paused");
+        assert_eq!(a.speed_bps, 0);
+        assert_eq!(q.status, "Paused");
+        assert_eq!(q.speed_bps, 0);
+        assert_eq!(c.status, "Completed");
+        assert_eq!(c.speed_bps, 0);
     }
 }
