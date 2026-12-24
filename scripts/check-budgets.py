@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -133,7 +134,20 @@ def load_bench_payload(input_arg: str, root: Path) -> dict[str, object]:
     return data["benchmarks"]
 
 
-def run_bench_check(input_arg: str, root: Path) -> int:
+def parse_bench_metric(entry: object) -> float | None:
+    """Return a finite, non-negative avg_ns float or None when invalid."""
+    if not isinstance(entry, dict) or "avg_ns" not in entry:
+        return None
+    raw_val = entry["avg_ns"]
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+        return None
+    avg_ns = float(raw_val)
+    if not math.isfinite(avg_ns) or avg_ns < 0.0:
+        return None
+    return avg_ns
+
+
+def run_bench_check(input_arg: str, root: Path, summary_out: str | None = None) -> int:
     """Validate benchmark JSON metrics against strict ns/op ceilings."""
     try:
         benchmarks = load_bench_payload(input_arg, root)
@@ -142,20 +156,26 @@ def run_bench_check(input_arg: str, root: Path) -> int:
         return 2
 
     failures: list[str] = []
-    print("| Benchmark | Avg (ns/op) | Ceiling (ns/op) | Status |")
-    print("| --- | ---: | ---: | --- |")
+    lines = [
+        "| Benchmark | Avg (ns/op) | Ceiling (ns/op) | Status |",
+        "| --- | ---: | ---: | --- |",
+    ]
     for name, ceiling in BENCH_CEILINGS_NS.items():
-        entry = benchmarks.get(name)
-        if not isinstance(entry, dict) or "avg_ns" not in entry:
-            failures.append(f"missing benchmark metric: {name}")
-            print(f"| `{name}` | MISSING | {ceiling:.1f} | FAIL |")
+        avg_ns = parse_bench_metric(benchmarks.get(name))
+        if avg_ns is None:
+            failures.append(f"missing or invalid benchmark metric: {name}")
+            lines.append(f"| `{name}` | INVALID | {ceiling:.1f} | FAIL |")
             continue
-        avg_ns = float(entry["avg_ns"])
         passed = avg_ns <= ceiling
         status = "PASS" if passed else "FAIL"
-        print(f"| `{name}` | {avg_ns:.1f} | {ceiling:.1f} | {status} |")
+        lines.append(f"| `{name}` | {avg_ns:.1f} | {ceiling:.1f} | {status} |")
         if not passed:
             failures.append(f"{name}: {avg_ns:.1f} ns/op exceeds ceiling {ceiling:.1f} ns/op")
+
+    report = "\n".join(lines)
+    print(report)
+    if summary_out:
+        resolve_repo_path(summary_out, root).write_text(report + "\n", encoding="utf-8")
 
     if failures:
         for msg in failures:
@@ -195,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench_p = sub.add_parser("bench", help="Check benchmark JSON output against ns/op ceilings.")
     bench_p.add_argument("--input", default="-", help="JSON path inside repo or '-' for stdin.")
+    bench_p.add_argument("--summary-out", help="Optional relative path to write Markdown summary.")
 
     size_p = sub.add_parser("size", help="Check a built binary or archive size in MiB.")
     size_p.add_argument("--file", required=True, help="Relative path inside repository root.")
@@ -208,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "static":
         return run_static_check(root)
     if args.command == "bench":
-        return run_bench_check(args.input, root)
+        return run_bench_check(args.input, root, args.summary_out)
     return run_size_check(args.file, args.max_mib, root)
 
 

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -40,6 +40,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev
 
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Run strict Clippy
@@ -48,8 +49,18 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
 
-      - name: Run documentation tests
-        run: cargo test --doc --workspace --locked
+      - name: Run budget script unit tests and JS syntax checks
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m unittest discover -s scripts -p "test_*.py"
+          node --check assets/ui/app.js
+          node --check browser-extension/src/background.js
+
+      - name: Smoke-test native messaging host and manifest
+        if: runner.os == 'Linux'
+        run: |
+          cargo run --locked -- --print-firefox-manifest smoke@biotorrent.local | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['type']=='stdio' and d['allowed_extensions']==['smoke@biotorrent.local']"
+          cargo run --locked -- --native-host < /dev/null
 
       - name: Build documentation
         env:
@@ -130,6 +141,16 @@ jobs:
       - name: Generate coverage report
         run: |
           cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("lcov.info").read_text(encoding="utf-8").splitlines()
+          lf = sum(int(l[3:]) for l in lines if l.startswith("LF:"))
+          lh = sum(int(l[3:]) for l in lines if l.startswith("LH:"))
+          pct = (lh * 100.0 / lf) if lf else 0.0
+          print(f"LCOV line coverage: {lh}/{lf} ({pct:.2f}%)")
+          assert lf > 0, "lcov.info contains no instrumented lines"
+          assert pct >= 50.0, f"line coverage {pct:.2f}% is below 50.0% baseline floor"
+          PY
           {
             echo "### Test Coverage Summary"
             echo '```'
@@ -161,15 +182,44 @@ jobs:
       - name: Install Linux WebView dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev
 
-      - name: Run core benchmarks and enforce budgets
+      - name: Generate benchmark JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo bench --bench core_benchmarks --locked -- --json > bench-results.json
+
+      - name: Enforce benchmark budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md
+
+      - name: Write benchmark summary and metadata
+        if: always()
+        shell: bash
         run: |
           {
             echo "### Core Benchmark Results"
-            cargo bench --bench core_benchmarks --locked
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Runner: \`${RUNNER_OS}\` / \`${RUNNER_ARCH}\`"
+            echo "- Rustc: \`$(rustc -V)\`"
             echo ""
-            echo "### Benchmark Budget Gate"
-            cargo bench --bench core_benchmarks --locked -- --json | python3 scripts/check-budgets.py bench --input -
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ -f bench-summary.md ]; then
+              cat bench-summary.md
+            else
+              echo "Benchmark summary was not generated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-benchmark-results
+          path: |
+            bench-results.json
+            bench-summary.md
+          if-no-files-found: warn
 
   release-build:
     name: Release Binary Check (${{ matrix.os }})
