@@ -2193,6 +2193,74 @@ pub fn compute_smooth_torrent_bytes(
     }
 }
 
+fn emit_torrent_progress(
+    id: DownloadId,
+    snap: &crate::adapters::torrent::TorrentStatsSnapshot,
+    live_base_verified: &mut Option<u64>,
+    events_tx: &mpsc::Sender<TransferEvent>,
+) -> u64 {
+    let poll_ms = if snap.is_checking {
+        *live_base_verified = None;
+        150
+    } else {
+        250
+    };
+    let base = if snap.is_checking {
+        snap.bytes_done
+    } else {
+        *live_base_verified
+            .get_or_insert_with(|| snap.bytes_done.saturating_sub(snap.fetched_bytes))
+    };
+    let display_done = compute_smooth_torrent_bytes(
+        base,
+        snap.fetched_bytes,
+        snap.bytes_done,
+        snap.bytes_total,
+        snap.is_checking,
+        snap.finished,
+    );
+    let speed = if snap.is_checking {
+        0
+    } else {
+        snap.download_speed_bps
+    };
+    let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
+        id,
+        bytes_done: display_done,
+        bytes_total: (snap.bytes_total > 0).then_some(snap.bytes_total),
+        speed_bytes_per_sec: speed,
+        downloaded_delta: 0,
+        is_checking: snap.is_checking,
+    }));
+    poll_ms
+}
+
+async fn finish_torrent_download(
+    adapter: &TorrentAdapter,
+    id: DownloadId,
+    final_path: &Path,
+    controls: &watch::Receiver<TorrentControls>,
+    events_tx: &mpsc::Sender<TransferEvent>,
+    bytes_total: u64,
+) -> Result<bool, String> {
+    let stop = adapter.is_upload_disabled()
+        || controls.borrow().seeding == SeedingPolicy::StopOnCompletion;
+    if stop {
+        adapter.pause(id).await?;
+    }
+    let event = TransferEvent::Completed {
+        id,
+        final_path: final_path.to_path_buf(),
+        bytes_total,
+        downloaded_delta: 0,
+    };
+    if events_tx.send(event).await.is_err() && !stop {
+        adapter.pause(id).await?;
+        return Ok(true);
+    }
+    Ok(stop)
+}
+
 async fn poll_torrent_loop(
     adapter: TorrentAdapter,
     id: DownloadId,
@@ -2229,59 +2297,25 @@ async fn poll_torrent_loop(
             id,
             snap.peers_live,
             snap.upload_speed_bps,
-            snap.file_progress,
+            snap.file_progress.clone(),
         ));
         if !completed {
-            if snap.is_checking {
-                poll_ms = 150;
-                live_base_verified = None;
-            }
-            let base = if snap.is_checking {
-                snap.bytes_done
-            } else {
-                *live_base_verified
-                    .get_or_insert_with(|| snap.bytes_done.saturating_sub(snap.fetched_bytes))
-            };
-            let display_done = compute_smooth_torrent_bytes(
-                base,
-                snap.fetched_bytes,
-                snap.bytes_done,
-                snap.bytes_total,
-                snap.is_checking,
-                snap.finished,
-            );
-            let speed = if snap.is_checking {
-                0
-            } else {
-                snap.download_speed_bps
-            };
-            let _ = events_tx.try_send(TransferEvent::Progress(TransferProgress {
-                id,
-                bytes_done: display_done,
-                bytes_total: (snap.bytes_total > 0).then_some(snap.bytes_total),
-                speed_bytes_per_sec: speed,
-                downloaded_delta: 0,
-                is_checking: snap.is_checking,
-            }));
-            if snap.finished && !snap.is_checking {
-                let stop = adapter.is_upload_disabled()
-                    || controls.borrow().seeding == SeedingPolicy::StopOnCompletion;
-                if stop {
-                    adapter.pause(id).await?;
-                }
-                let event = TransferEvent::Completed {
+            poll_ms = emit_torrent_progress(id, &snap, &mut live_base_verified, &events_tx);
+            if snap.finished
+                && !snap.is_checking
+                && finish_torrent_download(
+                    &adapter,
                     id,
-                    final_path: final_path.clone(),
-                    bytes_total: snap.bytes_total,
-                    downloaded_delta: 0,
-                };
-                if events_tx.send(event).await.is_err() && !stop {
-                    adapter.pause(id).await?;
-                    return Ok(());
-                }
-                if stop {
-                    return Ok(());
-                }
+                    &final_path,
+                    &controls,
+                    &events_tx,
+                    snap.bytes_total,
+                )
+                .await?
+            {
+                return Ok(());
+            }
+            if snap.finished && !snap.is_checking {
                 completed = true;
             }
         }

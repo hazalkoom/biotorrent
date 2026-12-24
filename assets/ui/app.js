@@ -160,11 +160,12 @@
           dl.status === "Checking" ? "Verifying pieces..." : `${dl.eta_label} left`;
         const actionSym = active ? "⏸" : "▶";
         const actionTitle = active ? "Pause" : "Resume";
+        const completedActionBtn = isSeeding
+          ? `<button class="circle-btn" data-stop-id="${dl.id}" title="Stop seeding">⏹</button>`
+          : "";
         const actionBtn =
           dl.status === "Completed"
-            ? isSeeding
-              ? `<button class="circle-btn" data-stop-id="${dl.id}" title="Stop seeding">⏹</button>`
-              : ""
+            ? completedActionBtn
             : `<button class="circle-btn" data-toggle-id="${dl.id}" data-active="${active}" title="${actionTitle}">${actionSym}</button>`;
         return `<div class="dl-card ${selected}" data-select-id="${dl.id}">
           <img class="dl-thumb" src="${esc(dl.artwork_url)}" alt="" />
