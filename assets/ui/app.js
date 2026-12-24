@@ -89,8 +89,10 @@
     const parts = [`<span class="size-hl">${esc(dl.size_label)}</span>`];
     if (dl.status === "Completed" && dl.is_seeding === true) {
       const upStr = formatBytes(dl.upload_bps) + "/s";
-      parts.push(`<span class="status-tag seeding">Seeding</span>`);
-      parts.push(`<span class="up-hl">↑ ${esc(upStr)}</span>`);
+      parts.push(
+        `<span class="status-tag seeding">Seeding</span>`,
+        `<span class="up-hl">↑ ${esc(upStr)}</span>`
+      );
       return parts.join("<span>·</span>");
     }
     if (dl.status === "Completed") {
@@ -98,8 +100,10 @@
       return parts.join("<span>·</span>");
     }
     if (dl.status === "Checking") {
-      parts.push(`<span class="status-tag checking">Checking</span>`);
-      parts.push(`<span>Verifying pieces...</span>`);
+      parts.push(
+        `<span class="status-tag checking">Checking</span>`,
+        `<span>Verifying pieces...</span>`
+      );
       return parts.join("<span>·</span>");
     }
     if (dl.status === "Downloading") {
