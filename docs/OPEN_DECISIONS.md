@@ -4,7 +4,7 @@ Do not silently turn these into assumptions. Resolve them through small spikes, 
 
 | ID | Question | Proposed approach | How to validate |
 |---|---|---|---|
-| D-01 | Is egui/eframe visually polished and idle-efficient enough? | Prototype egui; compare Slint if it fails. | Shell prototype, 5-minute idle CPU/RSS, keyboard/accessibility and DPI review on Linux/Windows. |
+| D-01 | Which desktop UI shell is best for polish and idle efficiency? | Adopted `tao` + `wry` native WebView (`assets/ui/`) after outgrowing `egui`/`eframe`. | Release size <= 18.50 MiB, zero idle CPU, and `UiBridge`/`DesktopApp` IPC tests pass on Linux, macOS, and Windows. |
 | D-02 | Does librqbit cover required torrent behavior and expose requested advanced stats? | First torrent engine candidate. | Feature matrix and synthetic local swarm; review current API, license, MSRV and release cadence. |
 | D-03 | SQLx or rusqlite? | One library only. | Compare async/threading ergonomics, migration tooling, binary/dependency impact and tests. |
 | D-04 | How does “stop” differ from pause and remove? | Stop = stop transferring but retain task; remove = remove task metadata, with separate keep/delete-data choice. | Confirm UI wording with user before state machine. |

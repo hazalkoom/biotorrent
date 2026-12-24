@@ -1,8 +1,8 @@
-# Rustorrent WebExtension (Firefox & Chromium)
+# BioTorrent WebExtension (Firefox & Chromium)
 
 Explicit context-menu extension that sends user-selected `http://`, `https://`, and `magnet:?` links to `rustorrent --native-host`.
 
-- No automatic `downloads.onCreated` interception is enabled; downloads are queued only when you click **Download with Rustorrent**.
+- No automatic `downloads.onCreated` interception is enabled; downloads are queued only when you click **Download with BioTorrent**.
 - Least-privilege permissions: `contextMenus` and `nativeMessaging` only.
 
 ## Register the Native Messaging Host

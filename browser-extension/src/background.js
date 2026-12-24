@@ -39,26 +39,26 @@ api.contextMenus.onClicked.addListener((info) => {
     const maybePromise = api.runtime.sendNativeMessage(HOST_NAME, payload, (response) => {
       const err = api.runtime.lastError;
       if (err) {
-        console.error("Rustorrent native messaging error:", err.message);
+        console.error("BioTorrent native messaging error:", err.message);
         return;
       }
       if (response && !response.ok) {
-        console.error("Rustorrent rejected link:", response.message);
+        console.error("BioTorrent rejected link:", response.message);
       }
     });
     if (maybePromise && typeof maybePromise.then === "function") {
       maybePromise.then(
         (response) => {
           if (response && !response.ok) {
-            console.error("Rustorrent rejected link:", response.message);
+            console.error("BioTorrent rejected link:", response.message);
           }
         },
         (err) => {
-          console.error("Rustorrent native messaging error:", err);
+          console.error("BioTorrent native messaging error:", err);
         }
       );
     }
   } catch (err) {
-    console.error("Failed to contact Rustorrent native host:", err);
+    console.error("Failed to contact BioTorrent native host:", err);
   }
 });

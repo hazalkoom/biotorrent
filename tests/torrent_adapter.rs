@@ -434,3 +434,33 @@ async fn default_policy_disables_upload_and_proxy_disables_listener() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn with_policies_fails_explicitly_when_requested_listen_port_is_occupied() {
+    use rustorrent::domain::network::{ConnectionConfig, NetworkPolicy};
+
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").expect("bind occupied port");
+    let occupied_port = listener.local_addr().expect("local addr").port();
+
+    let dir = std::env::temp_dir().join(format!("biotorrent-occupied-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out_dir = dir.join("out");
+    let cfg = ConnectionConfig {
+        listen_port: occupied_port,
+        enable_utp: true,
+        enable_upnp: false,
+        ..ConnectionConfig::default()
+    };
+    let err = match TorrentAdapter::with_policies(out_dir, false, &NetworkPolicy::default(), &cfg)
+        .await
+    {
+        Ok(_) => panic!("occupied listen_port must fail instead of silently downgrading"),
+        Err(err) => err,
+    };
+    assert!(
+        err.contains(&occupied_port.to_string()),
+        "expected occupied port {occupied_port} in error: {err}"
+    );
+    drop(listener);
+    let _ = std::fs::remove_dir_all(&dir);
+}

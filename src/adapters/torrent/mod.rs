@@ -274,50 +274,18 @@ impl TorrentAdapter {
             ..Default::default()
         });
 
-        let session = match Session::new_with_opts(output_dir.clone(), build_opts(primary_listen))
+        let session = Session::new_with_opts(output_dir.clone(), build_opts(primary_listen))
             .await
-        {
-            Ok(s) => s,
-            Err(_) if can_listen && cfg.enable_utp => {
-                // Fall back to TCP-only on the requested port if uTP binding fails on this host.
-                let tcp_fallback = Some(ListenerOptions {
-                    mode: ListenerMode::TcpOnly,
-                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, cfg.listen_port)),
-                    enable_upnp_port_forwarding: cfg.enable_upnp,
-                    ..Default::default()
-                });
-                match Session::new_with_opts(output_dir.clone(), build_opts(tcp_fallback)).await {
-                    Ok(s) => s,
-                    Err(_) => {
-                        let ephemeral = Some(ListenerOptions {
-                            mode: ListenerMode::TcpOnly,
-                            listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                            enable_upnp_port_forwarding: false,
-                            ..Default::default()
-                        });
-                        Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
-                            .await
-                            .map_err(|err| {
-                                format!("failed to initialize librqbit session: {err}")
-                            })?
-                    }
+            .map_err(|err| {
+                if can_listen {
+                    format!(
+                        "failed to bind torrent listener on port {} (uTP={}, UPnP={}): {err}",
+                        cfg.listen_port, cfg.enable_utp, cfg.enable_upnp
+                    )
+                } else {
+                    format!("failed to initialize librqbit session: {err}")
                 }
-            }
-            Err(err) if can_listen => {
-                let ephemeral = Some(ListenerOptions {
-                    mode: ListenerMode::TcpOnly,
-                    listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-                    enable_upnp_port_forwarding: false,
-                    ..Default::default()
-                });
-                Session::new_with_opts(output_dir.clone(), build_opts(ephemeral))
-                    .await
-                    .map_err(|e| format!("failed to initialize librqbit session: {err} / {e}"))?
-            }
-            Err(err) => {
-                return Err(format!("failed to initialize librqbit session: {err}"));
-            }
-        };
+            })?;
 
         Ok(Self {
             session,
@@ -493,28 +461,33 @@ impl TorrentAdapter {
 
     /// Removes a torrent from the session and optionally deletes its downloaded files.
     ///
+    /// In-memory handle and selection tracking are removed only after `session.delete` succeeds so
+    /// a failed delete remains retryable.
+    ///
     /// # Errors
     ///
     /// Returns an error string if `librqbit` fails to delete the torrent.
     pub async fn remove(&self, id: DownloadId, delete_files: bool) -> Result<(), String> {
-        let rqbit_id = {
-            let Ok(mut map) = self.handles.lock() else {
-                return Err(String::from("torrent handle map poisoned"));
-            };
-            map.remove(&id)
-        };
-        if let Ok(mut sets) = self.selected_sets.lock() {
-            sets.remove(&id);
-        }
-
+        let rqbit_id = self.lookup_id(id);
         let Some(rqbit_id) = rqbit_id else {
+            if let Ok(mut sets) = self.selected_sets.lock() {
+                sets.remove(&id);
+            }
             return Ok(());
         };
 
         self.session
             .delete(rqbit_id.into(), delete_files)
             .await
-            .map_err(|err| format!("failed to remove torrent: {err}"))
+            .map_err(|err| format!("failed to remove torrent: {err}"))?;
+
+        if let Ok(mut map) = self.handles.lock() {
+            map.remove(&id);
+        }
+        if let Ok(mut sets) = self.selected_sets.lock() {
+            sets.remove(&id);
+        }
+        Ok(())
     }
 
     /// Updates the live set of selected file indices for an active or paused torrent.
@@ -686,9 +659,17 @@ impl StorageFactory for SelectiveFilesystemStorageFactory {
     }
 }
 
+const MAX_SKIPPED_BOUNDARY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SKIPPED_BOUNDARY_ENTRIES: usize = 64;
+
 enum FileSlot {
-    Disk { file: std::fs::File },
-    Skipped { boundary: HashMap<u64, Vec<u8>> },
+    Disk {
+        file: std::fs::File,
+    },
+    Skipped {
+        boundary: HashMap<u64, Vec<u8>>,
+        cached_bytes: usize,
+    },
 }
 
 struct SelectiveFilesystemStorage {
@@ -730,7 +711,7 @@ impl SelectiveFilesystemStorage {
             return Ok(());
         }
         let mut file = Self::open_disk_file(full_path)?;
-        if let FileSlot::Skipped { boundary } = slot {
+        if let FileSlot::Skipped { boundary, .. } = slot {
             for (&off, data) in boundary.iter() {
                 file.seek(SeekFrom::Start(off))?;
                 file.write_all(data)?;
@@ -754,6 +735,7 @@ impl TorrentStorage for SelectiveFilesystemStorage {
                 next_paths.push(None);
                 next_slots.push(FileSlot::Skipped {
                     boundary: HashMap::new(),
+                    cached_bytes: 0,
                 });
                 continue;
             }
@@ -764,6 +746,7 @@ impl TorrentStorage for SelectiveFilesystemStorage {
             if !is_selected {
                 next_slots.push(FileSlot::Skipped {
                     boundary: HashMap::new(),
+                    cached_bytes: 0,
                 });
                 continue;
             }
@@ -812,7 +795,7 @@ impl TorrentStorage for SelectiveFilesystemStorage {
                     read += n;
                 }
             }
-            FileSlot::Skipped { boundary } => {
+            FileSlot::Skipped { boundary, .. } => {
                 buf.fill(0);
                 let req_end = offset.saturating_add(buf.len() as u64);
                 for (&chunk_off, chunk_data) in boundary.iter() {
@@ -855,7 +838,27 @@ impl TorrentStorage for SelectiveFilesystemStorage {
                 file.seek(SeekFrom::Start(offset))?;
                 file.write_all(buf)?;
             }
-            FileSlot::Skipped { boundary } => {
+            FileSlot::Skipped {
+                boundary,
+                cached_bytes,
+            } => {
+                if buf.len() > MAX_SKIPPED_BOUNDARY_BYTES {
+                    return Ok(());
+                }
+                if let Some(prev) = boundary.remove(&offset) {
+                    *cached_bytes = cached_bytes.saturating_sub(prev.len());
+                }
+                while boundary.len() >= MAX_SKIPPED_BOUNDARY_ENTRIES
+                    || cached_bytes.saturating_add(buf.len()) > MAX_SKIPPED_BOUNDARY_BYTES
+                {
+                    let Some(&evict_key) = boundary.keys().min() else {
+                        break;
+                    };
+                    if let Some(evicted) = boundary.remove(&evict_key) {
+                        *cached_bytes = cached_bytes.saturating_sub(evicted.len());
+                    }
+                }
+                *cached_bytes = cached_bytes.saturating_add(buf.len());
                 boundary.insert(offset, buf.to_vec());
             }
         }
@@ -877,7 +880,13 @@ impl TorrentStorage for SelectiveFilesystemStorage {
                         return Err(err.into());
                     }
                 }
-                FileSlot::Skipped { boundary } => boundary.clear(),
+                FileSlot::Skipped {
+                    boundary,
+                    cached_bytes,
+                } => {
+                    boundary.clear();
+                    *cached_bytes = 0;
+                }
             }
         }
         Ok(())
@@ -1016,5 +1025,76 @@ mod tests {
             .expect("create replacement");
         assert!(!replacement.session.cancellation_token().is_cancelled());
         assert_eq!(replacement.session_payload_bytes(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn remove_preserves_tracking_when_session_delete_fails() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        use crate::domain::DownloadId;
+
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .expect("create session");
+        let id = DownloadId::new(77);
+        adapter
+            .handles
+            .lock()
+            .expect("handles lock")
+            .insert(id, 999_999);
+        adapter
+            .selected_sets
+            .lock()
+            .expect("selected lock")
+            .insert(id, Arc::new(Mutex::new(Some(HashSet::from([0usize])))));
+
+        let err = adapter
+            .remove(id, false)
+            .await
+            .expect_err("unknown rqbit_id must fail");
+        assert!(err.contains("failed to remove torrent"));
+        assert!(adapter.has_handle(id));
+        assert!(adapter.is_managed(id));
+    }
+
+    #[test]
+    fn skipped_boundary_cache_enforces_byte_and_entry_limits() {
+        use super::{FileSlot, MAX_SKIPPED_BOUNDARY_BYTES, MAX_SKIPPED_BOUNDARY_ENTRIES};
+
+        let storage = SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            file_paths: Default::default(),
+            slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
+                boundary: std::collections::HashMap::new(),
+                cached_bytes: 0,
+            }]),
+        };
+
+        // Writing more than MAX_SKIPPED_BOUNDARY_ENTRIES evicts older entries.
+        for i in 0..80u64 {
+            storage
+                .pwrite_all(0, i * 16, &[0xAAu8; 16])
+                .expect("write small chunk");
+        }
+        // Writing an oversized chunk (> MAX_SKIPPED_BOUNDARY_BYTES) is dropped without panic.
+        let oversized = vec![0xBBu8; MAX_SKIPPED_BOUNDARY_BYTES + 1];
+        storage
+            .pwrite_all(0, 999_999, &oversized)
+            .expect("drop oversized chunk");
+
+        let guard = storage.slots.lock().expect("slots lock");
+        match &guard[0] {
+            FileSlot::Skipped {
+                boundary,
+                cached_bytes,
+            } => {
+                assert!(boundary.len() <= MAX_SKIPPED_BOUNDARY_ENTRIES);
+                assert!(*cached_bytes <= MAX_SKIPPED_BOUNDARY_BYTES);
+                assert!(!boundary.contains_key(&999_999));
+            }
+            FileSlot::Disk { .. } => panic!("expected skipped slot"),
+        }
     }
 }

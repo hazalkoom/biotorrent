@@ -39,10 +39,12 @@ impl AppPaths {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
 
+            // Keep data_dir/config_dir/db_path under `rustorrent` so existing users' SQLite state
+            // is preserved on upgrade; default user-facing downloads go to `Downloads/BioTorrent`.
             let data_dir = local_app_data.join("rustorrent");
             let config_dir = app_data.join("rustorrent");
             let db_path = data_dir.join("rustorrent.db");
-            let default_downloads_dir = home.join("Downloads").join("Rustorrent");
+            let default_downloads_dir = home.join("Downloads").join("BioTorrent");
             Self {
                 data_dir,
                 config_dir,
@@ -68,7 +70,7 @@ impl AppPaths {
             let data_dir = xdg_data.join("rustorrent");
             let config_dir = xdg_config.join("rustorrent");
             let db_path = data_dir.join("rustorrent.db");
-            let default_downloads_dir = home.join("Downloads").join("Rustorrent");
+            let default_downloads_dir = home.join("Downloads").join("BioTorrent");
             Self {
                 data_dir,
                 config_dir,
@@ -441,7 +443,7 @@ mod tests {
     fn app_paths_resolve_populates_db_and_downloads_paths() {
         let paths = AppPaths::resolve();
         assert!(paths.db_path.ends_with("rustorrent.db"));
-        assert!(paths.default_downloads_dir.ends_with("Rustorrent"));
+        assert!(paths.default_downloads_dir.ends_with("BioTorrent"));
     }
 
     #[test]
