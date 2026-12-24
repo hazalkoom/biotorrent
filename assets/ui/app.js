@@ -122,8 +122,27 @@
     return parts.join("<span>·</span>");
   }
 
+  function canStopDownload(dl) {
+    if (dl.status === "Checking" || dl.status === "Stopped" || dl.status === "Failed") {
+      return false;
+    }
+    return dl.status !== "Completed" || dl.is_seeding === true;
+  }
+
   function renderInspectorMetrics(dl) {
-    if (dl.status === "Downloading" || dl.status === "Checking") {
+    if (dl.status === "Checking") {
+      const checkTotal = dl.full_bytes || dl.bytes_total || 0;
+      const checkedText =
+        checkTotal > 0
+          ? `${formatBytes(dl.bytes_done)} / ${formatBytes(checkTotal)}`
+          : formatBytes(dl.bytes_done);
+      return `
+        <div class="insp-grid">
+          <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">Checking</div><div class="metric-lbl">Status</div></div></div>
+          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${esc(checkedText)}</div><div class="metric-lbl">Checksum</div></div></div>
+        </div>`;
+    }
+    if (dl.status === "Downloading") {
       return `
         <div class="insp-grid">
           <div class="metric-item"><span class="metric-icon">↓</span><div><div class="metric-val">${formatBytes(dl.speed_bps)}/s</div><div class="metric-lbl">Download</div></div></div>
@@ -384,7 +403,7 @@
           </div>
           <div class="ctrl-row">
             ${toggleBtnHtml}
-            <button class="glass-pill" id="btn-insp-stop" ${dl.status === "Stopped" || (dl.status === "Completed" && dl.is_seeding !== true) || dl.status === "Failed" ? "disabled" : ""}>Stop</button>
+            <button class="glass-pill" id="btn-insp-stop" ${canStopDownload(dl) ? "" : "disabled"}>Stop</button>
             <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
             <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
             <button class="danger-pill" id="btn-insp-remove">Remove</button>
@@ -798,12 +817,7 @@
       dl.status === "Downloading" ||
       dl.status === "Checking" ||
       dl.status === "Queued";
-    const canStop =
-      dl.is_seeding === true ||
-      dl.status === "Downloading" ||
-      dl.status === "Checking" ||
-      dl.status === "Paused" ||
-      dl.status === "Queued";
+    const canStop = canStopDownload(dl);
     const curDown = state.rate_limit_bps;
     const curUp = state.upload_limit_bps;
     const copyItem = dl.has_source

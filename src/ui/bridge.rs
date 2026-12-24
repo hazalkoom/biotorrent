@@ -649,34 +649,45 @@ pub(crate) fn build_download_card_dto(
         Some(s) => (Some(s.selected_bytes), Some(s.full_bytes)),
         None => (None, dl.bytes_total()),
     };
+    let check_total = full_bytes.filter(|&b| b > 0).or_else(|| dl.bytes_total());
     let target_total = selected_bytes
         .filter(|&b| b > 0)
         .or_else(|| dl.bytes_total());
     let progress_percent = if dl.status() == DownloadStatus::Checking {
-        dl.progress_fraction().unwrap_or(0.0) * 100.0
+        check_total.filter(|&t| t > 0).map_or(0.0, |t| {
+            (dl.bytes_done() as f32 / t as f32 * 100.0).clamp(0.0, 100.0)
+        })
     } else {
         target_total.filter(|&t| t > 0).map_or(0.0, |t| {
             (dl.bytes_done() as f32 / t as f32 * 100.0).clamp(0.0, 100.0)
         })
     };
-    let size_label = match summary {
-        Some(s) if s.full_bytes > 0 && s.selected_bytes < s.full_bytes => format!(
-            "{} / {} selected ({} total)",
+    let size_label = if dl.status() == DownloadStatus::Checking {
+        format!(
+            "Checked {} / {}",
             format_bytes(dl.bytes_done()),
-            format_bytes(s.selected_bytes),
-            format_bytes(s.full_bytes)
-        ),
-        Some(s) if s.full_bytes > 0 => format!(
-            "{} / {}",
-            format_bytes(dl.bytes_done()),
-            format_bytes(s.full_bytes)
-        ),
-        _ => format!(
-            "{} / {}",
-            format_bytes(dl.bytes_done()),
-            dl.bytes_total()
-                .map_or_else(|| String::from("unknown"), format_bytes)
-        ),
+            check_total.map_or_else(|| String::from("unknown"), format_bytes)
+        )
+    } else {
+        match summary {
+            Some(s) if s.full_bytes > 0 && s.selected_bytes < s.full_bytes => format!(
+                "{} / {} selected ({} total)",
+                format_bytes(dl.bytes_done()),
+                format_bytes(s.selected_bytes),
+                format_bytes(s.full_bytes)
+            ),
+            Some(s) if s.full_bytes > 0 => format!(
+                "{} / {}",
+                format_bytes(dl.bytes_done()),
+                format_bytes(s.full_bytes)
+            ),
+            _ => format!(
+                "{} / {}",
+                format_bytes(dl.bytes_done()),
+                dl.bytes_total()
+                    .map_or_else(|| String::from("unknown"), format_bytes)
+            ),
+        }
     };
     let eta_label = format_eta(dl.bytes_done(), target_total, dl.speed_bytes_per_sec());
     let category = parse_media_title(dl.name()).category;
@@ -1032,5 +1043,75 @@ mod tests {
         assert_eq!(q.speed_bps, 0);
         assert_eq!(c.status, "Completed");
         assert_eq!(c.speed_bps, 0);
+    }
+
+    #[test]
+    fn checking_card_shows_checksum_size_then_download_size_after_checking() {
+        use crate::domain::{DownloadKind, TorrentFileEntry, TransferEvent, TransferProgress};
+
+        let mut service = AppService::new(InMemoryStore::new());
+        let id = service
+            .add_torrent_file_download_with_name(
+                std::path::Path::new("show.torrent"),
+                Some("ShowSeason1"),
+            )
+            .expect("add");
+        assert_eq!(service.list_downloads()[0].kind(), DownloadKind::Torrent);
+        service.start_download(id).expect("start");
+
+        let mut bridge = UiBridge::new(service, "downloads");
+        bridge.torrent_files.insert(
+            id,
+            vec![
+                TorrentFileEntry {
+                    index: 0,
+                    relative_path: String::from("ep1.mkv"),
+                    length_bytes: 1024,
+                    selected: true,
+                },
+                TorrentFileEntry {
+                    index: 1,
+                    relative_path: String::from("ep2.mkv"),
+                    length_bytes: 3072,
+                    selected: false,
+                },
+            ],
+        );
+
+        assert!(
+            bridge
+                .service
+                .apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done: 2048,
+                    bytes_total: Some(4096),
+                    speed_bytes_per_sec: 0,
+                    downloaded_delta: 0,
+                    is_checking: true,
+                }))
+        );
+        let checking_snap = bridge.snapshot();
+        let checking_card = &checking_snap.downloads[0];
+        assert_eq!(checking_card.status, "Checking");
+        assert_eq!(checking_card.size_label, "Checked 2.0 KB / 4.0 KB");
+        assert!((checking_card.progress_percent - 50.0).abs() < 0.01);
+
+        assert!(
+            bridge
+                .service
+                .apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done: 512,
+                    bytes_total: Some(1024),
+                    speed_bytes_per_sec: 128,
+                    downloaded_delta: 0,
+                    is_checking: false,
+                }))
+        );
+        let dl_snap = bridge.snapshot();
+        let dl_card = &dl_snap.downloads[0];
+        assert_eq!(dl_card.status, "Downloading");
+        assert_eq!(dl_card.size_label, "512 B / 1.0 KB selected (4.0 KB total)");
+        assert!((dl_card.progress_percent - 50.0).abs() < 0.01);
     }
 }
