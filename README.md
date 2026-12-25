@@ -46,6 +46,8 @@ Launch `biotorrent` (or `cargo run --release`):
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
+You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
+
 ### Desktop transfer settings
 
 Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.

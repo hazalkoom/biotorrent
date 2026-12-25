@@ -776,9 +776,24 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn editable_torrent_files(&mut self, id: DownloadId) -> Option<&mut [TorrentFileEntry]> {
+        // The download can already show Paused while the engine is still checking.
+        if self
+            .torrent_adapter
+            .get()
+            .is_some_and(|adapter| adapter.is_checking(id))
+        {
+            self.last_error = Some(String::from(
+                "Wait for file verification to finish before changing the selection. Resume the torrent if paused.",
+            ));
+            return None;
+        }
+        self.torrent_files.get_mut(&id).map(Vec::as_mut_slice)
+    }
+
     /// Toggles selection (`Download` vs `Skip`) for one file inside a `.torrent` task.
     pub fn toggle_torrent_file(&mut self, id: DownloadId, file_index: usize, download: bool) {
-        let Some(entries) = self.torrent_files.get_mut(&id) else {
+        let Some(entries) = self.editable_torrent_files(id) else {
             return;
         };
         if let Some(entry) = entries.iter_mut().find(|e| e.index == file_index) {
@@ -789,7 +804,7 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Selects or skips every file in a `.torrent` task.
     pub fn set_all_torrent_files(&mut self, id: DownloadId, download: bool) {
-        let Some(entries) = self.torrent_files.get_mut(&id) else {
+        let Some(entries) = self.editable_torrent_files(id) else {
             return;
         };
         for entry in entries {
@@ -3068,6 +3083,15 @@ mod tests {
         app.shutdown();
     }
 
+    // Drive spawned torrent work explicitly so tiny fixtures cannot finish checking
+    // between UI commands on a background thread.
+    fn manual_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
     #[test]
     fn torrent_preview_and_per_file_selection_work_end_to_end() {
         let path =
@@ -3083,6 +3107,7 @@ mod tests {
 
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.auto_fetch_artwork = false;
+        app.runtime = Some(manual_runtime());
         app.open_torrent_preview(&path);
         assert!(app.pending_torrent.is_some());
 
@@ -3099,6 +3124,92 @@ mod tests {
         assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(0));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn torrent_file_edits_during_verification_preserve_the_desktop_and_saved_selection() {
+        use crate::adapters::persistence::SqliteStore;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-check-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture directory");
+        let path = dir.join("season.torrent");
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent("Season", &[("one", 8), ("two", 8)]),
+        )
+        .expect("fixture");
+        let store = SqliteStore::open(&dir.join("downloads.db")).expect("database");
+        let mut service = AppService::new(store);
+        let id = service.add_torrent_file_download(&path).expect("add");
+        service.save_torrent_selection(id, &[0]);
+        service.update_download_total(id, Some(8));
+        service.start_download(id).expect("start");
+        let mut app = DesktopApp::new(service);
+        let runtime = manual_runtime();
+        let adapter = runtime.block_on(async {
+            let adapter = TorrentAdapter::new(dir.clone(), true)
+                .await
+                .expect("offline session");
+            adapter
+                .add_torrent_file(id, &path, Some(vec![0]))
+                .await
+                .expect("torrent");
+            adapter
+        });
+        assert!(app.torrent_adapter.set(adapter.clone()).is_ok());
+        assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+        let check_selection = |app: &DesktopApp<SqliteStore>| {
+            let snap = app.snapshot();
+            assert_eq!(snap.downloads[0].selected_bytes, Some(8));
+            assert_eq!(app.service.list_downloads()[0].bytes_total(), Some(8));
+            assert_eq!(
+                app.service.load_torrent_selection(id).expect("selection"),
+                Some(vec![0])
+            );
+            assert!(
+                snap.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("verification"))
+            );
+        };
+        app.toggle_torrent_file(id, 1, true);
+        check_selection(&app);
+        runtime.block_on(adapter.pause(id)).expect("pause check");
+        app.pause_one(id);
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Paused
+        );
+        assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+        app.set_all_torrent_files(id, false);
+        check_selection(&app);
+        app.last_error = None;
+        app.toggle_torrent_file(id, 1, true);
+        check_selection(&app);
+
+        app.runtime = Some(runtime);
+        app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+        let runtime = app.runtime.take().expect("runtime");
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while adapter.stats_snapshot(id).expect("managed").is_checking {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("desktop worker resumed verification");
+        });
+        assert!(!dir.join("two").exists());
+        app.pause_one(id);
+        let worker = app.torrent_workers.remove(&id).expect("resumed worker");
+        runtime
+            .block_on(worker.task)
+            .expect("worker joined")
+            .expect("paused");
+        runtime.block_on(adapter.remove(id, false)).expect("remove");
+        drop(app);
+        drop(runtime);
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]

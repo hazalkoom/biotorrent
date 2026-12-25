@@ -18,8 +18,8 @@ use std::time::Duration;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode,
-    ListenerOptions, ManagedTorrentShared, PeerConnectionOptions, Session, SessionOptions,
-    TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
+    ListenerOptions, ManagedTorrentShared, ManagedTorrentState, PeerConnectionOptions, Session,
+    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
 };
 
 use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
@@ -129,6 +129,21 @@ pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
 }
 
 type SharedSelectedFiles = Arc<Mutex<Option<HashSet<usize>>>>;
+
+fn selection_unchanged(
+    requested: &HashSet<usize>,
+    engine: Option<Vec<usize>>,
+    storage: Option<&HashSet<usize>>,
+    file_count: usize,
+) -> bool {
+    // Both the engine and storage use None for all files. Equal counts alone
+    // cannot establish that a request contains every valid index.
+    let all = requested.len() == file_count && requested.iter().all(|&i| i < file_count);
+    storage.map_or(all, |files| files == requested)
+        && engine.map_or(all, |files| {
+            files.into_iter().collect::<HashSet<_>>() == *requested
+        })
+}
 
 /// Adapter managing a single `librqbit::Session` and mapping `DownloadId` -> `librqbit` torrent ID.
 #[derive(Clone)]
@@ -412,6 +427,15 @@ impl TorrentAdapter {
         self.lookup_id(id).is_some()
     }
 
+    /// Includes paused checks, which still own the selection used for verification.
+    pub(crate) fn is_checking(&self, id: DownloadId) -> bool {
+        self.lookup_id(id)
+            .and_then(|rid| self.session.get(rid.into()))
+            .is_some_and(|handle| {
+                handle.with_state(|state| matches!(state, ManagedTorrentState::Initializing(_)))
+            })
+    }
+
     /// Pauses an active torrent transfer.
     ///
     /// # Errors
@@ -492,24 +516,18 @@ impl TorrentAdapter {
     /// Updates the live set of selected file indices for an active or paused torrent.
     ///
     /// Newly selected files lazily materialize on disk without creating stubs for skipped files.
+    /// During verification, including a paused check, only reapplying the current selection
+    /// is allowed. It leaves both the engine and storage untouched.
     ///
     /// # Errors
     ///
-    /// Returns an error string when the torrent handle is unknown or `librqbit` rejects the
-    /// file selection update.
+    /// Returns an error if the handle or storage selection is unavailable, a change is
+    /// attempted during verification, or `librqbit` rejects the update.
     pub async fn update_selected_files(
         &self,
         id: DownloadId,
         selected: &[usize],
     ) -> Result<(), String> {
-        let selected_set: HashSet<usize> = selected.iter().copied().collect();
-        if let Ok(sets) = self.selected_sets.lock()
-            && let Some(shared) = sets.get(&id)
-            && let Ok(mut guard) = shared.lock()
-        {
-            *guard = Some(selected_set.clone());
-        }
-
         let rqbit_id = self
             .lookup_id(id)
             .ok_or_else(|| format!("torrent {id} is not registered in session"))?;
@@ -518,6 +536,37 @@ impl TorrentAdapter {
             .get(rqbit_id.into())
             .ok_or_else(|| format!("torrent {id} handle missing from session"))?;
 
+        let selected_set: HashSet<usize> = selected.iter().copied().collect();
+        let shared = self
+            .selected_sets
+            .lock()
+            .map_err(|_| String::from("torrent selection map lock poisoned"))?
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("torrent {id} has no storage selection"))?;
+        // The desktop reapplies its selection before unpausing. During an initial
+        // check librqbit rejects even identical updates, and changing storage
+        // first would let the verifier create skipped files on resume.
+        if handle.with_state(|state| matches!(state, ManagedTorrentState::Initializing(_))) {
+            let file_count = handle
+                .with_metadata(|meta| meta.file_infos.len())
+                .map_err(|err| format!("failed to read torrent metadata: {err}"))?;
+            let engine = handle.only_files();
+            let storage = shared
+                .lock()
+                .map_err(|_| String::from("torrent selection lock poisoned"))?;
+            if selection_unchanged(&selected_set, engine, storage.as_ref(), file_count) {
+                return Ok(());
+            }
+            return Err(String::from(
+                "Cannot change file selection during torrent verification.",
+            ));
+        }
+
+        *shared
+            .lock()
+            .map_err(|_| String::from("torrent selection lock poisoned"))? =
+            Some(selected_set.clone());
         self.session
             .update_only_files(&handle, &selected_set)
             .await
@@ -1080,6 +1129,18 @@ impl SelectiveFilesystemStorage {
 #[cfg(test)]
 mod tests {
     use super::{Path, SelectiveFilesystemStorage, TorrentAdapter, TorrentStorage};
+
+    #[test]
+    fn unchanged_selection_requires_agreement_with_both_engine_and_storage() {
+        use super::{HashSet, selection_unchanged};
+
+        let first = HashSet::from([0]);
+        let all = HashSet::from([0, 1]);
+        assert!(selection_unchanged(&all, Some(vec![1, 0]), None, 2));
+        assert!(!selection_unchanged(&first, None, Some(&first), 2));
+        assert!(!selection_unchanged(&first, Some(vec![0]), Some(&all), 2));
+        assert!(!selection_unchanged(&HashSet::from([0, 2]), None, None, 2));
+    }
 
     #[test]
     fn selective_cleanup_removes_only_empty_subdirectories() {

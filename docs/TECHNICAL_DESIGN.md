@@ -177,6 +177,7 @@ At startup and after connection or proxy changes, the desktop builds the HTTP do
 - Validate info hash uniqueness and duplicate-add semantics.
 - Preserve engine-managed piece verification and storage semantics; do not reimplement them in the app.
 - File selections/priorities are translated at the adapter boundary.
+- During initial verification, a paused torrent can still be initializing in the engine. The desktop checks the managed handle before editing individual or bulk file choices, keeping the displayed selection and SQLite record unchanged. On resume, the adapter accepts the saved selection without updating the engine only when it matches both the engine and selective storage. A changed selection is rejected before any skipped file can be opened.
 - Peer and tracker updates are sampled/throttled; never persist large high-frequency peer snapshots.
  Torrent uploading and seeding require explicit permission. With permission, `SeedUntilStopped` keeps a worker active after completion and `StopOnCompletion` pauses the torrent when the selected files finish. Only live seeders appear in the seeding count. Stop commands, Pause All, scheduled pauses, the VPN kill switch and quota auto-pause can end seeding while preserving the completed download.
 - Changes to session settings such as proxy, binding and upload permission take effect in the next session. The desktop waits for the old session's torrent workers to exit before retiring it. HTTP workers can continue independently.
