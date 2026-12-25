@@ -85,16 +85,49 @@ enum UserEvent {
     FileDrop(PathBuf),
     BrowseResult(PathBuf),
     ArtworkReady(DownloadId),
-    ArtworkCandidatesReady {
-        id: DownloadId,
-        query: String,
-        category: String,
-        candidates: Vec<ArtworkCandidate>,
-    },
+    ArtworkCandidatesReady(ArtworkSearchResult),
     LocalArtworkPicked {
-        id: DownloadId,
+        request: Arc<DownloadId>,
         path: PathBuf,
     },
+}
+
+#[derive(Debug)]
+struct ArtworkSearchResult {
+    request: Arc<DownloadId>,
+    candidates: Vec<ArtworkCandidate>,
+}
+
+struct ArtworkPicker {
+    // An event can already be queued when its worker is aborted. A fresh allocation
+    // distinguishes even identical searches for the same download.
+    request: Arc<DownloadId>,
+    search: Option<tokio::task::JoinHandle<()>>,
+    state: ArtworkPickerStateDto,
+}
+
+impl ArtworkPicker {
+    fn new(id: DownloadId, query: String, category: String) -> Self {
+        Self {
+            request: Arc::new(id),
+            search: None,
+            state: ArtworkPickerStateDto {
+                download_id: id.as_u64(),
+                query,
+                category,
+                loading: true,
+                candidates: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Drop for ArtworkPicker {
+    fn drop(&mut self) {
+        if let Some(search) = &self.search {
+            search.abort();
+        }
+    }
 }
 
 /// Interactive cover art picker modal state sent to the WebView frontend.
@@ -363,7 +396,7 @@ pub struct DesktopApp<S: DownloadStore> {
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
     artwork_revisions: HashMap<DownloadId, u64>,
-    artwork_picker: Option<ArtworkPickerStateDto>,
+    artwork_picker: Option<ArtworkPicker>,
     last_error: Option<String>,
     status_message: Option<String>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -1035,6 +1068,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// Cancels workers and persists all application state before shutdown.
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
+        self.artwork_picker = None;
         self.pending_torrent_starts.clear();
         for (_, tx) in self.active_cancels.drain() {
             let _ = tx.send(true);
@@ -1151,7 +1185,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .map(|(k, v)| (k.as_u64(), *v))
                 .collect(),
             tmdb_configured: self.service.tmdb_token().is_some(),
-            artwork_picker: self.artwork_picker.clone(),
+            artwork_picker: self.artwork_picker.as_ref().map(|p| p.state.clone()),
             rate_limit_bps: *self.rate_limit_tx.borrow(),
             upload_limit_bps: self.torrent_controls.borrow().up,
             max_concurrent: self.service.queue_policy().max_concurrent(),
@@ -1292,47 +1326,59 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn spawn_artwork_search(&mut self, id: DownloadId, query: String, category: String) {
         let parsed_cat = parse_category_param(&category);
-        let raw_title = self
+        let Some(raw_title) = self
             .service
             .list_downloads()
             .iter()
             .find(|d| d.id() == id)
-            .map(|d| d.name().to_owned())
-            .unwrap_or_default();
+            .map(Download::name)
+        else {
+            self.last_error = Some(String::from("Download no longer available."));
+            return;
+        };
         let year = crate::domain::media_title::extract_release_year(&query.to_ascii_lowercase())
             .or_else(|| {
                 crate::domain::media_title::extract_release_year(&raw_title.to_ascii_lowercase())
             });
         let q = if query.trim().is_empty() {
-            parse_media_title(&raw_title).query
+            parse_media_title(raw_title).query
         } else {
             query.trim().to_owned()
         };
-        self.artwork_picker = Some(ArtworkPickerStateDto {
-            download_id: id.as_u64(),
-            query: q.clone(),
-            category: category.clone(),
-            loading: true,
-            candidates: Vec::new(),
-        });
-        let Some(resolver) = self.artwork_resolver.clone() else {
+        let picker = self
+            .artwork_picker
+            .insert(ArtworkPicker::new(id, q, category));
+        let (Some(resolver), Some(runtime), Some(proxy)) = (
+            self.artwork_resolver.clone(),
+            &self.runtime,
+            self.event_proxy.clone(),
+        ) else {
+            picker.state.loading = false;
+            self.last_error = Some(String::from("Artwork search is unavailable."));
             return;
         };
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        let proxy = self.event_proxy.clone();
-        runtime.spawn(async move {
+        let request = Arc::clone(&picker.request);
+        let q = picker.state.query.clone();
+        picker.search = Some(runtime.spawn(async move {
             let candidates = resolver.search_candidates(&q, parsed_cat, year).await;
-            if let Some(p) = proxy {
-                let _ = p.send_event(UserEvent::ArtworkCandidatesReady {
-                    id,
-                    query: q,
-                    category,
-                    candidates,
-                });
-            }
-        });
+            let _ = proxy.send_event(UserEvent::ArtworkCandidatesReady(ArtworkSearchResult {
+                request,
+                candidates,
+            }));
+        }));
+    }
+
+    fn apply_artwork_candidates(&mut self, result: ArtworkSearchResult) -> bool {
+        let Some(picker) = self.artwork_picker.as_mut() else {
+            return false;
+        };
+        if !picker.state.loading || !Arc::ptr_eq(&picker.request, &result.request) {
+            return false;
+        }
+        picker.search = None;
+        picker.state.loading = false;
+        picker.state.candidates = result.candidates;
+        true
     }
 
     fn spawn_apply_artwork_url(&mut self, id: DownloadId, image_url: String) {
@@ -1357,19 +1403,30 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn spawn_local_artwork_picker(&self, id: DownloadId) {
+        let Some(picker) = self.artwork_picker.as_ref().filter(|p| *p.request == id) else {
+            return;
+        };
+        let request = Arc::clone(&picker.request);
         let Some(proxy) = self.event_proxy.clone() else {
             return;
         };
         std::thread::spawn(move || {
             if let Some(path) = pick_image_file_dialog() {
-                let _ = proxy.send_event(UserEvent::LocalArtworkPicked { id, path });
+                let _ = proxy.send_event(UserEvent::LocalArtworkPicked { request, path });
             }
         });
     }
 
-    fn apply_local_artwork(&mut self, id: DownloadId, path: &Path) {
+    fn apply_local_artwork(&mut self, request: &Arc<DownloadId>, path: &Path) -> bool {
+        let Some(picker) = self.artwork_picker.as_ref() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&picker.request, request) {
+            return false;
+        }
+        let id = *picker.request;
         let Some(resolver) = &self.artwork_resolver else {
-            return;
+            return false;
         };
         match std::fs::read(path) {
             Ok(bytes) => match resolver.save_custom_artwork(id, &bytes) {
@@ -1382,6 +1439,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
             Err(err) => self.last_error = Some(format!("Failed to read image: {err}")),
         }
+        true
     }
 
     fn spawn_browse_dialog(&self) {
@@ -1535,6 +1593,13 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.torrent_files.remove(&id);
                 self.torrent_telemetry.remove(&id);
                 self.torrent_file_progress.remove(&id);
+                if self
+                    .artwork_picker
+                    .as_ref()
+                    .is_some_and(|p| *p.request == id)
+                {
+                    self.artwork_picker = None;
+                }
                 if let Ok(mut guard) = self.artwork_shared.lock() {
                     guard.titles.remove(&id);
                 }
@@ -2574,23 +2639,15 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
                 app.bump_artwork_revision(id);
                 push_state(&app, &webview);
             }
-            Event::UserEvent(UserEvent::ArtworkCandidatesReady {
-                id,
-                query,
-                category,
-                candidates,
-            }) => {
-                app.artwork_picker = Some(ArtworkPickerStateDto {
-                    download_id: id.as_u64(),
-                    query,
-                    category,
-                    loading: false,
-                    candidates,
-                });
-                push_state(&app, &webview);
+            Event::UserEvent(UserEvent::ArtworkCandidatesReady(result)) => {
+                let changed = app.apply_artwork_candidates(result);
+                if changed {
+                    push_state(&app, &webview);
+                }
             }
-            Event::UserEvent(UserEvent::LocalArtworkPicked { id, path }) => {
-                app.apply_local_artwork(id, &path);
+            Event::UserEvent(UserEvent::LocalArtworkPicked { request, path })
+                if app.apply_local_artwork(&request, &path) =>
+            {
                 push_state(&app, &webview);
             }
             Event::MainEventsCleared if app.tick_background() => {
@@ -3270,6 +3327,143 @@ mod tests {
         let dir = webview_data_dir(&paths);
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("webview"));
         assert_eq!(dir.parent(), Some(paths.data_dir.as_path()));
+    }
+
+    fn artwork_app() -> DesktopApp<InMemoryStore> {
+        let mut service = AppService::new(InMemoryStore::new());
+        for name in ["one", "two"] {
+            service
+                .add_download(name, DownloadKind::Http)
+                .expect("download");
+        }
+        DesktopApp::new(service)
+    }
+
+    fn artwork_search(
+        app: &mut DesktopApp<InMemoryStore>,
+        id: u64,
+        query: &str,
+        title: &str,
+    ) -> ArtworkSearchResult {
+        let picker = app.artwork_picker.insert(ArtworkPicker::new(
+            DownloadId::new(id),
+            query.into(),
+            "movie".into(),
+        ));
+        ArtworkSearchResult {
+            request: Arc::clone(&picker.request),
+            candidates: vec![ArtworkCandidate {
+                title: title.into(),
+                year: None,
+                source: "fixture".into(),
+                image_url: "https://example.invalid/cover.png".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn artwork_search_stays_closed_after_late_results() {
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.handle_ipc_json(r#"{"cmd":"close_artwork_picker"}"#);
+        assert!(!app.apply_artwork_candidates(late));
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_rejects_an_earlier_identical_request_while_loading() {
+        let mut app = artwork_app();
+        let first = artwork_search(&mut app, 1, "one", "old");
+        let second = artwork_search(&mut app, 1, "one", "new");
+        assert!(!app.apply_artwork_candidates(first));
+        assert!(app.snapshot().artwork_picker.unwrap().loading);
+        assert!(app.apply_artwork_candidates(second));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert!(!picker.loading);
+        assert_eq!(picker.candidates[0].title, "new");
+    }
+
+    #[test]
+    fn artwork_search_preserves_newer_results_for_another_download() {
+        let mut app = artwork_app();
+        let first = artwork_search(&mut app, 1, "one", "old");
+        let second = artwork_search(&mut app, 2, "two", "new");
+        assert!(app.apply_artwork_candidates(second));
+        assert!(!app.apply_artwork_candidates(first));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert_eq!(picker.download_id, 2);
+        assert_eq!(picker.query, "two");
+        assert_eq!(picker.candidates[0].title, "new");
+    }
+
+    #[test]
+    fn artwork_search_closes_only_when_its_download_is_removed() {
+        let mut app = artwork_app();
+        let result = artwork_search(&mut app, 1, "one", "late");
+        app.remove_download(DownloadId::new(2), false);
+        assert!(app.snapshot().artwork_picker.unwrap().loading);
+        app.remove_download(DownloadId::new(1), false);
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(result));
+        app.handle_ipc_json(r#"{"cmd":"search_artwork","id":1,"query":"one","category":"movie"}"#);
+        assert!(app.last_error.is_some());
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_aborts_superseded_worker_even_if_new_search_is_unavailable() {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        let (tx, rx) = sync_channel::<()>(1);
+        let task = app.runtime.as_ref().unwrap().spawn(async move {
+            let _guard = tx;
+            std::future::pending().await
+        });
+        app.artwork_picker.as_mut().unwrap().search = Some(task);
+
+        // No event loop is installed in a headless controller.
+        app.handle_ipc_json(
+            r#"{"cmd":"search_artwork","id":2,"query":"  two  ","category":"game"}"#,
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(!app.apply_artwork_candidates(late));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert_eq!(picker.download_id, 2);
+        assert_eq!(picker.query, "two");
+        assert_eq!(picker.category, "game");
+        assert!(!picker.loading);
+        assert!(app.last_error.is_some());
+    }
+
+    #[test]
+    fn artwork_search_ignores_local_selection_from_a_closed_picker() {
+        let mut app = artwork_app();
+        let old = artwork_search(&mut app, 1, "one", "old");
+        app.handle_ipc_json(r#"{"cmd":"close_artwork_picker"}"#);
+        let new = artwork_search(&mut app, 1, "one", "new");
+        assert!(!app.apply_local_artwork(&old.request, Path::new("")));
+        assert!(app.last_error.is_none());
+        assert!(app.apply_artwork_candidates(new));
+    }
+
+    #[test]
+    fn artwork_search_accepts_empty_results_only_once() {
+        let mut app = artwork_app();
+        let duplicate = artwork_search(&mut app, 1, "one", "late");
+        let empty = ArtworkSearchResult {
+            request: Arc::clone(&duplicate.request),
+            candidates: Vec::new(),
+        };
+        assert!(app.apply_artwork_candidates(empty));
+        assert!(!app.apply_artwork_candidates(duplicate));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert!(!picker.loading);
+        assert!(picker.candidates.is_empty());
     }
 
     #[test]

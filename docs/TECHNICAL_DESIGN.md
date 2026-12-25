@@ -145,6 +145,8 @@ If the project grows, split into Cargo workspace crates by dependency boundary (
 - Backpressure is explicit: bounded queues, coalesced progress updates and drop/merge policy for replaceable telemetry.
 - Database writes are batched/throttled; do not persist every network chunk. Persist state transitions and periodic checkpoints.
 
+The desktop cover art picker owns one search worker. Starting another search, closing the picker, removing its download or shutting down cancels that worker. A completion may already be in the event queue, so the controller accepts results only once for the current request. Each search gets a fresh identity even when the download, query and category are unchanged. Local image dialog results use the same identity. The WebView receives only the picker’s display state.
+
 ## 6. Unified download model
 
 A `Download` is the user-facing task with common identity, display name, kind, state, priority, destination, progress, rate, timestamps and error summary. Protocol-specific metadata is stored in associated records and adapter state.
