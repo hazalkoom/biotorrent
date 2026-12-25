@@ -185,7 +185,9 @@ At startup and after connection or proxy changes, the desktop builds the HTTP do
 
 ### Payload quota
 
-The desktop adds HTTP payload deltas and changes in the torrent session's cumulative fetched and uploaded byte counters. Those counters include uploads while seeding and survive individual torrent pauses, resumes and removals. A missed telemetry update does not lose bytes because the next sample includes the intervening traffic. Verifying existing files on disk adds no network usage. The total is an estimate because it excludes protocol overhead.
+HTTP workers count response body chunks as they read them, before writing to disk. Repeated bytes from retries and discarded ranges count toward the quota. Existing partial files, preallocated space and unread probe bodies contribute nothing. A worker carries any bytes it could not report in a progress update through retries and single-stream fallback. The desktop saves the remaining delta with each accepted completion, pause or failure. It ignores stale failures to avoid counting the same traffic twice.
+
+The desktop also adds changes in the torrent session's cumulative fetched and uploaded byte counters. Those counters include uploads while seeding and survive individual torrent pauses, resumes and removals. A missed telemetry update does not lose bytes because the next sample includes the intervening traffic. Verifying existing files on disk adds no network usage. The total is an estimate because it excludes protocol overhead.
 
 The desktop samples the session before a manual quota reset so it counts only new traffic afterward. Replacing a session resets its sampling baseline while preserving the accumulated quota. With auto-pause enabled, reaching the limit pauses active transfers and blocks both queued and manual starts.
 
