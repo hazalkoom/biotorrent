@@ -170,6 +170,8 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
+Each HTTP download paces its own reads against the live download cap. Parallel range workers for the same file share one pacing window. A change in the effective cap wakes waiting workers and starts a fresh window for subsequent chunks. Bytes transferred under the previous setting do not count against the new cap. A repeated value leaves the original deadline intact. Closing the settings channel preserves its last value, and cancellation can still interrupt the wait.
+
 ## 8. Torrent adapter design
 
 - A single owned session per application process unless library constraints require isolation.

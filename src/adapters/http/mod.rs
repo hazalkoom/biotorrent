@@ -183,9 +183,9 @@ impl HttpDownloader {
 
     /// Streams `url` into `save_dir` with an optional live speed limit (`bytes/sec`).
     ///
-    /// When `rate_limit_rx` yields `Some(limit_bps)`, the worker paces chunk reads using a
-    /// sliding pacing window while keeping cancellation (`cancel_rx`) instantaneous via
-    /// `tokio::select!`.
+    /// Each download shares one pacing window across its streams. Changing the limit
+    /// wakes waiting workers and starts a new window for subsequent chunks. Zero and
+    /// `None` are unlimited. Closing the rate channel retains its last setting.
     #[allow(clippy::too_many_arguments)]
     pub async fn download_with_limit(
         &self,
@@ -526,8 +526,8 @@ impl HttpDownloader {
         let mut last_tick = Instant::now();
         let mut last_flush = Instant::now();
         let mut bytes_since_tick: u64 = 0;
-        let mut pace_start = Instant::now();
-        let mut bytes_in_pace_window: u64 = 0;
+        let pacer = Mutex::new(SharedPacer::new());
+        let mut rate_limit_rx = rate_limit_rx.cloned();
 
         loop {
             let chunk =
@@ -572,7 +572,6 @@ impl HttpDownloader {
             bytes_done = bytes_done.saturating_add(len);
             bytes_since_tick = bytes_since_tick.saturating_add(len);
             *unreported_downloaded = unreported_downloaded.saturating_add(len);
-            bytes_in_pace_window = bytes_in_pace_window.saturating_add(len);
 
             if last_flush.elapsed() >= FLUSH_INTERVAL {
                 file.flush().await.map_err(|err| {
@@ -584,14 +583,7 @@ impl HttpDownloader {
                 last_flush = Instant::now();
             }
 
-            if pace_single_stream(
-                &mut pace_start,
-                &mut bytes_in_pace_window,
-                rate_limit_rx,
-                cancel_rx,
-            )
-            .await
-            {
+            if pace_chunk(len, &pacer, rate_limit_rx.as_mut(), cancel_rx).await {
                 let _ = file.flush().await;
                 return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                     id,
@@ -697,30 +689,6 @@ fn resolve_single_stream_plan(
         };
     }
     Ok((false, 0, content_len))
-}
-
-async fn pace_single_stream(
-    pace_start: &mut Instant,
-    bytes_in_pace_window: &mut u64,
-    rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
-    cancel_rx: &mut watch::Receiver<bool>,
-) -> bool {
-    let Some(limit_bps) = rate_limit_rx.and_then(|rx| *rx.borrow()) else {
-        return false;
-    };
-    if limit_bps == 0 {
-        return false;
-    }
-    let target = Duration::from_secs_f64(*bytes_in_pace_window as f64 / limit_bps as f64);
-    let elapsed_pace = pace_start.elapsed();
-    if target > elapsed_pace && sleep_cancelable(target - elapsed_pace, cancel_rx).await {
-        return true;
-    }
-    if pace_start.elapsed() >= Duration::from_secs(1) {
-        *pace_start = Instant::now();
-        *bytes_in_pace_window = 0;
-    }
-    false
 }
 
 fn emit_single_stream_progress(
@@ -874,6 +842,7 @@ enum SegmentWorkerOutcome {
 }
 
 struct SharedPacer {
+    limit_bps: Option<u64>,
     window_start: Instant,
     bytes_in_window: u64,
 }
@@ -881,20 +850,61 @@ struct SharedPacer {
 impl SharedPacer {
     fn new() -> Self {
         Self {
+            limit_bps: None,
             window_start: Instant::now(),
             bytes_in_window: 0,
         }
     }
 
-    fn reserve(&mut self, bytes: u64, limit_bps: u64) -> Duration {
-        if self.window_start.elapsed() >= Duration::from_secs(1) {
+    fn reserve(&mut self, bytes: u64, limit_bps: Option<u64>) -> Duration {
+        let limit_bps = limit_bps.filter(|&limit| limit > 0);
+        if self.limit_bps != limit_bps || self.window_start.elapsed() >= Duration::from_secs(1) {
+            self.limit_bps = limit_bps;
             self.window_start = Instant::now();
             self.bytes_in_window = 0;
         }
+        let Some(limit_bps) = limit_bps else {
+            return Duration::ZERO;
+        };
         self.bytes_in_window = self.bytes_in_window.saturating_add(bytes);
         let target = Duration::from_secs_f64(self.bytes_in_window as f64 / limit_bps as f64);
         target.saturating_sub(self.window_start.elapsed())
     }
+}
+
+async fn pace_chunk(
+    bytes: u64,
+    pacer: &Mutex<SharedPacer>,
+    rate_limit_rx: Option<&mut watch::Receiver<Option<u64>>>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    let Some(rate_rx) = rate_limit_rx else {
+        return false;
+    };
+    // Sample the cap inside the lock so a delayed segment cannot reserve at a stale rate.
+    let (limit, delay, window_start) = {
+        let mut window = pacer.lock().await;
+        let limit = *rate_rx.borrow_and_update();
+        (limit, window.reserve(bytes, limit), window.window_start)
+    };
+    if delay.is_zero() {
+        return *cancel_rx.borrow();
+    }
+    // A duplicate value leaves the original deadline intact. If a sender closes,
+    // the Ok pattern disables that branch and the timer keeps running.
+    tokio::select! {
+        biased;
+        Ok(_) = cancel_rx.wait_for(|cancel| *cancel) => return true,
+        Ok(_) = rate_rx.wait_for(|current| *current != limit) => {},
+        _ = tokio::time::sleep(delay) => return false,
+    }
+    // Forget this window even if the original cap returns before the next chunk.
+    // Another segment may already have reserved bytes in a fresh window.
+    let mut window = pacer.lock().await;
+    if window.window_start == window_start && window.limit_bps == limit {
+        *window = SharedPacer::new();
+    }
+    false
 }
 
 enum SendOutcome {
@@ -1055,7 +1065,7 @@ impl HttpDownloader {
                         net_fetched_c,
                         pacer_c,
                         &mut cancel_c,
-                        rate_c.as_ref(),
+                        rate_c,
                     )
                     .await
             }));
@@ -1196,7 +1206,7 @@ impl HttpDownloader {
         net_fetched: Arc<AtomicU64>,
         pacer: Arc<Mutex<SharedPacer>>,
         cancel_rx: &mut watch::Receiver<bool>,
-        rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
+        mut rate_limit_rx: Option<watch::Receiver<Option<u64>>>,
     ) -> SegmentWorkerOutcome {
         let mut attempt: u8 = 0;
         loop {
@@ -1235,7 +1245,7 @@ impl HttpDownloader {
                     &net_fetched,
                     &pacer,
                     cancel_rx,
-                    rate_limit_rx,
+                    rate_limit_rx.as_mut(),
                 )
                 .await
             {
@@ -1380,7 +1390,7 @@ impl HttpDownloader {
         net_fetched: &Arc<AtomicU64>,
         pacer: &Arc<Mutex<SharedPacer>>,
         cancel_rx: &mut watch::Receiver<bool>,
-        rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
+        mut rate_limit_rx: Option<&mut watch::Receiver<Option<u64>>>,
     ) -> AttemptOutcome {
         let mut cursor = offset_atom.load(Ordering::Relaxed);
         let mut raw_file = match OpenOptions::new().write(true).open(part_path).await {
@@ -1442,7 +1452,7 @@ impl HttpDownloader {
                 offset_atom.store(cursor, Ordering::Relaxed);
                 last_flush = Instant::now();
             }
-            if pace_segment(n, pacer, rate_limit_rx, cancel_rx).await {
+            if pace_chunk(n, pacer, rate_limit_rx.as_deref_mut(), cancel_rx).await {
                 return pause_segment(&mut writer, offset_atom, cursor).await;
             }
         }
@@ -1502,22 +1512,6 @@ async fn retry_segment(
         error: error.into(),
         retry_after: None,
     }
-}
-
-async fn pace_segment(
-    bytes: u64,
-    pacer: &Arc<Mutex<SharedPacer>>,
-    rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
-    cancel_rx: &mut watch::Receiver<bool>,
-) -> bool {
-    let Some(limit_bps) = rate_limit_rx.and_then(|rx| *rx.borrow()) else {
-        return false;
-    };
-    if limit_bps == 0 {
-        return false;
-    }
-    let sleep_for = pacer.lock().await.reserve(bytes, limit_bps);
-    !sleep_for.is_zero() && sleep_cancelable(sleep_for, cancel_rx).await
 }
 
 fn validate_sidecar(sidecar: &SegmentSidecar, probe: &RangeProbe) -> bool {
@@ -1659,6 +1653,99 @@ pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pacing_window_shares_reservations_until_the_effective_rate_changes() {
+        let mut pacer = SharedPacer::new();
+        pacer.reserve(100, Some(1000));
+        pacer.reserve(200, Some(1000));
+        assert_eq!(pacer.bytes_in_window, 300);
+        pacer.reserve(50, Some(500));
+        assert_eq!(pacer.bytes_in_window, 50);
+        assert!(pacer.reserve(400, Some(0)).is_zero());
+        assert!(pacer.reserve(400, None).is_zero());
+        assert_eq!(pacer.bytes_in_window, 0);
+        pacer.reserve(10, Some(500));
+        assert_eq!(pacer.bytes_in_window, 10);
+    }
+
+    #[tokio::test]
+    async fn pacing_keeps_the_deadline_on_duplicate_then_honors_the_last_cap_after_close() {
+        use tokio::time::timeout;
+
+        let pacer = Mutex::new(SharedPacer::new());
+        let (rate_tx, mut rate_rx) = watch::channel(Some(1000));
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        {
+            let wait = pace_chunk(250, &pacer, Some(&mut rate_rx), &mut cancel_rx);
+            tokio::pin!(wait);
+            let probe = Duration::from_millis(20);
+            assert!(timeout(probe, &mut wait).await.is_err());
+            rate_tx.send_replace(Some(1000));
+            assert!(timeout(probe, &mut wait).await.is_err());
+            drop(rate_tx);
+            assert!(timeout(probe, &mut wait).await.is_err());
+            assert!(
+                !timeout(Duration::from_secs(2), wait)
+                    .await
+                    .expect("deadline")
+            );
+        }
+        assert!(
+            timeout(
+                Duration::from_millis(20),
+                pace_chunk(500, &pacer, Some(&mut rate_rx), &mut cancel_rx),
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn pacing_does_not_revive_old_debt_when_a_cap_is_restored_before_the_next_chunk() {
+        use tokio::time::timeout;
+
+        let pacer = Mutex::new(SharedPacer::new());
+        let (rate_tx, mut rate_rx) = watch::channel(Some(1000));
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        {
+            let wait = pace_chunk(10_000, &pacer, Some(&mut rate_rx), &mut cancel_rx);
+            tokio::pin!(wait);
+            assert!(timeout(Duration::from_millis(20), &mut wait).await.is_err());
+            rate_tx.send(None).expect("remove cap");
+            assert!(!timeout(Duration::from_secs(1), wait).await.expect("wake"));
+        }
+        rate_tx.send(Some(1000)).expect("restore cap");
+        let next = pace_chunk(10, &pacer, Some(&mut rate_rx), &mut cancel_rx);
+        assert!(
+            !timeout(Duration::from_secs(1), next)
+                .await
+                .expect("fresh window")
+        );
+    }
+
+    #[tokio::test]
+    async fn pacing_wakes_on_a_new_positive_rate_and_can_still_be_canceled() {
+        use tokio::time::timeout;
+
+        let pacer = Mutex::new(SharedPacer::new());
+        let (rate_tx, mut rate_rx) = watch::channel(Some(1));
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        for cancel in [false, true] {
+            let wait = pace_chunk(1024, &pacer, Some(&mut rate_rx), &mut cancel_rx);
+            tokio::pin!(wait);
+            assert!(timeout(Duration::from_millis(20), &mut wait).await.is_err());
+            if cancel {
+                cancel_tx.send(true).expect("cancel");
+            } else {
+                rate_tx.send(Some(2)).expect("raise cap");
+            }
+            assert_eq!(
+                timeout(Duration::from_secs(1), wait).await.expect("wake"),
+                cancel
+            );
+        }
+    }
 
     #[test]
     fn parse_content_range_parses_known_and_unknown_totals() {
