@@ -169,6 +169,8 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
 8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
 
+An HTTP worker can pause after receiving response headers and before sending its first progress update. When the application accepts the pause, it records the expected size alongside the flushed byte count. A successful SQLite resume metadata write also updates the cached download so later checkpoints preserve the size across restarts. A missing length leaves the last known total unchanged.
+
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design
