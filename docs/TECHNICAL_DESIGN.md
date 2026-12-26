@@ -214,8 +214,9 @@ See `DATABASE_DESIGN.md`.
 
 - Extension offers an explicit context-menu/toolbar action and submits the URL/title/referrer only when user requests it.
 - Native host accepts only a small versioned JSON schema with a maximum message size and strict URL validation.
-- Native host communicates with the running GUI via local IPC; if the app is not running, define a user-visible launch/queue behavior.
-- Browser extension IDs/origins are allowlisted in manifests. Do not accept arbitrary browser origins.
+- The generated manifests point to the BioTorrent executable. Firefox supplies the absolute `com.rustorrent.host.json` path and add-on ID. Chromium supplies the extension origin and an optional Windows parent window handle. These argument forms and `--native-host` select the same stdio loop before GUI startup.
+- The browser enforces the manifest's exact extension ID or origin. Command-line arguments select the process mode and cannot authenticate the caller.
+- The host queues accepted requests in SQLite. The desktop reads the queue on startup. Live updates would require a separate IPC mechanism.
 - Host protocol writes only protocol frames to stdout; diagnostics to stderr/log file.
 
 ## 12. Startup/shutdown and recovery
