@@ -63,7 +63,7 @@ def main() -> int:
     checked = sum(
         validate_markdown_file(md, ROOT, failures)
         for md in ROOT.rglob("*.md")
-        if not any(part in {".git", "target", "dist"} for part in md.parts)
+        if not any(part in {".git", "target", "dist"} for part in md.relative_to(ROOT).parts)
     )
 
     if failures:
