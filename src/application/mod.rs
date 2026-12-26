@@ -706,22 +706,39 @@ impl<S: DownloadStore> AppService<S> {
     /// Stale events targeting tasks in incompatible statuses (for example, late `Progress`
     /// events after `Pause`, `Stop`, `Completed`, or `Failed`) are ignored and return `false`.
     pub fn apply_transfer_event(&mut self, event: &TransferEvent) -> bool {
+        self.apply_worker_event(event, false)
+    }
+
+    /// Only a known, still-draining worker may account for in-flight bytes after a requeue.
+    pub(crate) fn apply_worker_event(&mut self, event: &TransferEvent, draining: bool) -> bool {
         match event {
             TransferEvent::Progress(prog) => {
                 let Some(dl) = self.store.get_mut(prog.id) else {
                     return false;
                 };
-                if !dl.is_active() {
-                    return false;
-                }
                 let kind = dl.kind();
-                let speed = if prog.is_checking {
-                    0
+                if dl.is_active() {
+                    let speed = if prog.is_checking {
+                        0
+                    } else {
+                        prog.speed_bytes_per_sec
+                    };
+                    dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
+                    dl.set_checking(prog.is_checking);
                 } else {
-                    prog.speed_bytes_per_sec
-                };
-                dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
-                dl.set_checking(prog.is_checking);
+                    // The final HTTP delta excludes progress already sent before cancellation.
+                    // Count that payload without restoring live speed or changing queue state.
+                    let pending_pause = draining
+                        && kind == DownloadKind::Http
+                        && matches!(
+                            dl.status(),
+                            crate::domain::DownloadStatus::Paused
+                                | crate::domain::DownloadStatus::Queued
+                        );
+                    if !pending_pause || prog.downloaded_delta == 0 {
+                        return false;
+                    }
+                }
                 if prog.downloaded_delta > 0 {
                     self.quota
                         .record(kind, TrafficDirection::Download, prog.downloaded_delta);
@@ -763,7 +780,9 @@ impl<S: DownloadStore> AppService<S> {
                     return false;
                 };
                 let kind = dl.kind();
-                if !dl.acknowledge_pause(*bytes_done) {
+                if !(dl.acknowledge_pause(*bytes_done)
+                    || (draining && dl.acknowledge_requeued_pause(*bytes_done)))
+                {
                     return false;
                 }
                 if *downloaded_delta > 0 {
@@ -1072,6 +1091,11 @@ impl<S: DownloadStore> AppService<S> {
     /// back memory on persistence failure).
     pub fn start_download(&mut self, id: DownloadId) -> Result<(), AppError> {
         self.mutate_and_persist(id, |dl| Ok(dl.start()?))
+    }
+
+    /// Persists a paused transfer's return to the queue before a slot becomes available.
+    pub(crate) fn requeue_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        self.mutate_and_persist(id, |dl| Ok(dl.requeue()?))
     }
 
     /// Transitions an existing download into [`crate::domain::DownloadStatus::Paused`].

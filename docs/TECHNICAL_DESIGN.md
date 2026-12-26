@@ -151,6 +151,12 @@ A `Download` is the user-facing task with common identity, display name, kind, s
 
 The UI should not pretend every metric applies to every transfer. For example, HTTP downloads have no peers or trackers; torrent uploads/seeding have protocol-specific fields. Capability-aware detail panels show only meaningful data.
 
+### Desktop Resume All
+
+Resume All checks the schedule, quota and VPN policy before returning paused downloads to the queue. Each change is persisted separately. A failed write leaves that download paused and reports the error. The queue fills available slots by priority, then by increasing task ID, and starts waiting downloads as slots open. A download keeps its place while its previous worker exits. If a live torrent or seeder delays a settings change, eligible HTTP downloads can proceed while new torrent starts wait.
+
+An HTTP restart waits for the previous worker's terminal event. Its pause acknowledgment records flushed bytes, resume validators and remaining payload usage while preserving a queued restart. A subsequent stop or removal cancels that restart. The controller still checks the queue when the old worker exits.
+
 ### Desktop schedules and speed limits
 
 The desktop checks enabled schedules at startup, after each successful edit, before starting or resuming a transfer, and every 30 seconds even when idle. Disabling the last rule turns off the timer. The desktop supplies the local weekday and minute to the domain. The first enabled match in creation order wins. Windows include the start minute and exclude the end minute. The portion after midnight belongs to the day the window started. If the local time cannot be converted, the desktop reports an invalid local time and leaves the previously evaluated schedule action in effect.

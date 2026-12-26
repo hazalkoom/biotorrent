@@ -203,6 +203,15 @@ impl QueuePolicy {
     /// Selects up to `max_concurrent - active_count` queued [`DownloadId`]s ordered by
     /// priority (`High > Normal > Low`) and then by ascending `id`.
     pub fn next_to_start(&self, downloads: &[Download]) -> Vec<DownloadId> {
+        self.next_ready_to_start(downloads, |_| true)
+    }
+
+    /// Filter waiting tasks before assigning slots, still counting every active download.
+    pub(crate) fn next_ready_to_start(
+        &self,
+        downloads: &[Download],
+        ready: impl Fn(&Download) -> bool,
+    ) -> Vec<DownloadId> {
         let active_count = downloads
             .iter()
             .filter(|d| {
@@ -219,7 +228,7 @@ impl QueuePolicy {
 
         let mut queued: Vec<&Download> = downloads
             .iter()
-            .filter(|d| d.status() == DownloadStatus::Queued)
+            .filter(|d| d.status() == DownloadStatus::Queued && ready(d))
             .collect();
 
         queued.sort_by(|a, b| {
