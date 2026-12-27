@@ -83,6 +83,8 @@ The tag workflow requires one ZIP and a checksum manifest from each of the Linux
 7. Publish GitHub Release with artifacts, checksums, supported platforms and known limitations.
 8. Verify install, upgrade, uninstall and data preservation on clean test machines.
 
+`scripts/package-windows.ps1` runs `scripts/test-portable-windows.ps1` on the finished ZIP. It extracts to a different path with spaces and Unicode, verifies that the archive contains no prebuilt registration file, and checks both generated handler commands without importing them.
+
 `cargo-dist` is a candidate for release automation, not yet selected. Validate its supported formats and installer behavior against requirements. Potential packages include Windows installer/portable archive and Linux AppImage plus distro-specific packages if maintainable. Avoid shipping many formats before support capacity exists.
 
 ## 7. Docker and Kubernetes

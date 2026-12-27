@@ -1,0 +1,30 @@
+param([Parameter(Mandatory)][string] $Archive)
+$ErrorActionPreference = "Stop"
+
+# Exercise the shipped helper from outside an extracted folder with spaces and Unicode.
+$folder = New-Item -ItemType Directory -Path "dist\Portable $([char]0x03A9) $([guid]::NewGuid())"
+try {
+    Expand-Archive -LiteralPath $Archive -DestinationPath $folder.FullName
+    $reg = Join-Path $folder.FullName "register-handlers.reg"
+    if (Test-Path -LiteralPath $reg) {
+        throw "The portable ZIP contains registry entries bound to the build machine."
+    }
+
+    $helper = Join-Path $folder.FullName "generate-handlers.ps1"
+    $exe = Join-Path $folder.FullName "biotorrent.exe"
+    & $helper
+    $expected = '@="\"{0}\" \"%1\""' -f $exe.Replace('\', '\\')
+    $lines = Get-Content -LiteralPath $reg -Encoding Unicode
+    if (@($lines -eq $expected).Count -ne 2) {
+        throw "Both handlers must quote the extracted executable and its argument."
+    }
+
+    Remove-Item -LiteralPath $exe, $reg
+    $failed = $false
+    try { & $helper } catch { $failed = $true }
+    if (-not $failed -or (Test-Path -LiteralPath $reg)) {
+        throw "A missing executable must fail without creating a registry file."
+    }
+} finally {
+    Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+}

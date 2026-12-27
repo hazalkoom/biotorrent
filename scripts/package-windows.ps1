@@ -12,13 +12,11 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "target\release\biotorrent.exe" "$stage\biotorrent.exe"
 Copy-Item "README.md" "$stage\README.md"
-& "$stage\biotorrent.exe" --print-windows-reg | Out-File -Encoding ascii "$stage\register-handlers.reg"
-if ((Get-Item "$stage\register-handlers.reg").Length -le 0) {
-    throw "FAIL: biotorrent.exe --print-windows-reg produced empty output"
-}
+Copy-Item "scripts\generate-handlers.ps1" "$stage\generate-handlers.ps1"
 
 if (Test-Path $archive) { Remove-Item -Force $archive }
 Compress-Archive -Path "$stage\*" -DestinationPath $archive
+& "$PSScriptRoot\test-portable-windows.ps1" -Archive $archive
 
 $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
 if (-not $iscc -and (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {

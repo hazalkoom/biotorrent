@@ -25,6 +25,7 @@ Open the [GitHub Releases](https://github.com/hazalkoom/biotorrent/releases) pag
   Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. It installs `biotorrent.exe` into `Program Files\BioTorrent`, adds a Start Menu shortcut, and registers `.torrent` and `magnet:` handlers cleanly.
 - **Windows 10/11 (Portable `.zip`):**
   Download `biotorrent-<version>-windows-x86_64.zip`, extract, and double-click `biotorrent.exe`.
+  To register `.torrent` files and `magnet:` links for your Windows account, open PowerShell in the extracted folder and run `.\generate-handlers.ps1`. Review the generated `register-handlers.reg` in a text editor, then double-click it to import. If you move the folder, regenerate and import the file again.
 - **Linux (Fedora / x86-64 `.zip`):**
   Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent`. To install for the current user, run `./install-linux.sh` inside the extracted folder. It copies the executable to `~/.local/bin/biotorrent` and writes the launcher to `$XDG_DATA_HOME/applications/biotorrent.desktop`. If `XDG_DATA_HOME` is unset, empty, or relative, the installer uses `~/.local/share`. It also tries to set BioTorrent as the default handler for `.torrent` files and magnet links.
 
