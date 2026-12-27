@@ -168,6 +168,8 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
 8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
 
+Segmented downloads preallocate the `.part` file, so its length can include unwritten gaps. An early pause counts only bytes recorded in a valid `.part.segs` checkpoint for a full-size partial. Temporary `.segs.tmp` files never supply offsets. Resume also requires the server’s size and validators to match the checkpoint. If the partial is missing or has the wrong length, the worker saves fresh offsets before preallocation and downloads every segment again. When falling back to one connection, it preserves the partial and checkpoint until it receives `200 OK` and opens the file to restart from byte zero.
+
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design

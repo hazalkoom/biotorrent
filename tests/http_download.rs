@@ -422,6 +422,96 @@ async fn retries_and_resumes_after_mid_stream_drop() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn resume_fixture(
+    dir: &std::path::Path,
+    addr: std::net::SocketAddr,
+    connections: u8,
+) -> TransferEvent {
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections,
+            max_retries: 1,
+            retry_base_delay: std::time::Duration::from_millis(10),
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+    downloader
+        .download(
+            DownloadId::new(17),
+            &format!("http://{addr}/resume.bin"),
+            dir,
+            "resume.bin",
+            HttpResumeMeta {
+                etag: Some(String::from("\"v1\"")),
+                last_modified: Some(String::from("Tue, 01 Dec 2026 12:00:00 GMT")),
+                expected_total: Some(8),
+            },
+            cancel_rx,
+            tx,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn retry_keeps_prior_validators_only_after_a_validated_append() {
+    for (headers, resume) in [
+        ("200 OK", None),
+        (
+            "200 OK\r\nLast-Modified: Wed, 02 Dec 2026 12:00:00 GMT",
+            Some((2, "wed, 02 dec 2026 12:00:00 gmt")),
+        ),
+        (
+            "206 Partial Content\r\nContent-Range: bytes 3-7/8",
+            Some((5, "\"v1\"")),
+        ),
+    ] {
+        let dir = temp_test_dir("restart_validator");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("resume.bin.part"), b"old").expect("seed partial");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("first accept");
+            let request = read_http_request(&mut first).await.to_ascii_lowercase();
+            assert!(request.contains("range: bytes=3-"));
+            assert!(request.contains("if-range: \"v1\""));
+            // Close early so the retry has to decide which representation is now on disk.
+            let partial =
+                format!("HTTP/1.1 {headers}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfr");
+            first.write_all(partial.as_bytes()).await.expect("partial");
+            drop(first);
+            let (mut second, _) = listener.accept().await.expect("retry accept");
+            let retry = read_http_request(&mut second).await.to_ascii_lowercase();
+            second
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh",
+                )
+                .await
+                .expect("response");
+            retry
+        });
+
+        let event = resume_fixture(&dir, addr, 1).await;
+        let retry = server.await.expect("server");
+        if let Some((start, value)) = resume {
+            assert!(retry.contains(&format!("range: bytes={start}-")), "{retry}");
+            assert!(retry.contains(&format!("if-range: {value}")), "{retry}");
+        } else {
+            assert!(!retry.contains("range:"), "{retry}");
+        }
+        let TransferEvent::Completed { final_path, .. } = event else {
+            panic!("expected Completed, got {event:?}");
+        };
+        assert_eq!(std::fs::read(final_path).expect("read"), b"fresh");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
 #[tokio::test]
 async fn stall_timeout_triggers_retry_and_completes() {
     let payload = b"recovered-after-stall".to_vec();
@@ -641,6 +731,323 @@ async fn falls_back_to_single_stream_when_ranges_unsupported() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const SEGMENT_CHECKPOINT: &str = r#"{"etag":"\"v1\"","last_modified":null,"total_bytes":8,"segments":[{"start":0,"end":3,"next_offset":3},{"start":4,"end":7,"next_offset":4}]}"#;
+
+#[tokio::test]
+async fn segmented_resume_preserves_unrelated_cli_sidecars() {
+    for (connections, part, checkpoint) in [
+        (1, false, SEGMENT_CHECKPOINT),
+        (4, false, "unrelated"),
+        (1, true, "unrelated"),
+    ] {
+        let dir = temp_test_dir("unrelated_sidecars");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        if part {
+            std::fs::write(dir.join("resume.bin.part"), b"old").expect("part");
+        }
+        let sidecar = dir.join("resume.bin.part.segs");
+        let tmp = dir.join("resume.bin.part.segs.tmp");
+        std::fs::write(&sidecar, checkpoint).expect("sidecar");
+        std::fs::write(&tmp, b"unrelated temporary file").expect("tmp");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = read_http_request(&mut socket).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh",
+                )
+                .await
+                .expect("send");
+        });
+        let event = resume_fixture(&dir, addr, connections).await;
+        server.await.expect("server");
+        let TransferEvent::Completed { final_path, .. } = event else {
+            panic!("expected Completed, got {event:?}");
+        };
+        assert_eq!(std::fs::read(final_path).expect("read"), b"fresh");
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).expect("original sidecar"),
+            checkpoint
+        );
+        assert_eq!(
+            std::fs::read(&tmp).expect("original tmp"),
+            b"unrelated temporary file"
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[tokio::test]
+async fn segmented_resume_discards_sidecars_only_when_single_stream_can_restart() {
+    enum Expected {
+        Complete,
+        CompleteFromTmpOnly,
+        BadResponse,
+        BlockedSidecar,
+        BlockedPartial,
+    }
+    for (connections, status, expected) in [
+        (4, "200 OK", Expected::Complete),
+        (1, "200 OK", Expected::Complete),
+        (1, "200 OK", Expected::CompleteFromTmpOnly),
+        (4, "404 Not Found", Expected::BadResponse),
+        (1, "404 Not Found", Expected::BadResponse),
+        (4, "200 OK", Expected::BlockedSidecar),
+        (1, "206 Partial Content", Expected::BadResponse),
+        (1, "200 OK", Expected::BlockedPartial),
+    ] {
+        let dir = temp_test_dir("segmented_restart");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let part = dir.join("resume.bin.part");
+        let sidecar = dir.join("resume.bin.part.segs");
+        let tmp = dir.join("resume.bin.part.segs.tmp");
+        let unrelated = dir.join("other.bin.part.segs");
+        if matches!(expected, Expected::BlockedPartial) {
+            std::fs::create_dir(&part).expect("block partial file open");
+        } else {
+            std::fs::write(&part, b"old\0\0\0\0\0").expect("preallocate");
+        }
+        if !matches!(expected, Expected::CompleteFromTmpOnly) {
+            std::fs::write(&sidecar, SEGMENT_CHECKPOINT).expect("seed segment offsets");
+        }
+        if matches!(expected, Expected::BlockedSidecar) {
+            std::fs::create_dir(&tmp).expect("block temporary sidecar removal");
+        } else if matches!(expected, Expected::CompleteFromTmpOnly) {
+            std::fs::write(&tmp, SEGMENT_CHECKPOINT).expect("retired segment offsets");
+        } else {
+            std::fs::write(&tmp, b"interrupted").expect("seed temporary sidecar");
+        }
+        std::fs::write(&unrelated, b"keep").expect("seed unrelated sidecar");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_http_request(&mut socket).await.to_ascii_lowercase();
+            let range = if status == "206 Partial Content" {
+                "Content-Range: bytes 3-7/8\r\n"
+            } else {
+                ""
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{range}Content-Length: 5\r\nConnection: close\r\n\r\nfresh"
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("response");
+            request
+        });
+
+        let event = resume_fixture(&dir, addr, connections).await;
+        let request = server.await.expect("server");
+        if connections > 1 {
+            assert!(request.contains("range: bytes=0-0"));
+        } else {
+            assert!(!request.contains("range:"), "preallocation is not progress");
+        }
+        if matches!(expected, Expected::Complete | Expected::CompleteFromTmpOnly) {
+            let TransferEvent::Completed { final_path, .. } = event else {
+                panic!("expected Completed, got {event:?}");
+            };
+            assert_eq!(std::fs::read(final_path).expect("read"), b"fresh");
+            assert!(!part.exists());
+            assert!(!sidecar.exists());
+            assert!(!tmp.exists());
+        } else {
+            let TransferEvent::Failed { error, .. } = event else {
+                panic!("expected Failed, got {event:?}");
+            };
+            let message = match expected {
+                Expected::BlockedPartial => "open .part file",
+                Expected::BlockedSidecar => "segment metadata",
+                _ => status,
+            };
+            assert!(error.contains(message), "{error}");
+            if matches!(expected, Expected::BlockedPartial) {
+                assert!(part.is_dir());
+            } else {
+                assert_eq!(std::fs::read(part).expect("read"), b"old\0\0\0\0\0");
+            }
+            assert!(sidecar.exists());
+            assert!(tmp.exists());
+        }
+        assert_eq!(std::fs::read(unrelated).expect("read"), b"keep");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[tokio::test]
+async fn segmented_resume_counts_only_checkpointed_bytes_on_early_cancellation() {
+    for (connections, retry, part_bytes, marker, expected) in [
+        (4, false, 8, "segs", 3),
+        (1, true, 8, "segs", 3),
+        (1, false, 8, "segs", 3),
+        (4, false, 1, "segs", 0),
+        (1, false, 8, "segs.tmp", 0),
+    ] {
+        let dir = temp_test_dir("segmented_cancel");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let part = dir.join("resume.bin.part");
+        let sidecar = dir.join(format!("resume.bin.part.{marker}"));
+        let data = &b"old\0\0\0\0\0"[..part_bytes];
+        std::fs::write(&part, data).expect("part");
+        std::fs::write(&sidecar, SEGMENT_CHECKPOINT).expect("checkpoint");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (cancel_tx, cancel_rx) = watch::channel(!retry);
+        let server = tokio::spawn(async move {
+            if retry {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let _ = read_http_request(&mut socket).await;
+                socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.expect("send");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                cancel_tx.send(true).expect("cancel during backoff");
+            }
+        });
+        let downloader = HttpDownloader::with_proxy_and_config(
+            None,
+            HttpConfig {
+                connections,
+                max_retries: 1,
+                ..HttpConfig::default()
+            },
+        )
+        .expect("client");
+        let (tx, _rx) = mpsc::channel(8);
+        let event = downloader
+            .download(
+                DownloadId::new(18),
+                &format!("http://{addr}/resume.bin"),
+                &dir,
+                "resume.bin",
+                HttpResumeMeta::default(),
+                cancel_rx,
+                tx,
+            )
+            .await;
+        server.await.expect("server");
+        assert!(
+            matches!(
+                event,
+                TransferEvent::Paused {
+                    bytes_done,
+                    downloaded_delta: 0,
+                    ..
+                } if bytes_done == expected
+            ),
+            "got {event:?}"
+        );
+        assert_eq!(std::fs::read(&part).expect("part"), data);
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).expect("checkpoint"),
+            SEGMENT_CHECKPOINT
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[tokio::test]
+async fn segmented_resume_only_reuses_offsets_for_a_full_preallocation() {
+    for (seed, block_checkpoint) in [
+        (Some(&b"a"[..]), false),
+        (None, true),
+        (Some(&b"abc\0\0\0\0\0"[..]), false),
+    ] {
+        let dir = temp_test_dir("segmented_truncated");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let part = dir.join("resume.bin.part");
+        let sidecar = dir.join("resume.bin.part.segs");
+        let tmp = dir.join("resume.bin.part.segs.tmp");
+        if let Some(data) = seed {
+            std::fs::write(&part, data).expect("seed part");
+        }
+        std::fs::write(&sidecar, SEGMENT_CHECKPOINT).expect("checkpoint");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut ranges = Vec::new();
+            for _ in 0..(3 + usize::from(block_checkpoint)) {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_http_request(&mut socket).await;
+                let (start, end) = parse_range_header(&request).expect("range");
+                let body = &"abcdefgh"[start as usize..=end as usize];
+                let response = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/8\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.expect("send");
+                if end > 0 {
+                    ranges.push((start, end));
+                }
+            }
+            ranges.sort();
+            ranges
+        });
+        let downloader = HttpDownloader::with_proxy_and_config(
+            None,
+            HttpConfig {
+                connections: 2,
+                min_segment_bytes: 1,
+                max_retries: 0,
+                ..HttpConfig::default()
+            },
+        )
+        .expect("client");
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (tx, _rx) = mpsc::channel(8);
+        let url = format!("http://{addr}/resume.bin");
+        if block_checkpoint {
+            std::fs::create_dir(&tmp).expect("block checkpoint");
+            let event = downloader
+                .download(
+                    DownloadId::new(19),
+                    &url,
+                    &dir,
+                    "resume.bin",
+                    HttpResumeMeta::default(),
+                    cancel_rx.clone(),
+                    tx.clone(),
+                )
+                .await;
+            assert!(
+                matches!(event, TransferEvent::Failed { .. }),
+                "got {event:?}"
+            );
+            assert!(
+                !part.exists(),
+                "failed checkpoint left a false preallocation"
+            );
+            std::fs::remove_dir(&tmp).expect("unblock checkpoint");
+        }
+        let event = downloader
+            .download(
+                DownloadId::new(19),
+                &url,
+                &dir,
+                "resume.bin",
+                HttpResumeMeta::default(),
+                cancel_rx,
+                tx,
+            )
+            .await;
+        let TransferEvent::Completed { final_path, .. } = event else {
+            panic!("expected Completed, got {event:?}");
+        };
+        assert_eq!(std::fs::read(final_path).expect("read"), b"abcdefgh");
+        let start = if seed.is_some_and(|s| s.len() == 8) {
+            3
+        } else {
+            0
+        };
+        assert_eq!(server.await.expect("server"), [(start, 3), (4, 7)]);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
 #[tokio::test]
 async fn canceling_during_silent_header_wait_pauses_promptly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -937,6 +1344,8 @@ async fn segmented_200_ok_and_416_fall_back_to_single_stream_cleanly() {
         let addr = listener.local_addr().expect("addr");
         let srv_payload = Arc::new(payload);
         let status_line = bad_status.to_owned();
+        let dir = temp_test_dir(&format!("fallback_{idx}"));
+        let sidecar = dir.join("status.bin.part.segs");
 
         let server = tokio::spawn(async move {
             // Probe returns 206.
@@ -950,16 +1359,23 @@ async fn segmented_200_ok_and_416_fall_back_to_single_stream_cleanly() {
             let _ = p_sock.write_all(&srv_payload[..1]).await;
             drop(p_sock);
 
-            for _ in 0..4 {
+            for attempt in 0..4 {
                 let Ok((mut s, _)) = listener.accept().await else {
                     break;
                 };
                 let req = read_http_request(&mut s).await;
                 if req.to_ascii_lowercase().contains("range:") {
+                    if attempt == 0 && status_line.starts_with("416") {
+                        // Losing the on-disk marker cannot make the preallocation contiguous.
+                        std::fs::remove_file(&sidecar).expect("remove checkpoint during transfer");
+                    }
                     let resp = format!(
                         "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     );
                     let _ = s.write_all(resp.as_bytes()).await;
+                    if parse_range_header(&req).is_none() {
+                        break;
+                    }
                 } else {
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -972,7 +1388,6 @@ async fn segmented_200_ok_and_416_fall_back_to_single_stream_cleanly() {
             }
         });
 
-        let dir = temp_test_dir(&format!("fallback_{idx}"));
         let downloader = HttpDownloader::with_proxy_and_config(
             None,
             HttpConfig {
