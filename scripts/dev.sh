@@ -29,6 +29,8 @@ run_step() {
         printf '::group::%s\n' "$label"
     fi
     log_info "Starting: $label"
+    # Bash suppresses errexit inside functions used as an if condition.
+    # Multi-command helpers must propagate intermediate failures explicitly.
     if "$@"; then
         end_s="$(date +%s)"
         elapsed_s="$((end_s - start_s))"
@@ -82,7 +84,7 @@ require_subcommand() {
 
 run_tests() {
     if cargo nextest --version >/dev/null 2>&1; then
-        cargo nextest run --workspace
+        cargo nextest run --workspace || return "$?"
         cargo test --doc --workspace
     else
         cargo test --workspace
@@ -98,7 +100,7 @@ run_lint() {
 }
 
 run_budgets() {
-    python3 scripts/check-budgets.py static
+    python3 scripts/check-budgets.py static || return "$?"
     cargo bench --bench core_benchmarks -- --json | python3 scripts/check-budgets.py bench --input -
 }
 
