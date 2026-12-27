@@ -26,7 +26,7 @@ Open the [GitHub Releases](https://github.com/hazalkoom/biotorrent/releases) pag
 - **Windows 10/11 (Portable `.zip`):**
   Download `biotorrent-<version>-windows-x86_64.zip`, extract, and double-click `biotorrent.exe`.
 - **Linux (Fedora / x86-64 `.zip`):**
-  Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent` (or run `./install-linux.sh` inside the folder to install `~/.local/bin/biotorrent` and the desktop menu shortcut).
+  Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent`. To install for the current user, run `./install-linux.sh` inside the extracted folder. It copies the executable to `~/.local/bin/biotorrent` and writes the launcher to `$XDG_DATA_HOME/applications/biotorrent.desktop`. If `XDG_DATA_HOME` is unset, empty, or relative, the installer uses `~/.local/share`. It also tries to set BioTorrent as the default handler for `.torrent` files and magnet links.
 
 ### Build from Source
 Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C build tools.

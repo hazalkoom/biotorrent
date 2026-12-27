@@ -21,12 +21,19 @@ cat > "$STAGE/install-linux.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
-install -m 755 "$DIR/biotorrent" "$HOME/.local/bin/biotorrent"
-sed "s|^Exec=.*|Exec=$HOME/.local/bin/biotorrent %U|" "$DIR/biotorrent.desktop" > "$HOME/.local/share/applications/biotorrent.desktop"
+if [[ ${XDG_DATA_HOME:-} != /* ]]; then
+    export XDG_DATA_HOME="$HOME/.local/share"
+fi
+apps_dir="$XDG_DATA_HOME/applications"
+bin_dir="$HOME/.local/bin"
+mkdir -p "$bin_dir" "$apps_dir"
+install -m 755 "$DIR/biotorrent" "$bin_dir/biotorrent"
+# Render with the final executable path before overwriting an existing launcher.
+entry="$("$bin_dir/biotorrent" --print-desktop-entry)"
+printf '%s\n' "$entry" > "$apps_dir/biotorrent.desktop"
 command -v xdg-mime >/dev/null 2>&1 && xdg-mime default biotorrent.desktop application/x-bittorrent x-scheme-handler/magnet || true
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" || true
-echo "Installed BioTorrent to $HOME/.local/bin/biotorrent"
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" || true
+echo "Installed BioTorrent to $bin_dir/biotorrent"
 EOF
 chmod +x "$STAGE/install-linux.sh"
 
