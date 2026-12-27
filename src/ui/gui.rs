@@ -777,12 +777,15 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn editable_torrent_files(&mut self, id: DownloadId) -> Option<&mut [TorrentFileEntry]> {
-        // The download can already show Paused while the engine is still checking.
-        if self
-            .torrent_adapter
-            .get()
-            .is_some_and(|adapter| adapter.is_checking(id))
-        {
+        // The worker snapshots the selection before registering a handle. Check
+        // registration first, then verification, which may continue while paused.
+        let adapter = self.torrent_adapter.get();
+        let starting = self
+            .torrent_workers
+            .get(&id)
+            .is_some_and(|worker| worker.action == TorrentAction::Transfer)
+            && !adapter.is_some_and(|adapter| adapter.is_managed(id));
+        if starting || adapter.is_some_and(|adapter| adapter.is_checking(id)) {
             self.last_error = Some(String::from(
                 "Wait for file verification to finish before changing the selection. Resume the torrent if paused.",
             ));
@@ -3113,7 +3116,8 @@ mod tests {
 
         app.confirm_pending_torrent(&[0]);
         let id = app.service.list_downloads()[0].id();
-        app.cancel_task(id);
+        app.pause_one(id);
+        app.finish_torrent_worker(id);
         assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(2048));
         assert_eq!(app.snapshot().downloads[0].full_bytes, Some(6144));
 
@@ -3124,6 +3128,58 @@ mod tests {
         assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(0));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn torrent_file_edits_wait_for_a_starting_worker_to_register_its_handle() {
+        use crate::adapters::persistence::SqliteStore;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-start-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture directory");
+        let path = dir.join("season.torrent");
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent("Season", &[("one", 8), ("two", 8)]),
+        )
+        .expect("fixture");
+        let store = SqliteStore::open(&dir.join("downloads.db")).expect("database");
+        let mut app = DesktopApp::new(AppService::new(store));
+        app.auto_fetch_artwork = false;
+        let runtime = manual_runtime();
+        let adapter = runtime
+            .block_on(TorrentAdapter::new(dir.clone(), true))
+            .expect("offline session");
+        app.runtime = Some(runtime);
+        app.open_torrent_preview(&path);
+        app.confirm_pending_torrent(&[0]);
+        let id = app.service.list_downloads()[0].id();
+        assert!(app.torrent_workers.contains_key(&id));
+
+        // The worker has captured [0] but has not run yet.
+        app.toggle_torrent_file(id, 1, true);
+        assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(8));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("verification"))
+        );
+        assert!(app.torrent_adapter.set(adapter).is_ok());
+        app.set_all_torrent_files(id, false);
+        assert_eq!(app.service.list_downloads()[0].bytes_total(), Some(8));
+        assert_eq!(
+            app.service.load_torrent_selection(id).expect("selection"),
+            Some(vec![0])
+        );
+
+        app.pause_one(id);
+        app.finish_torrent_worker(id);
+        app.toggle_torrent_file(id, 1, true);
+        assert_eq!(
+            app.service.load_torrent_selection(id).expect("selection"),
+            Some(vec![0, 1])
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]
