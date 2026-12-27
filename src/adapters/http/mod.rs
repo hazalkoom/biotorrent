@@ -533,7 +533,7 @@ impl HttpDownloader {
             let chunk =
                 match read_next_chunk(&mut response, self.config.stall_timeout, cancel_rx).await {
                     ChunkStep::Canceled => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                             id,
                             bytes_done,
@@ -542,7 +542,7 @@ impl HttpDownloader {
                         }));
                     }
                     ChunkStep::Stalled => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!(
                                 "download stalled for {}s without receiving data",
@@ -552,7 +552,7 @@ impl HttpDownloader {
                         });
                     }
                     ChunkStep::StreamErr(err) => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!("stream interrupted: {err}"),
                             retry_after: None,
@@ -575,12 +575,7 @@ impl HttpDownloader {
             bytes_in_pace_window = bytes_in_pace_window.saturating_add(len);
 
             if last_flush.elapsed() >= FLUSH_INTERVAL {
-                file.flush().await.map_err(|err| {
-                    AttemptOutcome::Terminal(TransferEvent::Failed {
-                        id,
-                        error: format!("disk flush failed: {err}"),
-                    })
-                })?;
+                flush_single_stream(&mut file, id).await?;
                 last_flush = Instant::now();
             }
 
@@ -592,7 +587,7 @@ impl HttpDownloader {
             )
             .await
             {
-                let _ = file.flush().await;
+                flush_single_stream(&mut file, id).await?;
                 return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                     id,
                     bytes_done,
@@ -612,14 +607,21 @@ impl HttpDownloader {
             );
         }
 
-        file.flush().await.map_err(|err| {
-            AttemptOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to flush file: {err}"),
-            })
-        })?;
+        flush_single_stream(&mut file, id).await?;
         Ok(bytes_done)
     }
+}
+
+async fn flush_single_stream(
+    file: &mut BufWriter<fs::File>,
+    id: DownloadId,
+) -> Result<(), AttemptOutcome> {
+    file.flush().await.map_err(|err| {
+        AttemptOutcome::Terminal(TransferEvent::Failed {
+            id,
+            error: format!("disk flush failed: {err}"),
+        })
+    })
 }
 
 enum ChunkStep<T> {
@@ -873,6 +875,20 @@ enum SegmentWorkerOutcome {
     Failed(String),
 }
 
+impl SegmentWorkerOutcome {
+    // A concurrent pause or fallback must never hide a failed payload write.
+    fn combine(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Failed(error), _) | (_, Self::Failed(error)) => Self::Failed(error),
+            (Self::FallbackSingleStream, _) | (_, Self::FallbackSingleStream) => {
+                Self::FallbackSingleStream
+            }
+            (Self::Paused, _) | (_, Self::Paused) => Self::Paused,
+            (Self::Done, Self::Done) => Self::Done,
+        }
+    }
+}
+
 struct SharedPacer {
     window_start: Instant,
     bytes_in_window: u64,
@@ -1065,7 +1081,7 @@ impl HttpDownloader {
         let mut last_tick_bytes = initial_done;
         let mut last_tick = Instant::now();
         let mut last_sidecar_flush = Instant::now();
-        let mut paused = false;
+        let mut outcome = SegmentWorkerOutcome::Done;
 
         loop {
             if handles.iter().all(tokio::task::JoinHandle::is_finished) {
@@ -1074,7 +1090,7 @@ impl HttpDownloader {
             tokio::select! {
                 _ = cancel_rx.changed() => {
                     if *cancel_rx.borrow() {
-                        paused = true;
+                        outcome = SegmentWorkerOutcome::Paused;
                         let _ = worker_cancel_tx.send(true);
                         break;
                     }
@@ -1110,49 +1126,35 @@ impl HttpDownloader {
             }
         }
 
-        let mut fallback = false;
-        let mut first_error: Option<String> = None;
         for handle in handles {
-            match handle.await {
-                Ok(SegmentWorkerOutcome::Done) => {}
-                Ok(SegmentWorkerOutcome::Paused) => paused = true,
-                Ok(SegmentWorkerOutcome::FallbackSingleStream) => {
-                    fallback = true;
-                    let _ = worker_cancel_tx.send(true);
-                }
-                Ok(SegmentWorkerOutcome::Failed(err)) => {
-                    if first_error.is_none() {
-                        first_error = Some(err);
-                    }
-                    let _ = worker_cancel_tx.send(true);
-                }
-                Err(err) => {
-                    if first_error.is_none() {
-                        first_error = Some(format!("segment task failed: {err}"));
-                    }
-                }
-            }
+            let worker = handle.await.unwrap_or_else(|err| {
+                SegmentWorkerOutcome::Failed(format!("segment task failed: {err}"))
+            });
+            outcome = outcome.combine(worker);
         }
 
         let final_fetched = net_fetched.load(Ordering::Relaxed);
         let unreported = final_fetched.saturating_sub(last_reported_fetched);
         let snap = snapshot_sidecar(&sidecar, &seg_offsets);
 
-        if fallback {
-            return SegmentRunOutcome::FallbackSingleStream;
-        }
-        if paused {
-            let _ = write_sidecar(sidecar_path, &snap).await;
-            return SegmentRunOutcome::Terminal(TransferEvent::Paused {
-                id,
-                bytes_done: total_done.load(Ordering::Relaxed),
-                resume_meta: resume_meta.clone(),
-                downloaded_delta: unreported,
-            });
-        }
-        if let Some(error) = first_error {
-            let _ = write_sidecar(sidecar_path, &snap).await;
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+        match outcome {
+            SegmentWorkerOutcome::Failed(error) => {
+                let _ = write_sidecar(sidecar_path, &snap).await;
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            SegmentWorkerOutcome::FallbackSingleStream => {
+                return SegmentRunOutcome::FallbackSingleStream;
+            }
+            SegmentWorkerOutcome::Paused => {
+                let _ = write_sidecar(sidecar_path, &snap).await;
+                return SegmentRunOutcome::Terminal(TransferEvent::Paused {
+                    id,
+                    bytes_done: total_done.load(Ordering::Relaxed),
+                    resume_meta: resume_meta.clone(),
+                    downloaded_delta: unreported,
+                });
+            }
+            SegmentWorkerOutcome::Done => {}
         }
 
         let part_owned = part_path.to_path_buf();
@@ -1433,13 +1435,9 @@ impl HttpDownloader {
             total_done.fetch_add(n, Ordering::Relaxed);
             net_fetched.fetch_add(n, Ordering::Relaxed);
             if last_flush.elapsed() >= FLUSH_INTERVAL {
-                if let Err(err) = writer.flush().await {
-                    return AttemptOutcome::Terminal(TransferEvent::Failed {
-                        id: DownloadId::new(0),
-                        error: format!("segment flush failed: {err}"),
-                    });
+                if let Err(failure) = flush_segment(&mut writer, offset_atom, cursor).await {
+                    return failure;
                 }
-                offset_atom.store(cursor, Ordering::Relaxed);
                 last_flush = Instant::now();
             }
             if pace_segment(n, pacer, rate_limit_rx, cancel_rx).await {
@@ -1447,13 +1445,9 @@ impl HttpDownloader {
             }
         }
 
-        if let Err(err) = writer.flush().await {
-            return AttemptOutcome::Terminal(TransferEvent::Failed {
-                id: DownloadId::new(0),
-                error: format!("segment flush failed: {err}"),
-            });
+        if let Err(failure) = flush_segment(&mut writer, offset_atom, cursor).await {
+            return failure;
         }
-        offset_atom.store(cursor, Ordering::Relaxed);
         if cursor <= seg_end {
             return AttemptOutcome::Retryable {
                 error: String::from("segment ended before expected byte range"),
@@ -1475,13 +1469,30 @@ enum SegmentRequest {
     Stop(SegmentWorkerOutcome),
 }
 
+async fn flush_segment(
+    writer: &mut BufWriter<fs::File>,
+    offset_atom: &AtomicU64,
+    cursor: u64,
+) -> Result<(), AttemptOutcome> {
+    writer.flush().await.map_err(|err| {
+        AttemptOutcome::Terminal(TransferEvent::Failed {
+            id: DownloadId::new(0),
+            error: format!("segment flush failed: {err}"),
+        })
+    })?;
+    // A concurrent checkpoint may copy this offset as soon as it is published.
+    offset_atom.store(cursor, Ordering::Relaxed);
+    Ok(())
+}
+
 async fn pause_segment(
     writer: &mut BufWriter<tokio::fs::File>,
     offset_atom: &AtomicU64,
     cursor: u64,
 ) -> AttemptOutcome {
-    let _ = writer.flush().await;
-    offset_atom.store(cursor, Ordering::Relaxed);
+    if let Err(failure) = flush_segment(writer, offset_atom, cursor).await {
+        return failure;
+    }
     AttemptOutcome::Terminal(TransferEvent::Paused {
         id: DownloadId::new(0),
         bytes_done: cursor,
@@ -1496,8 +1507,9 @@ async fn retry_segment(
     cursor: u64,
     error: impl Into<String>,
 ) -> AttemptOutcome {
-    let _ = writer.flush().await;
-    offset_atom.store(cursor, Ordering::Relaxed);
+    if let Err(failure) = flush_segment(writer, offset_atom, cursor).await {
+        return failure;
+    }
     AttemptOutcome::Retryable {
         error: error.into(),
         retry_after: None,
@@ -1659,6 +1671,99 @@ pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn buffered_read_only_file() -> BufWriter<fs::File> {
+        // The read-only handle accepts no writes, but a short payload stays buffered
+        // until flush. This also works when tests run with elevated permissions.
+        let file = fs::File::open("Cargo.toml").await.expect("read-only file");
+        let mut writer = BufWriter::with_capacity(64, file);
+        writer.write_all(b"abc").await.expect("buffer payload");
+        writer
+    }
+
+    fn assert_segment_flush_failure(offset: &AtomicU64, outcome: AttemptOutcome) {
+        let failed = matches!(outcome, AttemptOutcome::Terminal(TransferEvent::Failed { error, .. })
+            if error.contains("segment flush failed"));
+        assert_eq!((offset.load(Ordering::Relaxed), failed), (7, true));
+    }
+
+    #[tokio::test]
+    async fn segment_pause_preserves_offset_on_flush_failure() {
+        let mut writer = buffered_read_only_file().await;
+        let offset = AtomicU64::new(7);
+        let outcome = pause_segment(&mut writer, &offset, 10).await;
+        assert_segment_flush_failure(&offset, outcome);
+    }
+
+    #[tokio::test]
+    async fn segment_retry_preserves_offset_on_flush_failure() {
+        let mut writer = buffered_read_only_file().await;
+        let offset = AtomicU64::new(7);
+        let outcome = retry_segment(&mut writer, &offset, 10, "segment stalled").await;
+        assert_segment_flush_failure(&offset, outcome);
+    }
+
+    #[tokio::test]
+    async fn single_stream_flush_failure_is_terminal_for_the_original_download() {
+        let mut writer = buffered_read_only_file().await;
+        let id = DownloadId::new(17);
+        let outcome = flush_single_stream(&mut writer, id).await;
+        assert!(matches!(outcome,
+            Err(AttemptOutcome::Terminal(TransferEvent::Failed { id: failed_id, error }))
+                if failed_id == id && error.contains("disk flush failed")
+        ));
+    }
+
+    #[tokio::test]
+    async fn segment_pause_and_retry_publish_successfully_flushed_bytes() {
+        let path = std::env::temp_dir().join(format!("segment-flush-{}.part", std::process::id()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+            .expect("new partial");
+        let mut writer = BufWriter::with_capacity(64, file);
+        let offset = AtomicU64::new(0);
+        writer.write_all(b"abc").await.expect("buffer payload");
+        let outcome = retry_segment(&mut writer, &offset, 3, "segment stalled").await;
+        assert!(
+            matches!(outcome, AttemptOutcome::Retryable { error, .. } if error == "segment stalled")
+        );
+        assert_eq!(offset.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(&path).await.expect("first flush"), b"abc");
+
+        writer.write_all(b"de").await.expect("buffer payload");
+        let outcome = pause_segment(&mut writer, &offset, 5).await;
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Terminal(TransferEvent::Paused { bytes_done: 5, .. })
+        ));
+        assert_eq!(offset.load(Ordering::Relaxed), 5);
+        assert_eq!(fs::read(&path).await.expect("second flush"), b"abcde");
+        drop(writer);
+        fs::remove_file(path).await.expect("cleanup");
+    }
+
+    #[test]
+    fn segment_failure_survives_pause_and_fallback_in_either_order() {
+        use SegmentWorkerOutcome::{Done, Failed, FallbackSingleStream, Paused};
+
+        for outcome in [
+            Failed("flush".into()).combine(Paused),
+            Paused.combine(Failed("flush".into())),
+            Failed("flush".into()).combine(FallbackSingleStream),
+            FallbackSingleStream.combine(Failed("flush".into())),
+            Failed("flush".into()).combine(Failed("later".into())),
+        ] {
+            assert!(matches!(outcome, Failed(error) if error == "flush"));
+        }
+        assert!(matches!(Done.combine(Paused), Paused));
+        assert!(matches!(
+            Paused.combine(FallbackSingleStream),
+            FallbackSingleStream
+        ));
+    }
 
     #[test]
     fn parse_content_range_parses_known_and_unknown_totals() {
