@@ -12,7 +12,13 @@ try {
 
     $helper = Join-Path $folder.FullName "generate-handlers.ps1"
     $exe = Join-Path $folder.FullName "biotorrent.exe"
+    # Native processes update the global exit code. A background launch would leave it stale.
+    $global:LASTEXITCODE = 1
     & $helper
+    if ($LASTEXITCODE -ne 0) {
+        throw "The helper must wait for the GUI executable to exit successfully."
+    }
+
     $expected = '@="\"{0}\" \"%1\""' -f $exe.Replace('\', '\\')
     $lines = Get-Content -LiteralPath $reg -Encoding Unicode
     if (@($lines -eq $expected).Count -ne 2) {
