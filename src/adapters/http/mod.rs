@@ -857,18 +857,28 @@ impl SharedPacer {
     }
 
     fn reserve(&mut self, bytes: u64, limit_bps: Option<u64>) -> Duration {
+        self.reserve_at(bytes, limit_bps, Instant::now())
+    }
+
+    fn reserve_at(&mut self, bytes: u64, limit_bps: Option<u64>, now: Instant) -> Duration {
         let limit_bps = limit_bps.filter(|&limit| limit > 0);
-        if self.limit_bps != limit_bps || self.window_start.elapsed() >= Duration::from_secs(1) {
+        if self.limit_bps != limit_bps {
             self.limit_bps = limit_bps;
-            self.window_start = Instant::now();
+            self.window_start = now;
             self.bytes_in_window = 0;
         }
         let Some(limit_bps) = limit_bps else {
             return Duration::ZERO;
         };
+        let target = |bytes: u64| Duration::from_secs_f64(bytes as f64 / limit_bps as f64);
+        let elapsed = now.duration_since(self.window_start);
+        // Other segments may still be waiting on reservations beyond the first second.
+        if elapsed >= Duration::from_secs(1) && elapsed >= target(self.bytes_in_window) {
+            self.window_start = now;
+            self.bytes_in_window = 0;
+        }
         self.bytes_in_window = self.bytes_in_window.saturating_add(bytes);
-        let target = Duration::from_secs_f64(self.bytes_in_window as f64 / limit_bps as f64);
-        target.saturating_sub(self.window_start.elapsed())
+        target(self.bytes_in_window).saturating_sub(now.duration_since(self.window_start))
     }
 }
 
@@ -1653,6 +1663,39 @@ pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pacing_preserves_pending_segment_reservations_across_seconds() {
+        let mut pacer = SharedPacer::new();
+        let start = pacer.window_start;
+        let second = Duration::from_secs(1);
+        assert_eq!(pacer.reserve_at(1000, Some(1000), start), second);
+        assert_eq!(pacer.reserve_at(1000, Some(1000), start), second * 2);
+
+        // The first segment wakes while the second still has a second left to wait.
+        assert_eq!(
+            pacer.reserve_at(1000, Some(1000), start + second),
+            second * 2
+        );
+        assert_eq!(
+            pacer.reserve_at(1000, Some(1000), start + second * 2),
+            second * 2
+        );
+    }
+
+    #[test]
+    fn pacing_resets_a_settled_window_without_banking_idle_time() {
+        let mut pacer = SharedPacer::new();
+        let start = pacer.window_start;
+        let second = Duration::from_secs(1);
+        assert_eq!(pacer.reserve_at(1000, Some(1000), start), second);
+        assert_eq!(pacer.reserve_at(1000, Some(1000), start + second), second);
+        assert_eq!(pacer.window_start, start + second);
+        assert_eq!(
+            pacer.reserve_at(1000, Some(1000), start + second * 5),
+            second
+        );
+    }
 
     #[test]
     fn pacing_window_shares_reservations_until_the_effective_rate_changes() {
