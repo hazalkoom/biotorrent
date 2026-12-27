@@ -414,10 +414,10 @@ async fn live_rate_limit_only_charges_bytes_received_after_enabling_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-async fn remove_live_rate_limit(connections: u8) {
+async fn change_live_rate_limit(connections: u8, next_limit: Option<u64>) -> Duration {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}/live.bin", listener.local_addr().expect("addr"));
-    let dir = temp_test_dir(&format!("live_remove_{connections}"));
+    let dir = temp_test_dir(&format!("live_change_{connections}_{next_limit:?}"));
     let downloader = HttpDownloader::with_proxy_and_config(
         None,
         HttpConfig {
@@ -460,31 +460,46 @@ async fn remove_live_rate_limit(connections: u8) {
             socket.write_all(headers.as_bytes()).await.expect("headers");
             socket.write_all(body).await.expect("body");
         }
-        // Let each worker enter the long wait at 1 byte/sec before lifting the cap.
+        // Let each worker enter the long wait at 1 byte/sec before changing the cap.
         tokio::time::sleep(Duration::from_millis(250)).await;
-        rate_tx.send(None).expect("remove limit");
+        let changed_at = std::time::Instant::now();
+        rate_tx.send(next_limit).expect("change limit");
+        changed_at
     };
-    let (event, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+    let (event, changed_at) = tokio::time::timeout(Duration::from_secs(4), async {
         tokio::join!(download, server)
     })
     .await
-    .expect("all workers should wake when the limit is removed");
+    .expect("all workers should wake when the limit changes");
+    let elapsed = changed_at.elapsed();
     assert!(
         matches!(event, TransferEvent::Completed { .. }),
         "{event:?}"
     );
     assert_eq!(std::fs::read(dir.join("live.bin")).expect("read"), payload);
     let _ = std::fs::remove_dir_all(&dir);
+    elapsed
 }
 
 #[tokio::test]
 async fn live_rate_limit_removal_wakes_single_stream() {
-    remove_live_rate_limit(1).await;
+    change_live_rate_limit(1, None).await;
 }
 
 #[tokio::test]
 async fn live_rate_limit_removal_wakes_all_segments() {
-    remove_live_rate_limit(2).await;
+    change_live_rate_limit(2, None).await;
+}
+
+#[tokio::test]
+async fn live_rate_limit_increase_paces_remaining_bytes_across_all_segments() {
+    // At 1 B/s almost the entire 4096-byte payload is still owed. At 8192 B/s
+    // both segments together should take about half a second to finish.
+    let elapsed = change_live_rate_limit(2, Some(8192)).await;
+    assert!(
+        elapsed >= Duration::from_millis(350),
+        "finished in {elapsed:?}"
+    );
 }
 
 #[tokio::test]
