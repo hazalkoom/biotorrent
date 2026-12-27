@@ -162,7 +162,7 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 1. Parse and validate only `http`/`https` URLs in MVP.
 2. Resolve name and metadata with bounded timeout and redirect policy.
 3. Derive a safe output name from Content-Disposition/URL, sanitize it and handle collisions.
-4. Stream body chunks to a `.part` file; never buffer the full download in memory.
+4. Stream body chunks to a `.part` file; never buffer the full download in memory. Segment workers apply the speed limit to each full chunk they receive, even when only part of it fits in the assigned range.
 5. Persist URL, final URL, expected size, ETag/Last-Modified, current bytes and partial-file identity.
 6. Resume with `Range` and `If-Range` (or equivalent validator check). Confirm response status and `Content-Range` before appending. If server ignores range, validator changes or response is inconsistent, restart safely.
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
