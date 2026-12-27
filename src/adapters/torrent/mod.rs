@@ -18,8 +18,9 @@ use std::time::Duration;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode,
-    ListenerOptions, Magnet, ManagedTorrent, ManagedTorrentShared, PeerConnectionOptions, Session,
-    SessionOptions, TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
+    ListenerOptions, Magnet, ManagedTorrent, ManagedTorrentShared, ManagedTorrentState,
+    PeerConnectionOptions, Session, SessionOptions, TorrentMetadata as RqbitTorrentMetadata,
+    TorrentStatsState, torrent_from_bytes,
 };
 
 use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
@@ -133,7 +134,7 @@ type SharedSelectedFiles = Arc<Mutex<Option<HashSet<usize>>>>;
 /// Adapter managing a single `librqbit::Session` and mapping `DownloadId` -> `librqbit` torrent ID.
 ///
 /// A task and an info hash may each belong to only one managed torrent. Re-adding the
-/// same pair resumes it if paused and preserves its original storage selection. Use
+/// same pair resumes a paused or failed handle and preserves its storage selection. Use
 /// [`Self::update_selected_files`] to change the selection after adding.
 #[derive(Clone)]
 pub struct TorrentAdapter {
@@ -436,7 +437,9 @@ impl TorrentAdapter {
         if self.lookup_id(id) != Some(handle.id()) {
             return Err(String::from("torrent is already managed by another task"));
         }
-        if handle.is_paused() {
+        // A failed check leaves the pause flag clear. Unpause restarts verification
+        // with this handle's storage factory and selected files.
+        if handle.is_paused() || handle.with_state(|s| matches!(s, ManagedTorrentState::Error(_))) {
             self.session
                 .unpause(handle)
                 .await
@@ -1217,6 +1220,70 @@ mod tests {
             .get(adapter.lookup_id(id).expect("id").into())
             .expect("handle");
         assert!(!handle.is_paused());
+        adapter.remove(id, false).await.expect("remove");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn duplicate_owner_retry_restarts_a_failed_torrent() {
+        use crate::domain::DownloadId;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let dir =
+            std::env::temp_dir().join(format!("rustorrent-error-retry-{}", std::process::id()));
+        let adapter = TorrentAdapter::new(dir.clone(), true)
+            .await
+            .expect("session");
+        let path = dir.join("test.torrent");
+        let payload = dir.join("x");
+        // The missing piece hash fails verification only when the piece is present.
+        std::fs::write(&payload, b"x").expect("write piece");
+        std::fs::write(
+            &path,
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces0:ee",
+        )
+        .expect("write torrent");
+        let id = DownloadId::new(11);
+        let meta = adapter
+            .add_torrent_file(id, &path, Some(vec![0]))
+            .await
+            .expect("add");
+        let handle = adapter
+            .session
+            .get(adapter.lookup_id(id).expect("id").into())
+            .expect("handle");
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, handle.wait_until_initialized())
+            .await
+            .expect("verification timed out")
+            .expect_err("missing piece hash");
+        assert!(!handle.is_paused());
+
+        std::fs::remove_file(&payload).expect("remove piece");
+        std::fs::create_dir(&payload).expect("block file creation");
+        let err = adapter
+            .add_torrent_file(id, &path, None)
+            .await
+            .expect_err("storage is blocked");
+        assert!(err.contains("failed to resume torrent"), "{err}");
+
+        std::fs::remove_dir(&payload).expect("unblock file creation");
+        let magnet = format!("magnet:?xt=urn:btih:{}", meta.info_hash);
+        let other = DownloadId::new(12);
+        adapter
+            .add_magnet(other, &magnet, None)
+            .await
+            .expect_err("another task cannot restart the failed owner");
+        assert!(!adapter.is_managed(other));
+        assert!(!payload.exists());
+        adapter.add_magnet(id, &magnet, None).await.expect("retry");
+        timeout(deadline, handle.wait_until_initialized())
+            .await
+            .expect("retry timed out")
+            .expect("original handle restarted");
+        assert!(handle.live().is_some());
+        assert_eq!(handle.only_files(), Some(vec![0]));
         adapter.remove(id, false).await.expect("remove");
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
