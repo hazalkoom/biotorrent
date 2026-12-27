@@ -123,6 +123,8 @@ pub enum LaunchIntent {
 }
 
 /// Classifies a single CLI/OS handoff argument into a [`LaunchIntent`], ignoring unknown flags.
+/// Local file URIs are decoded once before checking the torrent extension. Native paths are
+/// passed through without percent decoding.
 pub fn parse_launch_intent(arg: &str) -> Option<LaunchIntent> {
     let trimmed = arg.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -134,6 +136,24 @@ pub fn parse_launch_intent(arg: &str) -> Option<LaunchIntent> {
     }
     if lower.starts_with("magnet:?") {
         return Some(LaunchIntent::OpenMagnet(trimmed.to_string()));
+    }
+    if lower.starts_with("file:") {
+        // Desktop %U can supply a URI. Reject remote hosts even on Windows, where
+        // converting a file URL to a path would otherwise allow a network share.
+        let uri = url::Url::parse(trimmed).ok()?;
+        if !lower.starts_with("file:/")
+            || uri.has_host()
+            || uri.query().is_some()
+            || uri.fragment().is_some()
+        {
+            return None;
+        }
+        let path = uri.to_file_path().ok()?;
+        // The preview stores the path as UTF-8 for use after confirmation.
+        if path.to_str()?.contains('\0') || !path.extension()?.eq_ignore_ascii_case("torrent") {
+            return None;
+        }
+        return Some(LaunchIntent::OpenTorrentFile(path));
     }
     if lower.ends_with(".torrent") {
         return Some(LaunchIntent::OpenTorrentFile(PathBuf::from(trimmed)));
@@ -425,6 +445,54 @@ mod tests {
         );
         assert_eq!(parse_launch_intent("--summary"), None);
         assert_eq!(parse_launch_intent(""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_launch_intent_decodes_local_file_uris_once() {
+        for (uri, expected) in [
+            ("file:///tmp/My%20Test.torrent", "/tmp/My Test.torrent"),
+            (
+                "FILE://localhost/tmp/Caf%C3%A9+%2520%23%2ETORRENT",
+                "/tmp/Café+%20#.TORRENT",
+            ),
+        ] {
+            assert_eq!(
+                parse_launch_intent(uri),
+                Some(LaunchIntent::OpenTorrentFile(PathBuf::from(expected)))
+            );
+        }
+    }
+
+    #[test]
+    fn parse_launch_intent_ignores_invalid_or_nonlocal_file_uris() {
+        for uri in [
+            "file://server/share/remote.torrent",
+            "file://[invalid/invalid.torrent",
+            "file:relative.torrent",
+            "file:///tmp/bad%00name.torrent",
+            "file:///tmp/bad%FFname.torrent",
+            "file:///tmp/file.torrent?name=other.torrent",
+            "file:///tmp/file.torrent#other.torrent",
+            "file:///tmp/note.txt",
+        ] {
+            assert_eq!(parse_launch_intent(uri), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn parse_launch_intent_leaves_native_paths_and_http_urls_unchanged() {
+        for raw in ["./My%20Test.torrent", r"C:\Downloads\My%20Test.torrent"] {
+            assert_eq!(
+                parse_launch_intent(raw),
+                Some(LaunchIntent::OpenTorrentFile(PathBuf::from(raw)))
+            );
+        }
+        let http = "https://example.com/My%20Test.torrent";
+        assert_eq!(
+            parse_launch_intent(http),
+            Some(LaunchIntent::OpenHttpUrl(http.to_owned()))
+        );
     }
 
     #[test]
