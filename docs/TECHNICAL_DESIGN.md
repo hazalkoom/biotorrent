@@ -168,6 +168,12 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
 8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
 
+The desktop saves an absolute, task-specific partial path before starting each HTTP worker. Resume uses that directory even if the default changes. The worker captures file metadata during promotion. Completion saves the actual destination, including any collision suffix, and the available file identity together with the completed status. A legacy task without a recorded path starts fresh on resume. CLI downloads retain their filename-based partial paths.
+
+The scheduler excludes malformed saved partial paths before assigning slots. The desktop tries to pause each affected queued task and shows the first storage error if a pause fails. Valid tasks can still start. If a cancelling HTTP worker reports a disk error, the desktop surfaces that failure and preserves the last saved progress. A requested restart waits for the previous worker to finish.
+
+**Delete Files** waits for a cancelling worker's terminal event. A pause updates the resume validators before cleanup so a failed deletion can be retried or the transfer resumed. If promotion won the race, the desktop must save the completed output before cleanup. It checks the current regular file against the recorded size, modification time and either device and inode on Unix or creation time on other platforms. Missing files count as already removed. Unverifiable files stay on disk. This is a best-effort check because timestamps can have limited resolution and file inspection and removal are separate operations. For unfinished transfers, cleanup targets only the recorded task-specific partial and its two segment sidecars. **Keep Files** cancels a pending deletion.
+
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design
