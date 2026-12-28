@@ -64,7 +64,7 @@ Use cases and orchestration:
 - `persistence`: SQLite repository and migrations.
 - `filesystem`: safe path mapping, free-space checks, atomic metadata writes.
 - `os`: file associations, URI handler, tray, notifications, autostart.
-  On desktop launch, a native `.torrent` path or a local `file:` URI opens the file-selection preview. The OS adapter decodes the URI once and leaves literal percent signs in native paths unchanged. It ignores file URIs with remote hosts, queries, fragments or paths the preview cannot represent as UTF-8.
+  On desktop launch, a native `.torrent` path or a local `file:` URI opens the file-selection preview. The OS adapter decodes the URI once and leaves literal percent signs in native paths unchanged. It ignores file URIs with malformed percent escapes, remote hosts, queries, fragments or paths the preview cannot represent as UTF-8.
 - `remote`: local/LAN API and authentication; later secure internet access.
 - `browser`: Native Messaging host protocol and local IPC bridge.
 

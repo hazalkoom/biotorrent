@@ -138,6 +138,13 @@ pub fn parse_launch_intent(arg: &str) -> Option<LaunchIntent> {
         return Some(LaunchIntent::OpenMagnet(trimmed.to_string()));
     }
     if lower.starts_with("file:") {
+        // The URL parser preserves stray percent signs as literal filename bytes.
+        // Require complete escapes only for URIs, before decoding the path once.
+        if trimmed.split('%').skip(1).any(|suffix| {
+            !matches!(suffix.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+        }) {
+            return None;
+        }
         // Desktop %U can supply a URI. Reject remote hosts even on Windows, where
         // converting a file URL to a path would otherwise allow a network share.
         let uri = url::Url::parse(trimmed).ok()?;
@@ -470,6 +477,9 @@ mod tests {
             "file://server/share/remote.torrent",
             "file://[invalid/invalid.torrent",
             "file:relative.torrent",
+            "file:///tmp/bad%ZZ.torrent",
+            "file:///tmp/bad%.torrent",
+            "file:///tmp/bad%2.torrent",
             "file:///tmp/bad%00name.torrent",
             "file:///tmp/bad%FFname.torrent",
             "file:///tmp/file.torrent?name=other.torrent",
@@ -482,7 +492,11 @@ mod tests {
 
     #[test]
     fn parse_launch_intent_leaves_native_paths_and_http_urls_unchanged() {
-        for raw in ["./My%20Test.torrent", r"C:\Downloads\My%20Test.torrent"] {
+        for raw in [
+            "./My%20Test.torrent",
+            "./bad%ZZ.torrent",
+            r"C:\Downloads\My%20Test.torrent",
+        ] {
             assert_eq!(
                 parse_launch_intent(raw),
                 Some(LaunchIntent::OpenTorrentFile(PathBuf::from(raw)))
