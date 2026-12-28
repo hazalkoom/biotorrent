@@ -33,9 +33,13 @@ class LinuxInstallerTests(unittest.TestCase):
         executable(scripts / "git", "pwd")
         executable(
             scripts / "cargo",
-            """
+            r"""
             if [ "$1" = metadata ]; then
                 echo '{"packages":[{"version":"1.0"}]}'
+            elif [ "$1" = build ]; then
+                printf '{"reason":"compiler-artifact","target":{"name":"biotorrent","kind":["bin"]},"executable":"%s/target/release/biotorrent"}\n' "$PWD"
+            else
+                exit 2
             fi
             """,
         )
