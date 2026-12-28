@@ -872,18 +872,25 @@ enum SegmentWorkerOutcome {
     Done,
     Paused,
     FallbackSingleStream,
-    Failed(String),
+    NetworkFailed(String),
+    LocalFailed(String),
 }
 
 impl SegmentWorkerOutcome {
-    // A concurrent pause or fallback must never hide a failed payload write.
+    // A fresh GET can recover from a range request failure. It must never hide a
+    // payload I/O error or a worker that failed to join.
     fn combine(self, next: Self) -> Self {
         match (self, next) {
-            (Self::Failed(error), _) | (_, Self::Failed(error)) => Self::Failed(error),
+            (Self::LocalFailed(error), _) | (_, Self::LocalFailed(error)) => {
+                Self::LocalFailed(error)
+            }
             (Self::FallbackSingleStream, _) | (_, Self::FallbackSingleStream) => {
                 Self::FallbackSingleStream
             }
             (Self::Paused, _) | (_, Self::Paused) => Self::Paused,
+            (Self::NetworkFailed(error), _) | (_, Self::NetworkFailed(error)) => {
+                Self::NetworkFailed(error)
+            }
             (Self::Done, Self::Done) => Self::Done,
         }
     }
@@ -1128,7 +1135,7 @@ impl HttpDownloader {
 
         for handle in handles {
             let worker = handle.await.unwrap_or_else(|err| {
-                SegmentWorkerOutcome::Failed(format!("segment task failed: {err}"))
+                SegmentWorkerOutcome::LocalFailed(format!("segment task failed: {err}"))
             });
             outcome = outcome.combine(worker);
         }
@@ -1138,7 +1145,8 @@ impl HttpDownloader {
         let snap = snapshot_sidecar(&sidecar, &seg_offsets);
 
         match outcome {
-            SegmentWorkerOutcome::Failed(error) => {
+            SegmentWorkerOutcome::LocalFailed(error)
+            | SegmentWorkerOutcome::NetworkFailed(error) => {
                 let _ = write_sidecar(sidecar_path, &snap).await;
                 return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
             }
@@ -1248,7 +1256,7 @@ impl HttpDownloader {
                     return SegmentWorkerOutcome::Paused;
                 }
                 AttemptOutcome::Terminal(TransferEvent::Failed { error, .. }) => {
-                    return SegmentWorkerOutcome::Failed(error);
+                    return SegmentWorkerOutcome::LocalFailed(error);
                 }
                 AttemptOutcome::Terminal(TransferEvent::Progress(_)) => {}
                 AttemptOutcome::Retryable { error, retry_after } => {
@@ -1331,7 +1339,7 @@ impl HttpDownloader {
                     None => SegmentRequest::Retry,
                 };
             }
-            return SegmentRequest::Stop(SegmentWorkerOutcome::Failed(format!(
+            return SegmentRequest::Stop(SegmentWorkerOutcome::NetworkFailed(format!(
                 "segment returned HTTP {status}"
             )));
         }
@@ -1341,7 +1349,7 @@ impl HttpDownloader {
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
         else {
-            return SegmentRequest::Stop(SegmentWorkerOutcome::Failed(String::from(
+            return SegmentRequest::Stop(SegmentWorkerOutcome::NetworkFailed(String::from(
                 "segment missing Content-Range header",
             )));
         };
@@ -1362,7 +1370,7 @@ impl HttpDownloader {
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Option<SegmentWorkerOutcome> {
         if *attempt >= self.config.max_retries {
-            return Some(SegmentWorkerOutcome::Failed(error));
+            return Some(SegmentWorkerOutcome::NetworkFailed(error));
         }
         let delay = retry_delay(*attempt, self.config.retry_base_delay, retry_after);
         *attempt = attempt.saturating_add(1);
@@ -1747,22 +1755,50 @@ mod tests {
 
     #[test]
     fn segment_failure_survives_pause_and_fallback_in_either_order() {
-        use SegmentWorkerOutcome::{Done, Failed, FallbackSingleStream, Paused};
+        use SegmentWorkerOutcome::{
+            Done, FallbackSingleStream, LocalFailed, NetworkFailed, Paused,
+        };
 
         for outcome in [
-            Failed("flush".into()).combine(Paused),
-            Paused.combine(Failed("flush".into())),
-            Failed("flush".into()).combine(FallbackSingleStream),
-            FallbackSingleStream.combine(Failed("flush".into())),
-            Failed("flush".into()).combine(Failed("later".into())),
+            LocalFailed("flush".into()).combine(Paused),
+            Paused.combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(FallbackSingleStream),
+            FallbackSingleStream.combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(NetworkFailed("timeout".into())),
+            NetworkFailed("timeout".into()).combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(LocalFailed("later".into())),
         ] {
-            assert!(matches!(outcome, Failed(error) if error == "flush"));
+            assert!(matches!(outcome, LocalFailed(error) if error == "flush"));
         }
         assert!(matches!(Done.combine(Paused), Paused));
         assert!(matches!(
             Paused.combine(FallbackSingleStream),
             FallbackSingleStream
         ));
+    }
+
+    #[test]
+    fn segment_network_failure_yields_to_fallback_or_pause_in_either_order() {
+        use SegmentWorkerOutcome::{Done, FallbackSingleStream, NetworkFailed, Paused};
+
+        let failed = || NetworkFailed("timeout".into());
+        assert!(matches!(
+            failed().combine(FallbackSingleStream),
+            FallbackSingleStream
+        ));
+        assert!(matches!(
+            FallbackSingleStream.combine(failed()),
+            FallbackSingleStream
+        ));
+        assert!(matches!(failed().combine(Paused), Paused));
+        assert!(matches!(Paused.combine(failed()), Paused));
+        for outcome in [
+            failed().combine(Done),
+            Done.combine(failed()),
+            failed().combine(NetworkFailed("later".into())),
+        ] {
+            assert!(matches!(outcome, NetworkFailed(error) if error == "timeout"));
+        }
     }
 
     #[test]

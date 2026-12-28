@@ -847,6 +847,84 @@ async fn corrupted_sidecar_restarts_cleanly_without_zero_gaps() {
 }
 
 #[tokio::test]
+async fn exhausted_segment_retry_still_allows_sibling_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let mut ranges = Vec::new();
+        for _ in 0..5 {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_http_request(&mut socket).await;
+            let range = parse_range_header(&request);
+            let response = match range {
+                Some((0, 0)) => {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/16\r\n\
+                     Content-Length: 1\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n0"
+                }
+                // Truncate the first segment. Its one retry must start at the flushed offset.
+                Some((0, 7)) => {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7/16\r\n\
+                     Content-Length: 8\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n0123"
+                }
+                Some((4, 7)) => {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                Some((8, 15)) => {
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                None => {
+                    assert!(!request.to_ascii_lowercase().contains("range:"));
+                    ranges.sort_unstable();
+                    assert_eq!(ranges, [(0, 0), (0, 7), (4, 7), (8, 15)]);
+                    "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"
+                }
+                other => panic!("unexpected range {other:?}"),
+            };
+            ranges.extend(range);
+            socket.write_all(response.as_bytes()).await.expect("reply");
+        }
+    });
+
+    let dir = temp_test_dir("retry_fallback");
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections: 2,
+            min_segment_bytes: 1,
+            max_retries: 1,
+            retry_base_delay: std::time::Duration::ZERO,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(32);
+    let event = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        downloader.download(
+            DownloadId::new(17),
+            &format!("http://{addr}/retry.bin"),
+            &dir,
+            "retry.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        ),
+    )
+    .await
+    .expect("download timeout");
+    let TransferEvent::Completed { final_path, .. } = event else {
+        panic!("expected successful fallback, got {event:?}");
+    };
+    server.await.expect("server");
+    assert_eq!(
+        std::fs::read(final_path).expect("read"),
+        b"0123456789abcdef"
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
 async fn segmented_429_fallback_cleans_preallocated_part_and_avoids_416() {
     let payload: Vec<u8> = (0u32..4096).map(|i| (i % 199) as u8).collect();
     let expected = payload.clone();

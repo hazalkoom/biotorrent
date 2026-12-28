@@ -166,7 +166,7 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 5. Persist URL, final URL, expected size, ETag/Last-Modified, current bytes and partial-file identity.
 6. Resume with `Range` and `If-Range` (or equivalent validator check). Confirm response status and `Content-Range` before appending. If server ignores range, validator changes or response is inconsistent, restart safely.
 7. Flush buffered payloads periodically and before pausing, retrying an interrupted stream or completing a transfer. Segment workers advance their checkpoint offsets only after a successful flush. If a flush fails, the adapter reports a failure even when another worker pauses or requests a single-stream fallback. On success, verify expected length where known, flush and atomically promote to final path when possible.
-8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
+8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states. A sibling worker can still trigger a single-stream fallback after a segment exhausts its network retries. Without a fallback or pause, the adapter reports the network error.
 
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
