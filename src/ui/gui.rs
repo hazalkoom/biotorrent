@@ -304,7 +304,8 @@ enum DesktopCommand {
     SaveNetworkPolicy {
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        // Omitted or null preserves the saved proxy. An empty string explicitly clears it.
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     },
     SaveConnectionConfig {
@@ -2090,13 +2091,13 @@ impl<S: DownloadStore> DesktopApp<S> {
         &mut self,
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     ) {
         let policy = NetworkPolicy {
             kill_switch_enabled,
             required_interface: Some(required_interface),
-            proxy_url: Some(proxy_url),
+            proxy_url: proxy_url.or_else(|| self.service.network_policy().proxy_url.clone()),
             disable_dht_on_proxy,
         };
         if let Err(err) = self.service.set_network_policy(policy) {
@@ -3107,7 +3108,7 @@ mod tests {
         app.apply_network_policy(
             true,
             String::from("wg0"),
-            String::from("http://127.0.0.1:8080"),
+            Some(String::from("http://127.0.0.1:8080")),
             true,
         );
         assert!(app.service.network_policy().kill_switch_enabled);
@@ -3270,6 +3271,77 @@ mod tests {
         let dir = webview_data_dir(&paths);
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("webview"));
         assert_eq!(dir.parent(), Some(paths.data_dir.as_path()));
+    }
+
+    fn app_with_proxy() -> DesktopApp<InMemoryStore> {
+        let mut service = AppService::new(InMemoryStore::new());
+        service
+            .set_network_policy(NetworkPolicy {
+                proxy_url: Some(String::from("http://127.0.0.1:8080")),
+                ..NetworkPolicy::default()
+            })
+            .expect("valid proxy");
+        DesktopApp::new(service)
+    }
+
+    #[test]
+    fn save_network_policy_preserves_proxy_when_omitted_or_null() {
+        let mut app = app_with_proxy();
+        for (command, interface) in [
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg0","disable_dht_on_proxy":true}"#,
+                "wg0",
+            ),
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg1","proxy_url":null,"disable_dht_on_proxy":true}"#,
+                "wg1",
+            ),
+        ] {
+            app.handle_ipc_json(command);
+            assert_eq!(app.last_error, None);
+            let policy = app.service.network_policy();
+            assert_eq!(policy.required_interface.as_deref(), Some(interface));
+            assert_eq!(policy.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+        }
+    }
+
+    #[test]
+    fn save_network_policy_replaces_and_explicitly_clears_proxy() {
+        let mut app = app_with_proxy();
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"  http://127.0.0.1:9090  ","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(
+            app.service.network_policy().proxy_url.as_deref(),
+            Some("http://127.0.0.1:9090")
+        );
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(app.service.network_policy().proxy_url, None);
+    }
+
+    #[test]
+    fn save_network_policy_rejects_invalid_proxy_replacements_atomically() {
+        let mut app = app_with_proxy();
+        let original = app.service.network_policy().clone();
+        for proxy in [
+            "ftp://127.0.0.1:21",
+            "http://user:pass@127.0.0.1:8080",
+            "socks5://***:***@127.0.0.1:1080",
+        ] {
+            app.handle_ipc_json(&format!(
+                r#"{{"cmd":"save_network_policy","kill_switch_enabled":true,"required_interface":"wg0","proxy_url":"{proxy}","disable_dht_on_proxy":true}}"#
+            ));
+            assert!(
+                app.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("proxy"))
+            );
+            assert_eq!(app.service.network_policy(), &original);
+        }
     }
 
     #[test]
@@ -3446,7 +3518,7 @@ mod tests {
         app.apply_network_policy(
             false,
             String::new(),
-            String::from("socks5h://127.0.0.1:1080"),
+            Some(String::from("socks5h://127.0.0.1:1080")),
             true,
         );
         assert!(app.torrent_adapter_stale);
