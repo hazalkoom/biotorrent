@@ -54,6 +54,26 @@ class CheckBudgetsBenchTests(unittest.TestCase):
             )
             self.assertEqual(rc, 1)
 
+    def test_desktop_snapshot_metric_is_required_and_ceiling_is_inclusive(self) -> None:
+        name = "serialize_desktop_snapshot"
+        ceiling = check_budgets.BENCH_CEILINGS_NS[name]
+        with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
+            in_file = Path(tmp) / "snapshot.json"
+            for value, expected in ((None, 1), (ceiling, 0), (ceiling + 1, 1)):
+                with self.subTest(avg_ns=value):
+                    payload = self._valid_payload()
+                    metrics = payload["benchmarks"]
+                    assert isinstance(metrics, dict)
+                    if value is None:
+                        del metrics[name]
+                    else:
+                        metrics[name] = {"avg_ns": value}
+                    in_file.write_text(json.dumps(payload), encoding="utf-8")
+                    rc = check_budgets.main(
+                        ["bench", "--input", str(in_file.relative_to(check_budgets.repo_root()))]
+                    )
+                    self.assertEqual(rc, expected)
+
     def test_malformed_json_fails_with_exit_2(self) -> None:
         with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
             in_file = Path(tmp) / "bad.json"
