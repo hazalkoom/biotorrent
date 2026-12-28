@@ -42,8 +42,8 @@ class DevScriptTests(unittest.TestCase):
             stubs = Path(tmp) / "stubs.sh"
             stubs.write_text(STUBS, encoding="utf-8")
             result = subprocess.run(
-                [shutil.which("bash"), "scripts/dev.sh", command],
-                cwd=ROOT,
+                [shutil.which("bash"), "--noprofile", "--norc", "scripts/dev.sh", command],
+                cwd=ROOT, stdin=subprocess.DEVNULL,
                 # Restrict PATH so a missing stub cannot invoke the real tool.
                 env={"PATH": tmp, "BASH_ENV": str(stubs), **statuses},
                 text=True,
