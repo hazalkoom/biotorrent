@@ -507,6 +507,14 @@ impl Download {
         self.http_output.as_deref()
     }
 
+    /// A missing path is a legacy or new task. A recorded partial must belong to this task.
+    pub(crate) fn has_invalid_saved_partial(&self) -> bool {
+        self.kind == DownloadKind::Http
+            && self.status != DownloadStatus::Completed
+            && self.http_output.is_some()
+            && !self.has_valid_http_partial()
+    }
+
     /// Only the desktop's task-specific partial can be opened for resume or sidecar cleanup.
     pub(crate) fn has_valid_http_partial(&self) -> bool {
         self.http_output()

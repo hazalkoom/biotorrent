@@ -71,6 +71,122 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Read the live database because reopening the store would pause active downloads.
+fn persisted_status(raw: &rusqlite::Connection, name: &str) -> String {
+    raw.query_row(
+        "SELECT status FROM downloads WHERE name = ?1",
+        [name],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("persisted status")
+}
+
+fn persisted_http_output(raw: &rusqlite::Connection, name: &str) -> Option<PathBuf> {
+    raw.query_row(
+        "SELECT http_output FROM downloads WHERE name = ?1",
+        [name],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .expect("persisted HTTP output")
+    .map(PathBuf::from)
+}
+
+#[test]
+fn rejected_invalid_partial_pause_keeps_the_error_and_leaves_the_slot_available() {
+    let (dir, db) = temp_db_path("rejected_invalid_pause");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db).expect("create db"));
+        assert!(service.set_max_concurrent(1));
+        for name in ["rejected", "invalid", "valid"] {
+            service.add_download(name, DownloadKind::Http).expect("add");
+        }
+    }
+    {
+        let raw = rusqlite::Connection::open(&db).expect("raw open");
+        raw.execute_batch(
+            "UPDATE downloads SET http_output = 'relative.part' WHERE name != 'valid';
+             CREATE TRIGGER reject_one_pause BEFORE UPDATE ON downloads
+             WHEN OLD.name = 'rejected' AND NEW.status = 'Paused'
+             BEGIN SELECT RAISE(ABORT, 'pause rejected'); END;",
+        )
+        .expect("inject failure");
+        let mut app = DesktopApp::new(AppService::new(SqliteStore::open(&db).expect("reopen db")));
+        app.handle_ipc_json(r#"{"cmd":"set_max_concurrent","max":1}"#);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.counts.active, 1);
+        assert_eq!(persisted_status(&raw, "rejected"), "Queued");
+        assert_eq!(persisted_status(&raw, "invalid"), "Paused");
+        assert_eq!(persisted_status(&raw, "valid"), "Downloading");
+        let message = snapshot.last_error.expect("visible storage failure");
+        assert!(message.contains("pause rejected"), "{message}");
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn invalid_saved_partial_already_queued_does_not_block_a_legacy_download() {
+    let (dir, db_path) = temp_db_path("invalid_partial_queued");
+    let legacy = {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("create db"));
+        assert!(service.set_max_concurrent(1));
+        let invalid = service
+            .add_download("invalid", DownloadKind::Http)
+            .expect("add invalid");
+        service
+            .set_priority(invalid, Priority::High)
+            .expect("priority");
+        let legacy = service
+            .add_download("legacy", DownloadKind::Http)
+            .expect("add legacy");
+        service
+            .add_download("newer", DownloadKind::Http)
+            .expect("add newer task at the same priority");
+        legacy
+    };
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        assert_eq!(
+            raw.execute(
+                "UPDATE downloads SET http_output = 'relative.part' WHERE name = 'invalid'",
+                [],
+            )
+            .expect("save malformed path"),
+            1
+        );
+        let service = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        assert_eq!(persisted_http_output(&raw, "legacy"), None);
+        let next = service.next_queued_to_start();
+        let mut app = DesktopApp::new(service);
+        assert_eq!(app.snapshot().counts.queued, 3);
+        app.handle_ipc_json(r#"{"cmd":"set_max_concurrent","max":1}"#);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.counts.active, 1);
+        assert!(
+            snapshot
+                .last_error
+                .as_deref()
+                .is_some_and(|message| message.contains("Invalid saved HTTP partial path"))
+        );
+        assert_eq!(persisted_status(&raw, "legacy"), "Downloading");
+        assert!(matches!(
+            persisted_status(&raw, "invalid").as_str(),
+            "Paused" | "Queued"
+        ));
+        assert_eq!(next, vec![legacy]);
+        assert_eq!(persisted_status(&raw, "newer"), "Queued");
+        let output = persisted_http_output(&raw, "legacy").expect("new partial path");
+        assert!(output.is_absolute());
+        let name = output
+            .file_name()
+            .expect("file name")
+            .to_str()
+            .expect("utf8");
+        assert!(name.starts_with(&format!(".biotorrent-{}-", legacy.as_u64())));
+        assert!(name.ends_with(".part"));
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
 #[test]
 fn crash_recovery_transitions_interrupted_downloading_task_to_paused() {
     let (dir, db_path) = temp_db_path("crash_recovery");

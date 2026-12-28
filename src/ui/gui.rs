@@ -1614,6 +1614,26 @@ impl<S: DownloadStore> DesktopApp<S> {
         if self.shutting_down || self.quota_blocks_start() {
             return;
         }
+        // Report invalid saved paths once. The queue also excludes them if saving the pause fails.
+        let invalid: Vec<_> = self
+            .service
+            .list_downloads()
+            .iter()
+            .filter(|dl| dl.status() == DownloadStatus::Queued && dl.has_invalid_saved_partial())
+            .map(Download::id)
+            .collect();
+        if !invalid.is_empty() {
+            let mut first_error = None;
+            for id in invalid {
+                if let Err(err) = self.service.pause_download(id) {
+                    first_error.get_or_insert(err);
+                }
+            }
+            self.last_error = Some(first_error.map_or_else(
+                || String::from("Invalid saved HTTP partial path."),
+                |err| err.to_string(),
+            ));
+        }
         for id in self.service.next_queued_to_start() {
             self.start_task(id);
         }
@@ -2003,50 +2023,48 @@ impl<S: DownloadStore> DesktopApp<S> {
             saw_event |= accepted || draining_http;
             if terminal && draining_http {
                 self.cancelling_http.remove(&id);
-                if self.pending_http_deletes.remove(&id) {
-                    // Completion has now recorded the promoted path, if any.
-                    self.finish_removal(id, true);
-                    continue;
-                }
-            }
-            if !accepted {
-                // A failed flush cannot advance the paused checkpoint. Only the worker
-                // whose cancellation we just acknowledged may still report its error.
-                if draining_http
-                    && let TransferEvent::Failed { error, .. } = event
+                // Accounting can succeed without a row transition. Keep the old
+                // worker's failure visible even if the restart hits a policy limit.
+                if !accepted
+                    && let TransferEvent::Failed { error, .. } = &event
                     && self
                         .service
                         .list_downloads()
                         .iter()
                         .any(|dl| dl.id() == id && dl.status() == DownloadStatus::Paused)
                 {
-                    draining_error = Some(error);
+                    draining_error = Some(error.clone());
                 }
-                continue;
             }
-            match event {
-                TransferEvent::Progress(_) => {}
-                TransferEvent::Completed { id, .. } => {
-                    if !self.torrent_workers.contains_key(&id) {
-                        self.pending_manual_starts.remove(&id);
+            if accepted {
+                match event {
+                    TransferEvent::Progress(_) => continue,
+                    TransferEvent::Completed { id, .. } => {
+                        if !self.torrent_workers.contains_key(&id) {
+                            self.pending_manual_starts.remove(&id);
+                            self.active_cancels.remove(&id);
+                            self.torrent_telemetry.remove(&id);
+                        }
+                        self.resume_meta.remove(&id);
+                    }
+                    TransferEvent::Paused {
+                        id, resume_meta, ..
+                    } => {
                         self.active_cancels.remove(&id);
-                        self.torrent_telemetry.remove(&id);
+                        if !self.torrent_workers.contains_key(&id) {
+                            self.service.save_resume_meta(id, &resume_meta);
+                            self.resume_meta.insert(id, resume_meta);
+                        }
                     }
-                    self.resume_meta.remove(&id);
-                }
-                TransferEvent::Paused {
-                    id, resume_meta, ..
-                } => {
-                    self.active_cancels.remove(&id);
-                    if !self.torrent_workers.contains_key(&id) {
-                        self.service.save_resume_meta(id, &resume_meta);
-                        self.resume_meta.insert(id, resume_meta);
+                    TransferEvent::Failed { id, error } => {
+                        self.active_cancels.remove(&id);
+                        self.last_error = Some(error);
                     }
                 }
-                TransferEvent::Failed { id, error } => {
-                    self.active_cancels.remove(&id);
-                    self.last_error = Some(error);
-                }
+            }
+            if terminal && draining_http && self.pending_http_deletes.remove(&id) {
+                // Record a promotion or pause checkpoint before cleanup in case deletion fails.
+                self.finish_removal(id, true);
             }
         }
         if !finished.is_empty() {
@@ -3604,13 +3622,22 @@ mod tests {
                 id,
                 bytes_done: 0,
                 downloaded_delta: 0,
-                resume_meta: HttpResumeMeta::default(),
+                resume_meta: HttpResumeMeta {
+                    etag: Some(String::from("latest")),
+                    ..HttpResumeMeta::default()
+                },
             })
             .expect("pause");
         app.tick_background();
         assert_eq!(app.snapshot().counts.paused, 1);
         assert!(app.last_error.is_some());
         assert!(!app.has_active_transfers());
+        assert_eq!(
+            app.resume_meta
+                .get(&id)
+                .and_then(|meta| meta.etag.as_deref()),
+            Some("latest")
+        );
         std::fs::remove_dir(&part).expect("clear obstruction");
         app.remove_download(id, true);
         assert!(app.service.list_downloads().is_empty());

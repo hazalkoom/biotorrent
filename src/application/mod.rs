@@ -1199,11 +1199,7 @@ impl<S: DownloadStore> AppService<S> {
         save_dir: &Path,
     ) -> Result<(), AppError> {
         self.mutate_and_persist(id, |dl| {
-            if dl.kind() == DownloadKind::Http
-                && dl.http_output().is_some()
-                && dl.status() != crate::domain::DownloadStatus::Completed
-                && !dl.has_valid_http_partial()
-            {
+            if dl.has_invalid_saved_partial() {
                 return Err(AppError::Storage(String::from(
                     "Invalid saved HTTP partial path.",
                 )));
