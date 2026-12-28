@@ -3,10 +3,14 @@
 
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+if __package__:
+    from .fixture_shell import run_bash
+else:
+    from fixture_shell import run_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,13 +45,11 @@ class DevScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stubs = Path(tmp) / "stubs.sh"
             stubs.write_text(STUBS, encoding="utf-8")
-            result = subprocess.run(
-                [shutil.which("bash"), "--noprofile", "--norc", "scripts/dev.sh", command],
-                cwd=ROOT, stdin=subprocess.DEVNULL,
+            result = run_bash(
+                [shutil.which("bash"), "scripts/dev.sh", command],
+                cwd=ROOT,
                 # Restrict PATH so a missing stub cannot invoke the real tool.
                 env={"PATH": tmp, "BASH_ENV": str(stubs), **statuses},
-                text=True,
-                capture_output=True,
                 timeout=10,
             )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
