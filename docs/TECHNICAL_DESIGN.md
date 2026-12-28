@@ -155,7 +155,7 @@ The UI should not pretend every metric applies to every transfer. For example, H
 
 Resume All checks the schedule, quota and VPN policy before returning paused downloads to the queue. Each change is persisted separately. A failed write leaves that download paused and reports the error. The queue fills available slots by priority, then by increasing task ID, and starts waiting downloads as slots open. A download keeps its place while its previous worker exits. If a live torrent or seeder delays a settings change, eligible HTTP downloads can proceed while new torrent starts wait.
 
-An HTTP restart waits for the previous worker's terminal event. Its pause acknowledgment records flushed bytes, resume validators and remaining payload usage while preserving a queued restart. A subsequent stop or removal cancels that restart. The controller still checks the queue when the old worker exits.
+An HTTP restart waits for the previous worker's terminal event. Its pause acknowledgment records flushed bytes, resume validators and remaining payload usage while preserving a queued restart. If that worker fails during cancellation, the desktop reports the error, preserves the last checkpoint and saves usage already reported. Pending manual and queued restarts still follow the start policies. If the worker finishes the file before cancellation takes effect, the desktop records completion and drops the redundant restart. A subsequent stop or removal cancels a pending restart. The controller still checks the queue when the old worker exits.
 
 ### Desktop schedules and speed limits
 

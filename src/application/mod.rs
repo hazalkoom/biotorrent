@@ -709,8 +709,16 @@ impl<S: DownloadStore> AppService<S> {
         self.apply_worker_event(event, false)
     }
 
-    /// Only a known, still-draining worker may account for in-flight bytes after a requeue.
+    /// A known HTTP worker can finish while its pause or restart is pending. Its failure
+    /// is reportable without changing the task, while a completed file ends the transfer.
     pub(crate) fn apply_worker_event(&mut self, event: &TransferEvent, draining: bool) -> bool {
+        use crate::domain::DownloadStatus;
+
+        let pending_http_pause = |dl: &Download| {
+            draining
+                && dl.kind() == DownloadKind::Http
+                && matches!(dl.status(), DownloadStatus::Paused | DownloadStatus::Queued)
+        };
         match event {
             TransferEvent::Progress(prog) => {
                 let Some(dl) = self.store.get_mut(prog.id) else {
@@ -725,20 +733,11 @@ impl<S: DownloadStore> AppService<S> {
                     };
                     dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
                     dl.set_checking(prog.is_checking);
-                } else {
-                    // The final HTTP delta excludes progress already sent before cancellation.
-                    // Count that payload without restoring live speed or changing queue state.
-                    let pending_pause = draining
-                        && kind == DownloadKind::Http
-                        && matches!(
-                            dl.status(),
-                            crate::domain::DownloadStatus::Paused
-                                | crate::domain::DownloadStatus::Queued
-                        );
-                    if !pending_pause || prog.downloaded_delta == 0 {
-                        return false;
-                    }
+                } else if !pending_http_pause(dl) || prog.downloaded_delta == 0 {
+                    return false;
                 }
+                // The final HTTP delta excludes earlier reports. Count in-flight payload
+                // without restoring live speed or changing the pending pause or restart.
                 if prog.downloaded_delta > 0 {
                     self.quota
                         .record(kind, TrafficDirection::Download, prog.downloaded_delta);
@@ -754,7 +753,10 @@ impl<S: DownloadStore> AppService<S> {
                 let Some(dl) = self.store.get_mut(*id) else {
                     return false;
                 };
-                if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
+                if !dl.is_active()
+                    && dl.status() != DownloadStatus::Queued
+                    && !pending_http_pause(dl)
+                {
                     return false;
                 }
                 let kind = dl.kind();
@@ -799,7 +801,15 @@ impl<S: DownloadStore> AppService<S> {
                 let Some(dl) = self.store.get_mut(*id) else {
                     return false;
                 };
-                if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
+                if pending_http_pause(dl) {
+                    // Preserve the last checkpoint and the user's restart request. A failed
+                    // flush still ends the worker, so persist its earlier payload reports.
+                    self.persist_quota();
+                    return true;
+                }
+                let queued_torrent =
+                    dl.kind() == DownloadKind::Torrent && dl.status() == DownloadStatus::Queued;
+                if !dl.is_active() && !queued_torrent {
                     return false;
                 }
                 dl.mark_failed(error);
@@ -1246,6 +1256,7 @@ mod tests {
     struct TestStore {
         counter: u64,
         items: Vec<Download>,
+        saved_http_bytes: u64,
     }
 
     impl DownloadStore for TestStore {
@@ -1265,6 +1276,11 @@ mod tests {
 
         fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
             self.items.iter_mut().find(|d| d.id() == id)
+        }
+
+        fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
+            self.saved_http_bytes = tracker.http_down_bytes;
+            Ok(())
         }
 
         fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
@@ -1517,6 +1533,37 @@ mod tests {
         assert!(service.take_storage_error().is_some());
         assert_eq!(service.schedules().len(), 1);
         assert_eq!(service.schedules()[0].id, u64::MAX);
+    }
+
+    #[test]
+    fn draining_http_failure_saves_in_flight_usage_without_advancing_the_checkpoint() {
+        use crate::domain::TransferProgress;
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("archive", DownloadKind::Http)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.pause_download(id).expect("pause");
+        service.requeue_download(id).expect("requeue");
+        let checkpoint = service.list_downloads()[0].clone();
+        let progress = TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 7,
+            bytes_total: Some(80),
+            speed_bytes_per_sec: 100,
+            downloaded_delta: 7,
+            is_checking: false,
+        });
+        assert!(service.apply_worker_event(&progress, true));
+        assert_eq!(service.store.saved_http_bytes, 0);
+        let failure = TransferEvent::Failed {
+            id,
+            error: String::from("failed flush"),
+        };
+        assert!(service.apply_worker_event(&failure, true));
+        assert_eq!(service.store.saved_http_bytes, 7);
+        assert_eq!(service.list_downloads()[0], checkpoint);
     }
 
     #[test]

@@ -1979,6 +1979,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             .map(|(&id, _)| id)
             .collect();
         let mut saw_event = self.sample_torrent_payload();
+        let mut cancelled_http_error = None;
         while let Ok((id, peers, up_bps, file_progress)) = self.telemetry_rx.try_recv() {
             if !self.active_cancels.contains_key(&id) {
                 continue;
@@ -2010,6 +2011,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 TransferEvent::Progress(_) => {}
                 TransferEvent::Completed { id, .. } => {
                     if !self.torrent_workers.contains_key(&id) {
+                        self.pending_manual_starts.remove(&id);
                         self.active_cancels.remove(&id);
                         self.torrent_telemetry.remove(&id);
                     }
@@ -2026,7 +2028,14 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
                 TransferEvent::Failed { id, error } => {
                     self.active_cancels.remove(&id);
-                    self.last_error = Some(error);
+                    if draining && !self.torrent_workers.contains_key(&id) {
+                        // This failure has no row error. Keep it visible alongside any
+                        // quota or storage warning raised during this drain.
+                        cancelled_http_error = Some(error);
+                        self.last_error = None;
+                    } else {
+                        self.last_error = Some(error);
+                    }
                 }
             }
         }
@@ -2063,6 +2072,12 @@ impl<S: DownloadStore> DesktopApp<S> {
         if let Some(err) = self.service.take_storage_error() {
             self.last_error = Some(err);
             saw_event = true;
+        }
+        if let Some(error) = cancelled_http_error {
+            self.last_error = Some(match self.last_error.take() {
+                Some(warning) => format!("{error}\n{warning}"),
+                None => error,
+            });
         }
         saw_event
     }
@@ -3619,6 +3634,123 @@ mod tests {
         app.pause_all_active();
         assert!(*rx.borrow());
         (app, id)
+    }
+
+    #[test]
+    fn manual_restart_does_not_repeat_an_http_download_that_completed_during_pause() {
+        let (mut app, id) = pausing_http();
+        app.start_task(id);
+        assert!(app.pending_manual_starts.contains(&id));
+        app.event_tx
+            .try_send(TransferEvent::Completed {
+                id,
+                final_path: PathBuf::from("first"),
+                bytes_total: 21,
+                downloaded_delta: 7,
+            })
+            .expect("completion before cancellation took effect");
+
+        assert!(app.tick_background());
+        let dl = &app.service.list_downloads()[0];
+        assert_eq!(dl.status(), DownloadStatus::Completed);
+        assert_eq!(dl.bytes_done(), 21);
+        assert_eq!(app.service.quota().http_down_bytes, 7);
+        assert!(!app.cancelling_http.contains(&id));
+        assert!(!app.pending_manual_starts.contains(&id));
+        assert!(app.last_error.is_none());
+    }
+
+    #[test]
+    fn resume_all_keeps_the_http_restart_when_the_draining_worker_fails() {
+        assert_draining_http_restart(true);
+    }
+
+    #[test]
+    fn manual_start_keeps_the_http_restart_when_the_draining_worker_fails() {
+        assert_draining_http_restart(false);
+    }
+
+    fn assert_draining_http_restart(resume_all: bool) {
+        for blocked in [false, true] {
+            let (mut app, id) = pausing_http();
+            app.update_quota_policy(blocked.then_some(7), true);
+            if resume_all {
+                app.resume_all_paused();
+                assert_eq!(app.snapshot().counts.queued, 1);
+            } else {
+                app.start_task(id);
+                assert!(app.pending_manual_starts.contains(&id));
+            }
+            app.event_tx
+                .try_send(TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done: 7,
+                    bytes_total: Some(80),
+                    speed_bytes_per_sec: 100,
+                    downloaded_delta: 7,
+                    is_checking: false,
+                }))
+                .expect("progress before failed flush");
+            app.event_tx
+                .try_send(TransferEvent::Failed {
+                    id,
+                    error: String::from("stream interrupted"),
+                })
+                .expect("failure before cancellation took effect");
+
+            assert!(app.tick_background());
+            assert!(!app.cancelling_http.contains(&id));
+            assert!(!app.pending_manual_starts.contains(&id));
+            assert_eq!(app.service.quota().http_down_bytes, 7);
+            let message = app.snapshot().last_error.expect("draining worker failure");
+            assert_eq!(message.matches("stream interrupted").count(), 1);
+            assert_eq!(message.contains("Monthly quota reached"), blocked);
+            let dl = &app.service.list_downloads()[0];
+            assert_eq!(dl.bytes_done(), 0);
+            if blocked {
+                assert_eq!(dl.status(), DownloadStatus::Paused);
+            } else {
+                assert!(dl.is_active());
+            }
+        }
+    }
+
+    #[test]
+    fn draining_http_failure_reports_once_and_preserves_the_paused_or_queued_checkpoint() {
+        for requeue in [false, true] {
+            let (mut app, id) = pausing_http();
+            if requeue {
+                let busy = app
+                    .service
+                    .add_download("busy", DownloadKind::Http)
+                    .expect("add");
+                app.service
+                    .start_download(busy)
+                    .expect("fill the only slot");
+                app.resume_all_paused();
+                assert_eq!(app.snapshot().counts.queued, 1);
+            }
+            let checkpoint = app.service.list_downloads()[0].clone();
+            let failure = TransferEvent::Failed {
+                id,
+                error: String::from("failed to flush HTTP partial"),
+            };
+            app.event_tx
+                .try_send(failure.clone())
+                .expect("failed flush");
+            assert!(app.tick_background());
+            assert_eq!(app.service.list_downloads()[0], checkpoint);
+            assert_eq!(
+                app.snapshot().last_error.as_deref(),
+                Some("failed to flush HTTP partial")
+            );
+
+            app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+            app.event_tx.try_send(failure).expect("duplicate failure");
+            assert!(!app.drain_transfer_events());
+            assert_eq!(app.service.list_downloads()[0], checkpoint);
+            assert!(app.last_error.is_none());
+        }
     }
 
     #[test]
