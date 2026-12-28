@@ -1443,33 +1443,27 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn stop_one(&mut self, id: DownloadId) {
-        if self
+        let download = self
             .service
             .list_downloads()
             .iter()
-            .any(|dl| dl.id() == id && dl.status() == DownloadStatus::Checking)
-        {
-            self.last_error = self
-                .service
-                .stop_download(id)
-                .err()
-                .map(|err| err.to_string());
+            .find(|dl| dl.id() == id);
+        if download.is_some_and(|dl| self.is_seeding(dl)) {
+            self.cancel_task(id);
             return;
         }
-        let was_seeding = self
-            .service
-            .list_downloads()
-            .iter()
-            .any(|dl| dl.id() == id && self.is_seeding(dl));
+        let was_active = download.is_some_and(Download::is_active);
+        // A rejected stop (including a verification in progress) must leave the worker running.
+        if let Err(err) = self.service.stop_download(id) {
+            self.last_error = Some(err.to_string());
+            return;
+        }
+        self.last_error = None;
         self.cancel_task(id);
-        if was_seeding {
-            return;
+        // A late pause acknowledgement is ignored for stopped or removed downloads.
+        if was_active {
+            self.start_next_queued();
         }
-        self.last_error = self
-            .service
-            .stop_download(id)
-            .err()
-            .map(|err| err.to_string());
     }
 
     fn set_priority(&mut self, id: u64, priority: &str) {
@@ -1491,6 +1485,15 @@ impl<S: DownloadStore> DesktopApp<S> {
             if delete_files {
                 // A final checkpoint or promotion can race the cancel signal.
                 self.pending_http_deletes.insert(id);
+                let download = self.service.list_downloads().iter().find(|d| d.id() == id);
+                let was_active = download.is_some_and(Download::is_active);
+                if was_active || download.is_some_and(|d| d.status() == DownloadStatus::Queued) {
+                    if let Err(err) = self.service.pause_download(id) {
+                        self.last_error = Some(err.to_string());
+                    } else if was_active {
+                        self.start_next_queued();
+                    }
+                }
                 return;
             }
             self.pending_http_deletes.remove(&id);
@@ -1545,7 +1548,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             .service
             .remove_download_in_dir(id, mode, Path::new(&self.save_dir));
         match remove_res {
-            Ok(_) => {
+            Ok(removed) => {
                 self.resume_meta.remove(&id);
                 self.torrent_files.remove(&id);
                 self.torrent_telemetry.remove(&id);
@@ -1555,6 +1558,9 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
                 if self.selected_id == Some(id) {
                     self.selected_id = self.service.list_downloads().first().map(Download::id);
+                }
+                if removed.is_active() {
+                    self.start_next_queued();
                 }
             }
             Err(err) => self.last_error = Some(err.to_string()),
@@ -3447,6 +3453,75 @@ mod tests {
     }
 
     #[test]
+    fn queue_advances_before_deferred_http_delete_without_removing_same_name_partial() {
+        let (mut app, old, part) = pending_http_output("delete-queue");
+        let dir = part.parent().expect("dir");
+        app.save_dir = dir.to_string_lossy().into_owned();
+        assert!(app.service.set_max_concurrent(1));
+        std::fs::write(&part, b"partial").expect("old partial");
+
+        // Source-free tasks acquire their own output paths without starting network workers.
+        let first = app
+            .service
+            .add_download("first.bin", DownloadKind::Http)
+            .expect("queue first");
+        let high = app
+            .service
+            .add_download("test.bin", DownloadKind::Http)
+            .expect("queue same name");
+        app.service
+            .set_priority(high, Priority::High)
+            .expect("priority");
+        let status = |app: &DesktopApp<InMemoryStore>, id| {
+            app.service
+                .list_downloads()
+                .iter()
+                .find(|dl| dl.id() == id)
+                .map(Download::status)
+        };
+
+        app.remove_download(old, true);
+        assert_eq!(status(&app, high), Some(DownloadStatus::Downloading));
+        assert_eq!(status(&app, first), Some(DownloadStatus::Queued));
+        assert_eq!(status(&app, old), Some(DownloadStatus::Paused));
+        assert!(app.pending_http_deletes.contains(&old));
+        assert!(part.exists());
+        let new_part = app
+            .service
+            .list_downloads()
+            .iter()
+            .find(|dl| dl.id() == high)
+            .and_then(Download::http_output)
+            .expect("new partial")
+            .to_path_buf();
+        assert_eq!(new_part.parent(), Some(dir));
+        assert_ne!(new_part, part);
+        std::fs::write(&new_part, b"new").expect("new partial");
+
+        let sidecar = part.with_extension("part.segs");
+        std::fs::write(&sidecar, b"checkpoint").expect("last write");
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id: old,
+                bytes_done: 7,
+                downloaded_delta: 7,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("late cancellation acknowledgement");
+        assert!(app.drain_transfer_events());
+        assert_eq!(status(&app, old), None);
+        assert!(!app.pending_http_deletes.contains(&old));
+        assert!(!app.cancelling_http.contains(&old));
+        assert!(!app.resume_meta.contains_key(&old));
+        assert!(!part.exists() && !sidecar.exists());
+        assert_eq!(std::fs::read(&new_part).expect("preserved"), b"new");
+        assert_eq!(status(&app, high), Some(DownloadStatus::Downloading));
+        assert_eq!(status(&app, first), Some(DownloadStatus::Queued));
+        std::fs::remove_file(new_part).expect("cleanup");
+        std::fs::remove_dir(dir).expect("empty directory");
+    }
+
+    #[test]
     fn http_output_delete_supersedes_pending_restart_and_can_be_cancelled_by_keep() {
         let (mut app, id, part) = pending_http_output("delete-keep");
         std::fs::write(&part, b"partial").expect("part");
@@ -4322,6 +4397,122 @@ mod tests {
         assert_eq!(card.card.upload_bps, 0);
         assert_eq!(card.card.peers, 0);
         assert!(!card.is_seeding);
+    }
+
+    fn occupied_http_queue() -> (
+        DesktopApp<InMemoryStore>,
+        DownloadId,
+        DownloadId,
+        watch::Receiver<bool>,
+    ) {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        assert!(app.service.set_max_concurrent(1));
+        let active = app
+            .service
+            .add_download("active", DownloadKind::Http)
+            .expect("add");
+        app.service.start_download(active).expect("start");
+        let (tx, rx) = watch::channel(false);
+        app.active_cancels.insert(active, tx);
+
+        // Source-free entries exercise scheduling without spawning network workers.
+        app.service
+            .add_download("first", DownloadKind::Http)
+            .expect("queue");
+        let high = app
+            .service
+            .add_download("urgent", DownloadKind::Http)
+            .expect("queue");
+        app.service
+            .set_priority(high, Priority::High)
+            .expect("priority");
+        (app, active, high, rx)
+    }
+
+    fn assert_queue_advanced(
+        app: &mut DesktopApp<InMemoryStore>,
+        old: DownloadId,
+        high: DownloadId,
+    ) {
+        let counts = compute_counts(app.service.list_downloads());
+        assert_eq!((counts.active, counts.queued), (1, 1));
+        assert!(
+            app.service
+                .list_downloads()
+                .iter()
+                .any(|d| d.id() == high && d.is_active())
+        );
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id: old,
+                bytes_done: 0,
+                downloaded_delta: 0,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("late cancellation acknowledgement");
+        assert!(app.cancelling_http.contains(&old));
+        assert!(app.drain_transfer_events());
+        assert!(!app.cancelling_http.contains(&old));
+        assert!(!app.resume_meta.contains_key(&old));
+        assert_eq!(compute_counts(app.service.list_downloads()), counts);
+    }
+
+    #[test]
+    fn queue_advances_immediately_after_stop() {
+        let (mut app, active, high, rx) = occupied_http_queue();
+        app.apply_command(DesktopCommand::Stop {
+            id: active.as_u64(),
+        });
+        assert!(*rx.borrow());
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Stopped
+        );
+        assert_queue_advanced(&mut app, active, high);
+    }
+
+    #[test]
+    fn queue_advances_immediately_after_removal() {
+        let (mut app, active, high, rx) = occupied_http_queue();
+        app.apply_command(DesktopCommand::Remove {
+            id: active.as_u64(),
+            delete_files: false,
+        });
+        assert!(*rx.borrow());
+        assert!(
+            !app.service
+                .list_downloads()
+                .iter()
+                .any(|d| d.id() == active)
+        );
+        assert_queue_advanced(&mut app, active, high);
+    }
+
+    #[test]
+    fn queue_stays_idle_when_stopping_or_removing_an_inactive_task() {
+        let (mut app, active, _, _) = occupied_http_queue();
+        app.pause_one(active);
+        app.stop_one(active);
+        assert_eq!(app.snapshot().counts.queued, 2);
+        app.remove_download(active, false);
+        assert_eq!(app.snapshot().counts.queued, 2);
+    }
+
+    #[test]
+    fn queue_respects_quota_after_stop() {
+        let (mut app, active, _, _) = occupied_http_queue();
+        app.update_quota_policy(Some(100), true);
+        app.service.record_upload_bytes(DownloadKind::Torrent, 100);
+        app.stop_one(active);
+        assert_eq!(app.snapshot().counts.queued, 2);
+    }
+
+    #[test]
+    fn queue_stays_idle_after_removal_during_shutdown() {
+        let (mut app, active, _, _) = occupied_http_queue();
+        app.shutting_down = true;
+        app.remove_download(active, false);
+        assert_eq!(app.snapshot().counts.queued, 2);
     }
 
     #[test]
