@@ -2,11 +2,12 @@
 //!
 //! Zero external network or public server dependencies.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustorrent::adapters::http::{HttpConfig, HttpDownloader, HttpResumeMeta, TransferEvent};
+use rustorrent::application::LocalFileCleaner;
 use rustorrent::domain::DownloadId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -24,6 +25,21 @@ async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
     let mut buf = [0u8; 4096];
     let n = socket.read(&mut buf).await.expect("read request");
     String::from_utf8_lossy(&buf[..n]).to_string()
+}
+
+fn assert_promoted_output(
+    path: &Path,
+    reported: Option<String>,
+    bytes_total: u64,
+    expected: &[u8],
+) {
+    let expected_size = expected.len() as u64;
+    assert_eq!(bytes_total, expected_size);
+    let actual = LocalFileCleaner::file_identity(path, expected_size)
+        .expect("inspect promoted file")
+        .expect("promoted file exists");
+    assert_eq!(reported, Some(actual));
+    assert_eq!(std::fs::read(path).expect("read promoted file"), expected);
 }
 
 #[tokio::test]
@@ -67,11 +83,11 @@ async fn full_download_writes_part_and_promotes_atomically() {
     match event {
         TransferEvent::Completed {
             final_path,
+            http_file_identity,
             bytes_total,
             ..
         } => {
-            assert_eq!(bytes_total, expected.len() as u64);
-            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+            assert_promoted_output(&final_path, http_file_identity, bytes_total, &expected);
             assert!(!dir.join("sample.bin.part").exists());
         }
         other => panic!("expected Completed, got {other:?}"),
@@ -239,7 +255,7 @@ async fn existing_destination_file_is_never_overwritten() {
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(dir.join("sample.bin"), b"ORIGINAL_DO_NOT_OVERWRITE").expect("existing");
 
-    let new_payload = b"NEW_DOWNLOAD".to_vec();
+    let new_payload = b"NEW_DOWNLOAD";
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -251,7 +267,7 @@ async fn existing_destination_file_is_never_overwritten() {
             new_payload.len()
         );
         socket.write_all(header.as_bytes()).await.expect("hdr");
-        socket.write_all(&new_payload).await.expect("body");
+        socket.write_all(new_payload).await.expect("body");
     });
 
     let downloader = HttpDownloader::new().expect("client");
@@ -272,13 +288,18 @@ async fn existing_destination_file_is_never_overwritten() {
 
     server.await.expect("server");
     match event {
-        TransferEvent::Completed { final_path, .. } => {
+        TransferEvent::Completed {
+            final_path,
+            http_file_identity,
+            bytes_total,
+            ..
+        } => {
             assert_eq!(final_path, dir.join("sample (1).bin"));
+            assert_promoted_output(&final_path, http_file_identity, bytes_total, new_payload);
             assert_eq!(
                 std::fs::read(dir.join("sample.bin")).expect("orig"),
                 b"ORIGINAL_DO_NOT_OVERWRITE"
             );
-            assert_eq!(std::fs::read(&final_path).expect("new"), b"NEW_DOWNLOAD");
         }
         other => panic!("expected Completed, got {other:?}"),
     }
@@ -574,11 +595,11 @@ async fn segmented_download_completes_faster_with_exact_bytes() {
     match event {
         TransferEvent::Completed {
             final_path,
+            http_file_identity,
             bytes_total,
             ..
         } => {
-            assert_eq!(bytes_total, expected.len() as u64);
-            assert_eq!(std::fs::read(&final_path).expect("read"), expected);
+            assert_promoted_output(&final_path, http_file_identity, bytes_total, &expected);
             assert!(!dir.join("big.bin.part.segs").exists());
         }
         other => panic!("expected Completed, got {other:?}"),

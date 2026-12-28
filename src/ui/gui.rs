@@ -377,7 +377,10 @@ pub struct DesktopApp<S: DownloadStore> {
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
     telemetry_rx: mpsc::Receiver<TorrentTelemetry>,
     torrent_workers: HashMap<DownloadId, TorrentWorker>,
-    pending_torrent_starts: HashSet<DownloadId>,
+    // A cancelled worker still owns its partial until its terminal event.
+    cancelling_http: HashSet<DownloadId>,
+    pending_http_deletes: HashSet<DownloadId>,
+    pending_manual_starts: HashSet<DownloadId>,
     torrent_bytes: (u64, u64),
     torrent_controls: watch::Sender<TorrentControls>,
     shutting_down: bool,
@@ -468,7 +471,9 @@ impl<S: DownloadStore> DesktopApp<S> {
             telemetry_tx,
             telemetry_rx,
             torrent_workers: HashMap::new(),
-            pending_torrent_starts: HashSet::new(),
+            cancelling_http: HashSet::new(),
+            pending_http_deletes: HashSet::new(),
+            pending_manual_starts: HashSet::new(),
             torrent_bytes: (0, 0),
             torrent_controls,
             shutting_down: false,
@@ -800,7 +805,7 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Pauses all active or queued transfers and persists state.
     pub fn pause_all_active(&mut self) {
-        self.pending_torrent_starts.clear();
+        self.pending_manual_starts.clear();
         self.stop_seeders();
         let ids: Vec<DownloadId> = self
             .service
@@ -1029,26 +1034,28 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Returns true while any HTTP or BitTorrent worker task is active.
     pub fn has_active_transfers(&self) -> bool {
-        !self.active_cancels.is_empty() || !self.torrent_workers.is_empty()
+        !self.active_cancels.is_empty()
+            || !self.torrent_workers.is_empty()
+            || !self.cancelling_http.is_empty()
     }
 
     /// Cancels workers and persists all application state before shutdown.
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
-        self.pending_torrent_starts.clear();
-        for (_, tx) in self.active_cancels.drain() {
-            let _ = tx.send(true);
+        self.pending_manual_starts.clear();
+        for id in self.active_cancels.keys().copied().collect::<Vec<_>>() {
+            self.cancel_task(id);
         }
         // Drain bounded queues while workers finish so terminal sends cannot deadlock shutdown.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !self.torrent_workers.is_empty() && Instant::now() < deadline {
+        while self.has_active_transfers() && Instant::now() < deadline {
             self.drain_transfer_events();
-            if !self.torrent_workers.is_empty() {
+            if self.has_active_transfers() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        if !self.torrent_workers.is_empty() {
-            self.last_error = Some(String::from("Timed out waiting for torrent shutdown."));
+        if self.has_active_transfers() {
+            self.last_error = Some(String::from("Timed out waiting for transfer shutdown."));
             for worker in self.torrent_workers.values() {
                 worker.task.abort();
             }
@@ -1480,6 +1487,14 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn remove_download(&mut self, id: DownloadId, delete_files: bool) {
         self.cancel_task(id);
+        if self.cancelling_http.contains(&id) {
+            if delete_files {
+                // A final checkpoint or promotion can race the cancel signal.
+                self.pending_http_deletes.insert(id);
+                return;
+            }
+            self.pending_http_deletes.remove(&id);
+        }
         if let Some(worker) = self.torrent_workers.get_mut(&id) {
             if worker.action == TorrentAction::Transfer {
                 worker.action = TorrentAction::RemoveAfterPause { delete_files };
@@ -1644,15 +1659,22 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn cancel_task(&mut self, id: DownloadId) {
-        self.pending_torrent_starts.remove(&id);
+        self.pending_manual_starts.remove(&id);
         self.torrent_telemetry.remove(&id);
         if let Some(cancel_tx) = self.active_cancels.remove(&id) {
+            // Even a closed receiver can have a terminal event waiting in the queue.
+            if !self.torrent_workers.contains_key(&id) {
+                self.cancelling_http.insert(id);
+            }
             let _ = cancel_tx.send(true);
         }
     }
 
     fn start_task(&mut self, id: DownloadId) {
-        if self.shutting_down || !self.schedule_allows_start() {
+        if self.shutting_down
+            || self.pending_http_deletes.contains(&id)
+            || !self.schedule_allows_start()
+        {
             return;
         }
         self.sample_torrent_payload();
@@ -1662,12 +1684,14 @@ impl<S: DownloadStore> DesktopApp<S> {
             ));
             return;
         }
-        if self
-            .service
-            .list_downloads()
-            .iter()
-            .any(|d| d.id() == id && d.kind() == DownloadKind::Torrent)
-        {
+        let download = self.service.list_downloads().iter().find(|d| d.id() == id);
+        if self.cancelling_http.contains(&id) {
+            if download.is_some_and(|d| d.status() != DownloadStatus::Queued) {
+                self.pending_manual_starts.insert(id);
+            }
+            return;
+        }
+        if download.is_some_and(|d| d.kind() == DownloadKind::Torrent) {
             self.maybe_reset_stale_torrent_adapter();
             if self
                 .torrent_workers
@@ -1679,7 +1703,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             if self.torrent_adapter_stale || self.torrent_workers.contains_key(&id) {
                 if !self.active_cancels.contains_key(&id) {
-                    self.pending_torrent_starts.insert(id);
+                    self.pending_manual_starts.insert(id);
                 }
                 if self.torrent_adapter_stale {
                     self.status_message = Some(String::from(
@@ -1708,7 +1732,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             self.last_error = Some(reason);
             return;
         }
-        if let Err(err) = self.service.start_download(id) {
+        let save_dir = PathBuf::from(self.save_dir.trim());
+        if let Err(err) = self.service.start_download_in_dir(id, &save_dir) {
             self.last_error = Some(err.to_string());
             return;
         }
@@ -1725,18 +1750,23 @@ impl<S: DownloadStore> DesktopApp<S> {
             return;
         };
 
+        let http_output = dl.http_output().map(Path::to_path_buf);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.active_cancels.insert(id, cancel_tx);
-        let save_dir = PathBuf::from(self.save_dir.trim());
         let events_tx = self.event_tx.clone();
 
         match kind {
             DownloadKind::Http => {
+                let Some(part_path) = http_output else {
+                    self.active_cancels.remove(&id);
+                    self.last_error = Some(String::from("Missing HTTP output path."));
+                    return;
+                };
                 self.spawn_http_worker(
                     id,
                     source,
                     name,
-                    save_dir,
+                    part_path,
                     cancel_rx,
                     events_tx,
                     &runtime_handle,
@@ -1772,7 +1802,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         id: DownloadId,
         source: String,
         name: String,
-        save_dir: PathBuf,
+        part_path: PathBuf,
         cancel_rx: watch::Receiver<bool>,
         events_tx: mpsc::Sender<TransferEvent>,
         runtime: &tokio::runtime::Handle,
@@ -1783,13 +1813,15 @@ impl<S: DownloadStore> DesktopApp<S> {
                 Ok(dl) => dl,
                 Err(err) => {
                     self.active_cancels.remove(&id);
-                    self.last_error = Some(err);
-                    let _ = self.service.pause_download(id);
+                    self.last_error = Some(match self.service.pause_download(id) {
+                        Ok(()) => err,
+                        Err(pause_err) => format!("{err}. Failed to pause download: {pause_err}"),
+                    });
                     return;
                 }
             },
         };
-        let resume_meta = match self.resume_meta.get(&id).cloned() {
+        let resume_meta = match self.resume_meta.remove(&id) {
             Some(meta) => meta,
             None => match self.service.load_resume_meta(id) {
                 Ok(meta) => meta.unwrap_or_default(),
@@ -1799,13 +1831,19 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
             },
         };
+        let Some(save_dir) = part_path.parent().map(Path::to_path_buf) else {
+            self.active_cancels.remove(&id);
+            self.last_error = Some(String::from("Missing HTTP output directory."));
+            return;
+        };
         let rate_rx = self.rate_limit_tx.subscribe();
         runtime.spawn(async move {
             let _ = downloader
-                .download_with_limit(
+                .download_to_part(
                     id,
                     &source,
                     &save_dir,
+                    Some(&part_path),
                     &name,
                     resume_meta,
                     cancel_rx,
@@ -1911,7 +1949,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             .map_err(|err| format!("Torrent task failed: {err}"))
             .and_then(|outcome| outcome);
         if let Err(error) = result {
-            self.pending_torrent_starts.remove(&id);
+            self.pending_manual_starts.remove(&id);
             if worker.action == TorrentAction::Transfer {
                 self.service.apply_transfer_event(&TransferEvent::Failed {
                     id,
@@ -1939,6 +1977,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             .filter(|(_, worker)| worker.task.is_finished())
             .map(|(&id, _)| id)
             .collect();
+        let previous_error = self.last_error.take();
+        let mut draining_error = None;
         let mut saw_event = self.sample_torrent_payload();
         while let Ok((id, peers, up_bps, file_progress)) = self.telemetry_rx.try_recv() {
             if !self.active_cancels.contains_key(&id) {
@@ -1951,14 +1991,44 @@ impl<S: DownloadStore> DesktopApp<S> {
             saw_event = true;
         }
         while let Ok(event) = self.event_rx.try_recv() {
-            if !self.service.apply_transfer_event(&event) {
+            let (id, terminal) = match &event {
+                TransferEvent::Progress(prog) => (prog.id, false),
+                TransferEvent::Paused { id, .. }
+                | TransferEvent::Completed { id, .. }
+                | TransferEvent::Failed { id, .. } => (*id, true),
+            };
+            let draining_http = self.cancelling_http.contains(&id);
+            let accepted = self.service.apply_worker_event(&event, draining_http);
+            // Even a stopped or removed download can still report in-flight bytes.
+            saw_event |= accepted || draining_http;
+            if terminal && draining_http {
+                self.cancelling_http.remove(&id);
+                if self.pending_http_deletes.remove(&id) {
+                    // Completion has now recorded the promoted path, if any.
+                    self.finish_removal(id, true);
+                    continue;
+                }
+            }
+            if !accepted {
+                // A failed flush cannot advance the paused checkpoint. Only the worker
+                // whose cancellation we just acknowledged may still report its error.
+                if draining_http
+                    && let TransferEvent::Failed { error, .. } = event
+                    && self
+                        .service
+                        .list_downloads()
+                        .iter()
+                        .any(|dl| dl.id() == id && dl.status() == DownloadStatus::Paused)
+                {
+                    draining_error = Some(error);
+                }
                 continue;
             }
-            saw_event = true;
             match event {
                 TransferEvent::Progress(_) => {}
                 TransferEvent::Completed { id, .. } => {
                     if !self.torrent_workers.contains_key(&id) {
+                        self.pending_manual_starts.remove(&id);
                         self.active_cancels.remove(&id);
                         self.torrent_telemetry.remove(&id);
                     }
@@ -1989,15 +2059,17 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
         if saw_event && !self.shutting_down {
             self.enforce_quota_policy();
-            if !self.torrent_adapter_stale && !self.pending_torrent_starts.is_empty() {
+            if !self.pending_manual_starts.is_empty() {
                 let ready: Vec<_> = self
-                    .pending_torrent_starts
+                    .pending_manual_starts
                     .iter()
                     .copied()
-                    .filter(|id| !self.torrent_workers.contains_key(id))
+                    .filter(|id| {
+                        !self.cancelling_http.contains(id) && !self.torrent_workers.contains_key(id)
+                    })
                     .collect();
                 for id in ready {
-                    self.pending_torrent_starts.remove(&id);
+                    self.pending_manual_starts.remove(&id);
                     self.start_task(id);
                 }
             }
@@ -2011,6 +2083,14 @@ impl<S: DownloadStore> DesktopApp<S> {
             self.last_error = Some(err);
             saw_event = true;
         }
+        // Quota enforcement or a pending restart can also report an error in this tick.
+        if let Some(error) = draining_error {
+            self.last_error = Some(match self.last_error.take() {
+                Some(other) if other != error => format!("{error}\n{other}"),
+                _ => error,
+            });
+        }
+        self.last_error = self.last_error.take().or(previous_error);
         saw_event
     }
 
@@ -2270,6 +2350,7 @@ async fn finish_torrent_download(
     }
     let event = TransferEvent::Completed {
         id,
+        http_file_identity: None,
         final_path: final_path.to_path_buf(),
         bytes_total,
         downloaded_delta: 0,
@@ -2365,6 +2446,7 @@ fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> Rest
         let id = dl.id();
         titles.insert(id, dl.name().to_owned());
         match dl.kind() {
+            DownloadKind::Http if !dl.has_valid_http_partial() => {}
             DownloadKind::Http => match service.load_resume_meta(id) {
                 Ok(Some(meta)) => {
                     resume_meta.insert(id, meta);
@@ -3052,8 +3134,9 @@ mod tests {
     fn desktop_app_adds_pauses_resumes_and_handles_invalid_ipc() {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.auto_fetch_artwork = false;
+        app.save_dir = std::env::temp_dir().to_string_lossy().into_owned();
         app.handle_ipc_json(
-            r#"{"cmd":"add_download","input":"https://example.com/ubuntu.iso","kind":"http"}"#,
+            r#"{"cmd":"add_download","input":"http://127.0.0.1:1/ubuntu.iso","kind":"http"}"#,
         );
         assert_eq!(app.snapshot().counts.all, 1);
 
@@ -3061,11 +3144,13 @@ mod tests {
         assert_eq!(app.snapshot().counts.paused, 1);
 
         app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
-        assert!(app.snapshot().counts.active == 1 || app.snapshot().counts.queued == 1);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.has_active_transfers());
 
         app.handle_ipc_json("{bad-json");
         assert!(app.snapshot().last_error.is_some());
         app.shutdown();
+        assert!(!app.has_active_transfers());
     }
 
     #[test]
@@ -3207,6 +3292,7 @@ mod tests {
             .expect("add torrent");
         app.service.apply_transfer_event(&TransferEvent::Completed {
             id,
+            http_file_identity: None,
             final_path: PathBuf::from("/tmp/Lost"),
             bytes_total: 1000,
             downloaded_delta: 0,
@@ -3316,6 +3402,413 @@ mod tests {
         );
     }
 
+    fn pending_http_output(tag: &str) -> (DesktopApp<InMemoryStore>, DownloadId, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("biotorrent-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp");
+        let mut service = AppService::new(InMemoryStore::new());
+        let id = service
+            .add_http_download("http://127.0.0.1/test.bin", None)
+            .expect("add");
+        service.start_download_in_dir(id, &dir).expect("start");
+        let part = service.list_downloads()[0]
+            .http_output()
+            .expect("part")
+            .to_path_buf();
+        let mut app = DesktopApp::new(service);
+        // Keep any unexpected restart from touching the network during the race.
+        app.runtime = Some(manual_runtime());
+        app.active_cancels.insert(id, watch::channel(false).0);
+        (app, id, part)
+    }
+
+    fn manual_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    #[test]
+    fn http_output_delete_supersedes_pending_restart_and_can_be_cancelled_by_keep() {
+        let (mut app, id, part) = pending_http_output("delete-keep");
+        std::fs::write(&part, b"partial").expect("part");
+        app.pause_one(id);
+        app.start_task(id);
+        app.remove_download(id, true);
+        app.resume_all_paused();
+        app.start_task(id);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.active_cancels.is_empty());
+        assert!(!app.pending_manual_starts.contains(&id));
+        app.remove_download(id, false);
+        assert!(app.service.list_downloads().is_empty());
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id,
+                bytes_done: 7,
+                downloaded_delta: 7,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("worker paused after keep");
+        app.tick_background();
+        assert!(!app.has_active_transfers());
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        assert!(!app.resume_meta.contains_key(&id));
+        assert_eq!(app.service.quota().total_bytes(), 7);
+        assert_eq!(std::fs::read(&part).expect("kept"), b"partial");
+        std::fs::remove_dir_all(part.parent().expect("dir")).expect("cleanup");
+    }
+
+    #[test]
+    fn http_output_removed_worker_progress_still_triggers_quota_enforcement() {
+        let (mut app, id, part) = pending_http_output("keep-quota");
+        app.update_quota_policy(Some(5), true);
+        app.remove_download(id, false);
+        let other = app
+            .service
+            .add_download("other", DownloadKind::Http)
+            .expect("add");
+        app.service.start_download(other).expect("start");
+        app.event_tx
+            .try_send(TransferEvent::Progress(TransferProgress {
+                id,
+                bytes_done: 7,
+                bytes_total: Some(10),
+                speed_bytes_per_sec: 1,
+                downloaded_delta: 7,
+                is_checking: false,
+            }))
+            .expect("in-flight progress");
+        assert!(app.tick_background());
+        assert_eq!(app.service.quota().total_bytes(), 7);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.has_active_transfers());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_failed_flush_reports_once_and_keeps_the_paused_checkpoint() {
+        for quota_limit in [None, Some(4)] {
+            let (mut app, id, part) = pending_http_output("pause-flush-failure");
+            app.update_quota_policy(quota_limit, true);
+            let progress = |bytes_done, downloaded_delta| {
+                TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done,
+                    bytes_total: Some(80),
+                    speed_bytes_per_sec: 100,
+                    downloaded_delta,
+                    is_checking: false,
+                })
+            };
+            assert!(app.service.apply_transfer_event(&progress(7, 0)));
+            app.pause_one(id);
+            let checkpoint = app.service.list_downloads()[0].clone();
+            assert_eq!(checkpoint.status(), DownloadStatus::Paused);
+            assert_eq!(checkpoint.bytes_done(), 7);
+
+            app.event_tx
+                .try_send(progress(11, 4))
+                .expect("in-flight progress");
+            let failure = TransferEvent::Failed {
+                id,
+                error: String::from("failed to flush HTTP partial"),
+            };
+            app.event_tx
+                .try_send(failure.clone())
+                .expect("failed flush");
+            assert!(app.tick_background());
+            assert!(!app.has_active_transfers());
+            assert_eq!(app.service.quota().total_bytes(), 4);
+            assert_eq!(app.service.list_downloads()[0], checkpoint);
+            let message = app.snapshot().last_error.expect("worker error");
+            assert_eq!(message.matches("failed to flush HTTP partial").count(), 1);
+            assert_eq!(
+                message.contains("Monthly quota reached"),
+                quota_limit.is_some()
+            );
+
+            app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+            app.event_tx.try_send(failure).expect("duplicate failure");
+            assert!(!app.drain_transfer_events());
+            assert_eq!(app.service.list_downloads()[0], checkpoint);
+            assert!(app.last_error.is_none());
+            std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+        }
+    }
+
+    #[test]
+    fn http_output_resume_waits_for_flush_and_consumes_cached_validators() {
+        let (mut app, id, part) = pending_http_output("restart-flush");
+        app.pause_one(id);
+        app.resume_all_paused();
+        app.start_task(id);
+        assert!(app.active_cancels.is_empty());
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id,
+                bytes_done: 7,
+                downloaded_delta: 7,
+                resume_meta: HttpResumeMeta {
+                    etag: Some(String::from("v1")),
+                    ..HttpResumeMeta::default()
+                },
+            })
+            .expect("acknowledge");
+        assert!(app.tick_background());
+        assert!(app.active_cancels.contains_key(&id));
+        assert_eq!(app.service.list_downloads()[0].bytes_done(), 7);
+        assert!(!app.resume_meta.contains_key(&id));
+        assert!(app.last_error.is_none());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_restore_only_caches_validators_for_owned_partials() {
+        use crate::adapters::persistence::SqliteStore;
+        let dir = std::env::temp_dir().join(format!("biotorrent-restore-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("directory");
+        let db = dir.join("resume.db");
+        let mut service = AppService::new(SqliteStore::open(&db).expect("open"));
+        let meta = HttpResumeMeta {
+            etag: Some(String::from("v1")),
+            ..HttpResumeMeta::default()
+        };
+        let owned = service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("owned");
+        let legacy = service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("legacy");
+        service.start_download_in_dir(owned, &dir).expect("start");
+        for id in [owned, legacy] {
+            service.pause_download(id).expect("pause");
+            service.save_resume_meta(id, &meta);
+        }
+        drop(service);
+        let service = AppService::new(SqliteStore::open(&db).expect("restore"));
+        let (_, restored, _, error) = restore_persisted_metadata(&service);
+        assert!(error.is_none());
+        assert_eq!(restored, HashMap::from([(owned, meta)]));
+        drop(service);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn http_output_deferred_cleanup_failure_keeps_the_row_retryable() {
+        let (mut app, id, part) = pending_http_output("delete-retry");
+        std::fs::create_dir(&part).expect("directory blocks file deletion");
+        app.remove_download(id, true);
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id,
+                bytes_done: 0,
+                downloaded_delta: 0,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("pause");
+        app.tick_background();
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.last_error.is_some());
+        assert!(!app.has_active_transfers());
+        std::fs::remove_dir(&part).expect("clear obstruction");
+        app.remove_download(id, true);
+        assert!(app.service.list_downloads().is_empty());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_failed_worker_releases_stopped_partial_for_deletion() {
+        let (mut app, id, part) = pending_http_output("delete-failed");
+        std::fs::write(&part, b"partial").expect("part");
+        app.stop_one(id);
+        app.remove_download(id, true);
+        assert!(part.exists());
+        app.event_tx
+            .try_send(TransferEvent::Failed {
+                id,
+                error: String::from("worker failed"),
+            })
+            .expect("terminal failure");
+        app.tick_background();
+        assert!(!app.has_active_transfers());
+        assert!(app.service.list_downloads().is_empty());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_shutdown_drains_pending_delete() {
+        let (mut app, id, part) = pending_http_output("delete-shutdown");
+        std::fs::write(&part, b"partial").expect("part");
+        app.remove_download(id, true);
+        let events = app.event_tx.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            events
+                .try_send(TransferEvent::Paused {
+                    id,
+                    bytes_done: 7,
+                    downloaded_delta: 7,
+                    resume_meta: HttpResumeMeta::default(),
+                })
+                .expect("terminal event");
+        });
+        app.shutdown();
+        worker.join().expect("worker");
+        assert!(!app.has_active_transfers());
+        assert!(app.service.list_downloads().is_empty());
+        assert!(app.last_error.is_none());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_setup_failure_never_waits_for_an_unspawned_worker() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_http_download("http://127.0.0.1/blocked", None)
+            .expect("add");
+        app.apply_network_policy(false, String::new(), "socks5://127.0.0.1:1080".into(), true);
+        for _ in 0..2 {
+            app.start_task(id);
+            assert_eq!(app.snapshot().counts.paused, 1);
+            assert!(
+                app.last_error
+                    .as_deref()
+                    .is_some_and(|err| err.contains("proxy"))
+            );
+            assert!(!app.has_active_transfers());
+        }
+    }
+
+    #[test]
+    fn http_output_delete_waits_for_the_last_segment_checkpoint() {
+        let (mut app, id, part) = pending_http_output("segment-close");
+        std::fs::write(&part, b"partial").expect("part");
+        app.remove_download(id, true);
+        assert!(app.has_active_transfers());
+        assert!(part.exists());
+        let sidecar = part.with_extension("part.segs");
+        std::fs::write(&sidecar, b"checkpoint").expect("last write");
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id,
+                bytes_done: 7,
+                downloaded_delta: 7,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("pause");
+        app.tick_background();
+        assert!(!app.has_active_transfers());
+        assert!(app.service.list_downloads().is_empty());
+        assert!(!part.exists() && !sidecar.exists());
+        std::fs::remove_dir(part.parent().expect("dir")).expect("empty directory");
+    }
+
+    #[test]
+    fn http_output_preserves_replacement_before_completion_is_processed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-replaced-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("directory");
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.save_dir = dir.to_str().expect("path").to_owned();
+        let listener = app
+            .runtime
+            .as_ref()
+            .expect("runtime")
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let id = app
+            .service
+            .add_http_download(&format!("http://{addr}/test.bin"), None)
+            .expect("add");
+        app.start_task(id);
+        app.runtime.as_ref().expect("runtime").block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = [0; 1024];
+                assert!(socket.read(&mut request).await.expect("read request") > 0);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold",
+                    )
+                    .await
+                    .expect("respond");
+                // The worker drops its receiver after queuing the terminal event.
+                app.active_cancels[&id].closed().await;
+            })
+            .await
+            .expect("worker finished");
+        });
+
+        let path = dir.join("test.bin");
+        assert_eq!(std::fs::read(&path).expect("promoted file"), b"old");
+        std::fs::rename(&path, dir.join("moved.bin")).expect("move output");
+        std::fs::write(&path, b"new").expect("replacement");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open replacement")
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_684_800))
+            .expect("distinct timestamp even on coarse filesystems");
+
+        app.tick_background();
+        assert_eq!(app.snapshot().counts.completed, 1);
+        app.remove_download(id, true);
+        let replacement = std::fs::read(&path);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+        assert_eq!(replacement.expect("replacement must survive"), b"new");
+        assert_eq!(app.snapshot().counts.completed, 1);
+        assert!(app.last_error.is_some());
+    }
+
+    #[test]
+    fn http_output_delete_handles_promotion_just_before_cancellation() {
+        for action in ["remove", "pause", "stop"] {
+            let (mut app, id, part) = pending_http_output(action);
+            let dir = part.parent().expect("dir");
+            let final_path = dir.join("test (1).bin");
+            std::fs::write(&final_path, b"data").expect("final");
+            app.event_tx
+                .try_send(TransferEvent::Completed {
+                    id,
+                    http_file_identity: crate::application::LocalFileCleaner::file_identity(
+                        &final_path,
+                        4,
+                    )
+                    .expect("fixture identity"),
+                    final_path: final_path.clone(),
+                    bytes_total: 4,
+                    downloaded_delta: 4,
+                })
+                .expect("completion");
+            match action {
+                "pause" => {
+                    app.pause_one(id);
+                    app.start_task(id);
+                }
+                "stop" => app.stop_one(id),
+                _ => app.remove_download(id, true),
+            }
+            app.tick_background();
+            assert!(app.last_error.is_none(), "{:?}", app.last_error);
+            assert!(!app.has_active_transfers());
+            if action != "remove" {
+                assert_eq!(
+                    app.service.list_downloads()[0].http_output(),
+                    Some(final_path.as_path())
+                );
+                app.remove_download(id, true);
+            }
+            assert!(app.service.list_downloads().is_empty());
+            assert!(!final_path.exists(), "{action}");
+            std::fs::remove_dir(dir).expect("empty directory");
+        }
+    }
+
     #[test]
     fn desktop_app_remove_delete_files_cleans_http_part_and_sidecar() {
         let dir = std::env::temp_dir().join(format!(
@@ -3328,26 +3821,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
 
-        let del_part = dir.join("delete-me.bin.part");
-        let del_segs = dir.join("delete-me.bin.part.segs");
-        let keep_part = dir.join("keep-me.bin.part");
-        std::fs::write(&del_part, b"del").expect("write del part");
-        std::fs::write(&del_segs, b"segs").expect("write del segs");
-        std::fs::write(&keep_part, b"keep").expect("write keep part");
-
-        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
-        app.save_dir = dir.to_string_lossy().into_owned();
-        app.handle_ipc_json(
-            r#"{"cmd":"add_download","input":"https://example.com/delete-me.bin","kind":"http"}"#,
-        );
-        app.handle_ipc_json(
-            r#"{"cmd":"add_download","input":"https://example.com/keep-me.bin","kind":"http"}"#,
-        );
-
+        let mut service = AppService::new(InMemoryStore::new());
+        for _ in 0..2 {
+            let id = service
+                .add_http_download("https://example.com/shared.bin", None)
+                .expect("add");
+            service.start_download_in_dir(id, &dir).expect("start");
+            service.pause_download(id).expect("pause");
+        }
+        let del_part = service.list_downloads()[0]
+            .http_output()
+            .expect("first")
+            .to_path_buf();
+        let keep_part = service.list_downloads()[1]
+            .http_output()
+            .expect("second")
+            .to_path_buf();
+        assert_ne!(del_part, keep_part);
+        let del_segs = del_part.with_extension("part.segs");
+        let tmp = del_part.with_extension("part.segs.tmp");
+        let unrelated = dir.join("shared.bin.part");
+        for path in [&del_part, &del_segs, &tmp, &keep_part, &unrelated] {
+            std::fs::write(path, b"data").expect("write fixture");
+        }
+        let mut app = DesktopApp::new(service);
+        app.save_dir = dir.join("changed").to_string_lossy().into_owned();
         app.remove_download(DownloadId::new(1), true);
         assert!(app.last_error.is_none());
         assert!(!del_part.exists());
         assert!(!del_segs.exists());
+        assert!(!tmp.exists());
+        assert!(unrelated.exists());
 
         app.remove_download(DownloadId::new(2), false);
         assert!(app.last_error.is_none());
@@ -3455,6 +3959,14 @@ mod tests {
         tick_until(&mut app, |app| !app.torrent_adapter_stale);
         assert!(!Arc::ptr_eq(&old, &app.torrent_adapter));
         assert!(!*rx.borrow());
+        app.event_tx
+            .try_send(TransferEvent::Paused {
+                id: http,
+                bytes_done: 0,
+                downloaded_delta: 0,
+                resume_meta: HttpResumeMeta::default(),
+            })
+            .expect("fake HTTP worker shutdown");
         app.shutdown();
         drop(old);
         drop(app);
@@ -3519,6 +4031,7 @@ mod tests {
             .expect("add torrent");
         assert!(service.apply_transfer_event(&TransferEvent::Completed {
             id,
+            http_file_identity: None,
             final_path: PathBuf::from("fixture"),
             bytes_total: 1,
             downloaded_delta: 1,
@@ -3596,6 +4109,7 @@ mod tests {
         app.event_tx
             .try_send(TransferEvent::Completed {
                 id,
+                http_file_identity: None,
                 final_path: "one".into(),
                 bytes_total: 1,
                 downloaded_delta: 1,
@@ -3704,6 +4218,7 @@ mod tests {
             .expect("start completed");
         assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
             id: completed_id,
+            http_file_identity: None,
             final_path: std::path::PathBuf::from("downloads/done.bin"),
             bytes_total: 1024,
             downloaded_delta: 0,
@@ -3759,6 +4274,7 @@ mod tests {
         app.service.start_download(id).expect("start");
         assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
             id,
+            http_file_identity: None,
             final_path: std::path::PathBuf::from("downloads/finished.iso"),
             bytes_total: 2048,
             downloaded_delta: 0,

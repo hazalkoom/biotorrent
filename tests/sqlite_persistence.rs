@@ -159,6 +159,7 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
         }));
         service.apply_transfer_event(&TransferEvent::Completed {
             id,
+            http_file_identity: None,
             final_path: PathBuf::from("downloads/file.bin"),
             bytes_total: 1000,
             downloaded_delta: 500,
@@ -583,7 +584,7 @@ fn concurrent_opens_apply_each_migration_exactly_once() {
         let rows = stmt.query_map([], |row| row.get(0)).expect("query");
         rows.map(|row| row.expect("row")).collect()
     };
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     let sequence_rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
             row.get(0)
@@ -1025,4 +1026,117 @@ fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
     assert_eq!(service.schedules()[0].id, id1);
     assert!(!service.schedules()[0].enabled);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_output_cleanup_after_restart_preserves_collisions_and_changed_directory() {
+    let (dir, db) = temp_db_path("output");
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).expect("mkdir");
+    let original = dir.join("sample.bin");
+    let tracked = dir.join("sample (1).bin");
+    let unrelated = other.join("sample.bin");
+    for file in [&original, &tracked, &unrelated] {
+        std::fs::write(file, b"data").expect("fixture");
+    }
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        let id = app
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        app.start_download(id).expect("start");
+        assert!(
+            app.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                http_file_identity: rustorrent::application::LocalFileCleaner::file_identity(
+                    &tracked, 4
+                )
+                .expect("fixture identity"),
+                final_path: tracked.clone(),
+                bytes_total: 4,
+                downloaded_delta: 4,
+            })
+        );
+        id
+    };
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &other)
+        .expect("delete");
+    assert!(!tracked.exists());
+    for file in [original, unrelated] {
+        assert_eq!(std::fs::read(file).expect("original"), b"data");
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn http_output_cleanup_refuses_legacy_completion_without_a_verified_path() {
+    let (dir, db) = temp_db_path("output-legacy");
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        app.add_http_download("https://example.com/sample.bin", None)
+            .expect("add")
+    };
+    let original = dir.join("sample.bin");
+    std::fs::write(&original, b"keep").expect("fixture");
+    rusqlite::Connection::open(&db)
+        .expect("raw open")
+        .execute("UPDATE downloads SET status = 'Completed'", [])
+        .expect("legacy row");
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    assert!(matches!(
+        app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir),
+        Err(rustorrent::application::AppError::Cleanup(_))
+    ));
+    assert_eq!(std::fs::read(original).expect("read"), b"keep");
+    app.remove_download(id, RemoveMode::KeepFiles)
+        .expect("keep");
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn http_output_preserves_a_different_file_at_the_same_path_after_restart() {
+    let (dir, db) = temp_db_path("replacement");
+    let path = dir.join("sample.bin");
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        let id = app
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        app.start_download(id).expect("start");
+        std::fs::write(&path, b"old").expect("original");
+        assert!(
+            app.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                http_file_identity: rustorrent::application::LocalFileCleaner::file_identity(
+                    &path, 3
+                )
+                .expect("fixture identity"),
+                final_path: path.clone(),
+                bytes_total: 3,
+                downloaded_delta: 3,
+            })
+        );
+        id
+    };
+    std::fs::rename(&path, dir.join("moved")).expect("move");
+    std::fs::write(&path, b"new").expect("replacement");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))
+        .expect("fixed timestamp");
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    assert!(matches!(
+        app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir),
+        Err(rustorrent::application::AppError::Cleanup(_))
+    ));
+    assert_eq!(std::fs::read(path).expect("replacement survives"), b"new");
+    app.remove_download(id, RemoveMode::KeepFiles)
+        .expect("keep");
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }

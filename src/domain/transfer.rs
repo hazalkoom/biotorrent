@@ -47,6 +47,9 @@ pub enum TransferEvent {
         id: DownloadId,
         /// Final non-colliding destination path.
         final_path: PathBuf,
+        /// Opaque identity captured by the HTTP worker at promotion. Absent for torrents
+        /// and files whose identity could not be established for later cleanup.
+        http_file_identity: Option<String>,
         /// Total bytes written to the final file.
         bytes_total: u64,
         /// Final unreported network payload delta in bytes.
