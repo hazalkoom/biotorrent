@@ -140,6 +140,15 @@ pub struct TorrentAdapter {
     upload_disabled: bool,
 }
 
+/// librqbit 9.1 requests a full 16 KiB block at once. Its limiter's burst
+/// capacity is one second of traffic, so a smaller cap rejects that request.
+pub(crate) const MIN_TORRENT_RATE_BPS: u64 = 16 * 1024;
+
+/// Zero and absent caps both mean unlimited.
+pub(crate) fn torrent_rate_too_low(bps: Option<u64>) -> bool {
+    bps.is_some_and(|rate| rate > 0 && rate < MIN_TORRENT_RATE_BPS)
+}
+
 fn to_nonzero_u32(bps: Option<u64>) -> Option<NonZeroU32> {
     let raw = bps?;
     if raw == 0 {
