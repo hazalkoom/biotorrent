@@ -21,8 +21,19 @@ try {
 
     $expected = '@="\"{0}\" \"%1\""' -f $exe.Replace('\', '\\')
     $lines = Get-Content -LiteralPath $reg -Encoding Unicode
-    if (@($lines -eq $expected).Count -ne 2) {
-        throw "Both handlers must quote the extracted executable and its argument."
+    foreach ($handler in 'Rustorrent.Torrent', 'magnet') {
+        $key = "[HKEY_CURRENT_USER\Software\Classes\$handler\shell\open\command]"
+        $inKey = $false
+        $commands = @(foreach ($line in $lines) {
+            if ($line -match '^\[') {
+                $inKey = $line -eq $key
+            } elseif ($inKey -and $line -match '^@=') {
+                $line
+            }
+        })
+        if ($commands.Count -ne 1 -or $commands[0] -ne $expected) {
+            throw "$key must contain one command quoting the extracted executable and its argument."
+        }
     }
 
     Remove-Item -LiteralPath $exe, $reg
