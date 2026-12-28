@@ -48,6 +48,8 @@ Launch `biotorrent` (or `cargo run --release`):
 
 ### Desktop transfer settings
 
+When you stop or remove an active HTTP download, BioTorrent starts the highest-priority queued download that your settings allow. At equal priority, the oldest queued download starts first. With **Delete Files**, the next download can start while the previous worker finishes writing its last checkpoint.
+
 Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.
 
 - **Night Owl** allows transfers from 23:00 to 06:00. Outside that window, transfers are still allowed unless another rule applies.
