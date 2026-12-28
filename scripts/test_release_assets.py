@@ -3,11 +3,15 @@
 
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from textwrap import dedent
+
+if __package__:
+    from .fixture_shell import run_bash
+else:
+    from fixture_shell import run_bash
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
@@ -39,11 +43,11 @@ class ReleaseAssetsTests(unittest.TestCase):
             # PATH can make a profile's command-not-found handler recurse.
             # No credentials or real CLI on PATH. Record each argument separately.
             stub = r'''gh() { printf '%s\n' "$@" >> args; }'''
-            result = subprocess.run(
-                [BASH, "--noprofile", "--norc", "-e", "-c", stub + "\n" + script],
-                cwd=root, stdin=subprocess.DEVNULL,
+            result = run_bash(
+                [BASH, "-e", "-c", stub + "\n" + script],
+                cwd=root,
                 env={"PATH": tmp, "GITHUB_REF_NAME": "v1.2.0", "GITHUB_REPOSITORY": "test/repo"},
-                capture_output=True, text=True, timeout=5,
+                timeout=5,
             )
             args = root / "args"
             return result, args.read_text().splitlines() if args.exists() else []
