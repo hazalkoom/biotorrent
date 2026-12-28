@@ -554,6 +554,17 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn select_download(&mut self, id: Option<DownloadId>) {
+        if self
+            .artwork_picker
+            .as_ref()
+            .is_some_and(|picker| Some(*picker.request) != id)
+        {
+            self.artwork_picker = None;
+        }
+        self.selected_id = id;
+    }
+
     fn apply_command(&mut self, cmd: DesktopCommand) {
         match cmd {
             DesktopCommand::GetState => {}
@@ -575,7 +586,14 @@ impl<S: DownloadStore> DesktopApp<S> {
                     self.save_dir = trimmed.to_owned();
                 }
             }
-            DesktopCommand::Select { id } => self.selected_id = Some(DownloadId::new(id)),
+            DesktopCommand::Select { id } => {
+                let id = DownloadId::new(id);
+                if self.service.list_downloads().iter().any(|d| d.id() == id) {
+                    self.select_download(Some(id));
+                } else {
+                    self.last_error = Some(String::from("Download no longer available."));
+                }
+            }
             DesktopCommand::AddDownload { input, kind } => self.submit_download(&input, &kind),
             DesktopCommand::BrowseTorrent => self.spawn_browse_dialog(),
             DesktopCommand::Start { id } => self.start_task(DownloadId::new(id)),
@@ -758,7 +776,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         match res {
             Ok(id) => {
                 self.sync_artwork_title(id);
-                self.selected_id = Some(id);
+                self.select_download(Some(id));
                 self.last_error = None;
                 self.start_next_queued();
                 self.spawn_artwork_fetch(id, false);
@@ -798,7 +816,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                     .update_download_total(id, Some(summary.selected_bytes));
                 self.torrent_files.insert(id, entries);
                 self.sync_artwork_title(id);
-                self.selected_id = Some(id);
+                self.select_download(Some(id));
                 self.start_next_queued();
                 self.spawn_artwork_fetch(id, false);
             }
@@ -1604,7 +1622,8 @@ impl<S: DownloadStore> DesktopApp<S> {
                     guard.titles.remove(&id);
                 }
                 if self.selected_id == Some(id) {
-                    self.selected_id = self.service.list_downloads().first().map(Download::id);
+                    let next = self.service.list_downloads().first().map(Download::id);
+                    self.select_download(next);
                 }
             }
             Err(err) => self.last_error = Some(err.to_string()),
@@ -3394,6 +3413,82 @@ mod tests {
         assert_eq!(picker.download_id, 2);
         assert_eq!(picker.query, "two");
         assert_eq!(picker.candidates[0].title, "new");
+    }
+
+    #[test]
+    fn artwork_search_expires_on_selection_change_even_if_the_user_switches_back() {
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.handle_ipc_json(r#"{"cmd":"select","id":2}"#);
+        assert_eq!(app.snapshot().selected_id, Some(2));
+        assert!(app.snapshot().artwork_picker.is_none());
+
+        app.handle_ipc_json(r#"{"cmd":"select","id":1}"#);
+        assert!(!app.apply_local_artwork(&late.request, Path::new("")));
+        assert!(!app.apply_artwork_candidates(late));
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_keeps_input_when_selection_does_not_change() {
+        let mut app = artwork_app();
+        let current = artwork_search(&mut app, 1, "edited title", "match");
+        app.handle_ipc_json(r#"{"cmd":"select","id":1}"#);
+        app.handle_ipc_json(r#"{"cmd":"select","id":99}"#);
+        assert!(app.last_error.is_some());
+        app.submit_download("invalid URL", "http");
+        assert_eq!(app.snapshot().selected_id, Some(1));
+        assert!(app.apply_artwork_candidates(current));
+        assert_eq!(app.snapshot().artwork_picker.unwrap().query, "edited title");
+    }
+
+    fn artwork_app_with_full_queue() -> DesktopApp<InMemoryStore> {
+        let mut app = artwork_app();
+        app.auto_fetch_artwork = false;
+        // Occupy the only slot without a worker so newly added downloads stay offline.
+        assert!(app.service.set_max_concurrent(1));
+        let active = DownloadId::new(1);
+        app.service.start_download(active).expect("start");
+        app
+    }
+
+    #[test]
+    fn artwork_search_closes_when_an_added_download_becomes_selected() {
+        let mut app = artwork_app_with_full_queue();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.submit_download("https://example.invalid/three", "http");
+        assert_eq!(app.snapshot().selected_id, Some(3));
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(late));
+    }
+
+    #[test]
+    fn artwork_search_survives_rejected_torrent_selection_until_confirmation() {
+        let mut app = artwork_app_with_full_queue();
+        let late = artwork_search(&mut app, 1, "edited title", "late");
+        app.pending_torrent = Some(PendingTorrentDto {
+            path: "three.torrent".into(),
+            name: "three".into(),
+            info_hash: "11".repeat(20),
+            total_bytes: 1,
+            files: vec![TorrentFileDto {
+                index: 0,
+                relative_path: "sample".into(),
+                length_bytes: 1,
+                done_bytes: 0,
+                selected: true,
+                progress_percent: 0.0,
+                state: "selected".into(),
+            }],
+        });
+        app.confirm_pending_torrent(&[]);
+        assert_eq!(app.snapshot().selected_id, Some(1));
+        assert_eq!(app.snapshot().artwork_picker.unwrap().query, "edited title");
+
+        app.confirm_pending_torrent(&[0]);
+        assert_eq!(app.snapshot().selected_id, Some(3));
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(late));
     }
 
     #[test]
