@@ -801,8 +801,16 @@
     const raw = globalThis.prompt(`${label} limit in KB/s (0 or empty = unlimited):`, "");
     if (raw === null) return;
     const kbps = Number(raw.trim());
-    if (!Number.isFinite(kbps) || kbps < 0) return;
-    send({ cmd: cmdName, bytes_per_sec: kbps === 0 ? null : Math.round(kbps * 1024) });
+    if (kbps === 0) {
+      // Number("1e-999") also returns zero. Only a blank or explicit zero clears the cap.
+      const [significand] = raw.split(/e/i, 1);
+      if (/[1-9]/.test(significand)) return;
+      send({ cmd: cmdName, bytes_per_sec: null });
+      return;
+    }
+    const bytesPerSec = Math.round(kbps * 1024);
+    if (!Number.isSafeInteger(bytesPerSec) || bytesPerSec <= 0) return;
+    send({ cmd: cmdName, bytes_per_sec: bytesPerSec });
   }
 
   function openContextMenu(dl, x, y) {
