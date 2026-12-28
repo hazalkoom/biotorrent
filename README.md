@@ -48,6 +48,8 @@ Launch `biotorrent` (or `cargo run --release`):
 
 ### Desktop transfer settings
 
+Right-click a download and choose **Custom** under either speed limit to set the global cap in KB/s (1 KB = 1024 bytes). BioTorrent rounds to the nearest whole byte per second. Enter zero or leave the prompt blank for unlimited speed. Canceling or entering an invalid value, including a positive rate that rounds to zero or exceeds the safe integer range, keeps the previous cap.
+
 Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.
 
 - **Night Owl** allows transfers from 23:00 to 06:00. Outside that window, transfers are still allowed unless another rule applies.
