@@ -36,6 +36,9 @@ def strip_code_fences(text: str) -> str:
 
 
 def validate_markdown_file(md: Path, root: Path, failures: list[str]) -> int:
+    # Installed packages can reference files that exist only in their upstream repositories.
+    if "node_modules" in md.relative_to(root).parts:
+        return 0
     checked = 0
     resolved_root = root.resolve()
     text = strip_code_fences(md.read_text(encoding="utf-8"))
