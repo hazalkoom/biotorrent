@@ -70,6 +70,10 @@ These jobs can be scheduled; do not burden every small documentation PR with exp
 
 ## 6. Release pipeline
 
+The Linux and Windows packaging scripts stage the `biotorrent` executable reported by the current Cargo build. Both ZIPs, the desktop entry, the registry file and the Windows installer use that staged copy. A custom `CARGO_TARGET_DIR` can contain spaces. Packaging stops before staging if Cargo reports no matching executable, multiple matches, or a missing or empty file.
+
+Run `python3 -m unittest discover -s scripts -p 'test_package_*_target.py'` on Linux with Cargo and PowerShell (`pwsh`) to check both scripts against isolated build directories.
+
 Release is tag-driven and human-approved:
 1. Confirm changelog, version, migration compatibility and release notes.
 2. Run full Linux/Windows test matrix.

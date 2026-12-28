@@ -8,11 +8,32 @@ VERSION="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json
 STAGE="dist/biotorrent-${VERSION}-linux-x86_64"
 ARCHIVE="dist/biotorrent-${VERSION}-linux-x86_64.zip"
 
-cargo build --release --locked --bin biotorrent
+# Cargo configuration can move the executable while a stale default build remains.
+BINARY="$(cargo build --release --locked --bin biotorrent --message-format=json-render-diagnostics | python3 -c '
+import json, os, sys
+
+binary = None
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("reason") != "compiler-artifact":
+        continue
+    target = message["target"]
+    if target["name"] == "biotorrent" and "bin" in target["kind"] and message.get("executable"):
+        if binary is not None:
+            sys.exit("Cargo reported multiple biotorrent executables")
+        binary = message["executable"]
+if not binary:
+    sys.exit("Cargo did not report a biotorrent executable")
+if not os.path.isfile(binary):
+    sys.exit(f"Missing biotorrent executable at {binary}")
+if os.stat(binary).st_size == 0:
+    sys.exit(f"Empty biotorrent executable at {binary}")
+print(binary)
+')"
 
 rm -rf "$STAGE" "$ARCHIVE"
 mkdir -p "$STAGE"
-cp target/release/biotorrent "$STAGE/biotorrent"
+cp "$BINARY" "$STAGE/biotorrent"
 chmod +x "$STAGE/biotorrent"
 cp README.md "$STAGE/README.md"
 "$STAGE/biotorrent" --print-desktop-entry > "$STAGE/biotorrent.desktop"
