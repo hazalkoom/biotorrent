@@ -49,11 +49,12 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
 
-      - name: Run budget script unit tests and JS syntax checks
+      - name: Run budget script unit tests, JS syntax checks and custom speed tests
         if: runner.os == 'Linux'
         run: |
           python3 -m unittest discover -s scripts -p "test_*.py"
           node --check assets/ui/app.js
+          node tests/custom_speed.mjs
           node --check browser-extension/src/background.js
 
       - name: Smoke-test native messaging host and manifest
