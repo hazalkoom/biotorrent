@@ -70,7 +70,10 @@ These jobs can be scheduled; do not burden every small documentation PR with exp
 
 ## 6. Release pipeline
 
-Release is tag-driven and human-approved:
+Releases require human approval and a version tag.
+
+The tag workflow requires one ZIP and a checksum manifest from each of the Linux and Windows packaging jobs. If Inno Setup is available, it also attaches the Windows installer. A ZIP-only Windows build can be published with either changelog notes or generated notes. Run `python3 -B scripts/test_release_assets.py` to exercise the publication step offline with synthetic artifacts and a recording GitHub CLI stub.
+
 1. Confirm changelog, version, migration compatibility and release notes.
 2. Run full Linux/Windows test matrix.
 3. Build release binaries/installers with reproducible configuration.
