@@ -247,6 +247,8 @@
   // These maps contain only mounted nodes. Reordering is reserved for full snapshots.
   const cards = new Map();
   const fileRows = new Map();
+  const downloadsById = new Map();
+  const filesByDownload = new Map();
   let inspected = null;
 
   function reconcile(parent, nodes, items, key, create, patch) {
@@ -1006,6 +1008,21 @@
     document.getElementById("modal-remove").classList.add("hidden");
   }
 
+  function updateContextMenu() {
+    const menu = document.getElementById("context-menu");
+    if (menu.classList.contains("hidden")) return;
+    const dl = downloadsById.get(Number(menu.dataset.downloadId));
+    if (!dl) return closeContextMenu();
+    document.getElementById("ctx-resume").disabled = !["Paused", "Stopped", "Queued", "Failed"].includes(dl.status);
+    document.getElementById("ctx-pause").disabled = !["Downloading", "Checking", "Queued"].includes(dl.status);
+    document.getElementById("ctx-stop").disabled = !canStopDownload(dl);
+    for (const [attribute, value] of [["data-ctx-down", state.rate_limit_bps], ["data-ctx-up", state.upload_limit_bps], ["data-ctx-prio", dl.priority]]) {
+      menu.querySelectorAll(`[${attribute}]`).forEach((button) => {
+        button.classList.toggle("active", button.getAttribute(attribute) === String(value ?? ""));
+      });
+    }
+  }
+
   function closeContextMenu() {
     const menu = document.getElementById("context-menu");
     if (menu) menu.classList.add("hidden");
@@ -1102,6 +1119,7 @@
       ${copyItem}
       <button class="ctx-item danger" role="menuitem" id="ctx-remove">Remove...</button>`;
 
+    menu.dataset.downloadId = dl.id;
     menu.classList.remove("hidden");
     const rect = menu.getBoundingClientRect();
     const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
@@ -1110,17 +1128,17 @@
     menu.style.top = `${top}px`;
 
     document.getElementById("ctx-resume").onclick = () => {
-      if (!canResume) return;
+      if (document.getElementById("ctx-resume").disabled) return;
       send({ cmd: "start", id: dl.id });
       closeContextMenu();
     };
     document.getElementById("ctx-pause").onclick = () => {
-      if (!canPause) return;
+      if (document.getElementById("ctx-pause").disabled) return;
       send({ cmd: "pause", id: dl.id });
       closeContextMenu();
     };
     document.getElementById("ctx-stop").onclick = () => {
-      if (!canStop) return;
+      if (document.getElementById("ctx-stop").disabled) return;
       send({ cmd: "stop", id: dl.id });
       closeContextMenu();
     };
@@ -1243,6 +1261,12 @@
   window.__biotorrentUpdate = function (next) {
     const previous = state;
     state = next;
+    downloadsById.clear();
+    filesByDownload.clear();
+    for (const dl of state.downloads) {
+      downloadsById.set(dl.id, dl);
+      filesByDownload.set(dl.id, new Map((dl.files || []).map((file) => [file.index, file])));
+    }
     if (state.revealed_source_url && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(state.revealed_source_url).catch(() => {});
     }
@@ -1258,6 +1282,40 @@
     renderTorrentModal(previous);
     renderArtworkPicker(previous);
     renderStatusBar();
+    updateContextMenu();
+  };
+
+  window.__biotorrentProgress = function (patch) {
+    if (!state) return send({ cmd: "get_state" });
+    const { downloads, file_updates, active_listen_port, ...metrics } = patch;
+    const previous = state;
+    state = { ...state, ...metrics, connection_config: { ...state.connection_config, active_listen_port } };
+    for (const update of downloads) {
+      const dl = downloadsById.get(update.id);
+      if (!dl) return send({ cmd: "get_state" });
+      // Card summaries intentionally omit unchanged file metadata.
+      const { files, ...summary } = update;
+      Object.assign(dl, summary);
+      const card = cards.get(dl.id);
+      if (card && !document.getElementById("view-downloads").classList.contains("hidden")) patchCard(card, dl);
+      if (inspected?.id === dl.id) patchInspector(document.getElementById("inspector-body"), dl);
+    }
+    for (const update of file_updates) {
+      const file = filesByDownload.get(update.download_id)?.get(update.index);
+      if (!file) return send({ cmd: "get_state" });
+      file.done_bytes = update.done_bytes;
+      file.progress_percent = update.progress_percent;
+      file.state = update.state;
+      const row = fileRows.get(update.index);
+      if (inspected?.id === update.download_id && row) patchFileRow(row, file);
+    }
+    if (inspected) renderInspectorMetrics(document.getElementById("inspector-body"), inspected);
+    renderSidebar();
+    updateBulkActionButtons();
+    if (state.active_section === "settings") renderSettingsView(previous);
+    if (state.active_section === "quota") renderQuotaView(previous);
+    renderStatusBar();
+    updateContextMenu();
   };
 
   function wireStaticControls() {

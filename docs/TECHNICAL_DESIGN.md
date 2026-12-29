@@ -244,3 +244,17 @@ See `DATABASE_DESIGN.md`.
 - No remote request may bypass the application authorization and use-case layer.
 - Every background task has an owner, cancellation path, bounded resources and error reporting.
 - Any exception requires an ADR or a comment documenting the invariant and trade-off.
+
+### Desktop progress delivery
+
+Background transfer ticks send current totals, rate limits, listener status, changed card summaries and changed file progress. Full snapshots remain the command and structural-change path. A WebView baseline records visible IDs and ordering, the selection, scalar card progress and cached torrent sizes. It contains no copied filenames or file lists. Changing the visible list, order, search or selection falls back to a full snapshot.
+
+The controller retains the first replaced file-progress vector for each torrent during a drain and compares it with the final sample. This coalesces intermediate telemetry without copying paths. A nonempty shorter vector resets missing entries consistently with a full snapshot. An empty vector preserves the last sample. Old samples are released on the next drain, and the telemetry channel bounds how many replacements can be retained at once.
+
+The frontend indexes cards by download ID and files by metadata index. Compact updates retain each file's name, size and selection. They patch mounted controls, progress, metrics and graphs without rebuilding form or modal contents. Unchanged artwork URLs are not assigned again. Clean Settings and Quota controls synchronize saved changes while local drafts stay mounted. An unchanged proxy input is omitted from network-policy IPC, null or omission preserves the saved policy, and explicit clearing sends an empty string. Existing proxy validation continues to reject credentials.
+
+The baseline acknowledges only scalar values contained in the submitted snapshot or patch. Worker completion during injection remains visible to the next update. Unknown future status strings discard the baseline and require full delivery.
+
+A failed serialization or WebView injection invalidates the baseline. Delivery retries with a full snapshot, with at most three attempts while idle. Later user commands or transfer events can try again. Routine progress excludes the one-shot source URL. Native WebView evaluation acknowledges submission, so platform smoke tests remain necessary to detect JavaScript execution or layout failures.
+
+The serialization benchmark uses four torrents with 128 files each and 40 speed samples. Its provisional 2 ms ceiling reserves 1% of a 200 ms refresh interval. Membership and totals still scan the download collection. File comparisons scale with newly sampled file vectors and JSON excludes unchanged file metadata and static settings.
