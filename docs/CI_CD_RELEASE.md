@@ -17,17 +17,21 @@ Recommended workflow stages (`.github/workflows/ci.yml` runs on `pull_request`, 
 4. `cargo fmt --all -- --check` (Linux).
 5. `cargo clippy --workspace --all-targets --locked -- -D warnings` (strict lints).
 6. `cargo test --workspace --locked` (covers unit, integration, and doc tests).
-7. `python3 -m unittest discover -s scripts -p "test_*.py"`, `node --check assets/ui/app.js`, `node --check browser-extension/src/background.js`, and `--print-firefox-manifest` / `--native-host` smoke checks.
+7. `python3 -m unittest discover -s scripts -p "test_*.py"` and `--print-firefox-manifest` / `--native-host` smoke checks.
 8. `cargo build --workspace --locked` on Linux, Windows, and macOS.
 9. Build docs with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
 10. Validate project markdown (`python3 scripts/validate-docs.py`) and static architecture budgets (`python3 scripts/check-budgets.py static`).
 11. **Benchmark budget gate:** `cargo bench --bench core_benchmarks --locked -- --json > bench-results.json` followed by `python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md` (no `tee` pipeline masking failures; raw JSON + summary archived as artifacts).
 12. **Coverage baseline:** `cargo llvm-cov --workspace --locked --lcov --output-path lcov.info` with a minimum `50.0%` line-coverage floor.
 
-Reproduce locally:
+The separate **WebView DOM tests** job on Ubuntu checks JavaScript syntax for the desktop and browser extension, installs the locked test dependencies, then runs `bash scripts/dev.sh ui`. The local `all` command includes the [DOM suite](TESTING_STRATEGY.md#gui-component-tests). Run the syntax checks separately to reproduce CI.
+
 ```bash
 cargo fmt --all -- --check
 python3 -m unittest discover -s scripts -p "test_*.py"
+node --check assets/ui/app.js
+node --check browser-extension/src/background.js
+npm --prefix tests/ui ci --ignore-scripts
 bash scripts/dev.sh all
 bash scripts/dev.sh budgets
 ```

@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ui-tests:
+    name: WebView DOM tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.4'
+          package-manager-cache: false
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check assets/ui/app.js
+          node --check browser-extension/src/background.js
+
+      - name: Install UI test dependencies
+        run: npm --prefix tests/ui ci --ignore-scripts
+
+      - name: Run WebView DOM tests
+        run: bash scripts/dev.sh ui
+
   quality-and-tests:
     name: Quality & Tests (${{ matrix.os }})
     strategy:
@@ -49,14 +75,9 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
 
-      - name: Run script and WebView DOM tests and JavaScript syntax checks
+      - name: Run script unit tests
         if: runner.os == 'Linux'
-        run: |
-          python3 -m unittest discover -s scripts -p "test_*.py"
-          node --check assets/ui/app.js
-          npm --prefix tests/ui ci --ignore-scripts
-          npm --prefix tests/ui test
-          node --check browser-extension/src/background.js
+        run: python3 -m unittest discover -s scripts -p "test_*.py"
 
       - name: Smoke-test native messaging host and manifest
         if: runner.os == 'Linux'

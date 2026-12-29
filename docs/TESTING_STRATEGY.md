@@ -35,12 +35,16 @@ Use temporary directories and local-only fixtures:
 
 The DOM suite has a 60-second aggregate deadline, including dependency loading, and a shared 15-second timeout for each case. Each case creates and closes its own window. The aggregate allowance covers filesystem startup latency while preserving the individual case limit.
 
-Use `UiBridge` / `DesktopApp` IPC snapshot tests and `node --check` to verify accessible labels and user interactions:
-- Adding a URL/torrent.
-- Changing tabs/screens.
-- Pause/resume/remove confirmation.
-- Settings and quota controls.
-- Keyboard navigation and theme behavior.
+Rust tests cover `DesktopApp` snapshots and command handling. The `node:test` suite in `tests/ui/` checks rendered content and the commands that user actions send. Run it from the repository root using the [development instructions](../README.md#development--testing).
+
+Each test opens `assets/ui/index.html` in jsdom and executes the bundled `assets/ui/app.js`. The harness feeds synthetic desktop snapshots to `window.__biotorrentUpdate` and records commands sent through `window.ipc.postMessage`. Deliver successive snapshots synchronously to simulate the desktop's 200 ms updates without sleeps or real transfers.
+
+- Check the card and inspector together when a transfer changes state. Checking shows checksum progress and disables Stop. Seeding shows only the upload rate. Finished hides transfer rates and ETA.
+- Exercise bulk actions, removal confirmation, the context menu, keyboard shortcuts, torrent file selection and the artwork picker. Assert the target ID and payload for each command and check that disabled actions send nothing.
+- Advance progress while editing Settings, Quota, search and open dialogs. Verify that focus, text selection, unsaved choices and file list scroll positions survive.
+- Check that saving an unrelated network setting omits the proxy URL. Only a valid replacement or an explicit clear should send a proxy value. A display mask must never be submitted.
+
+Use native smoke tests for visual layout, real scrolling, accessible labels, platform shortcuts and theme behavior.
 
 Use visual snapshots for stable high-value layouts only. Review every changed snapshot; never update snapshots blindly just to make tests pass.
 
@@ -100,7 +104,8 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 - `cargo test` initially; `cargo-nextest` for faster/reliable orchestration when the test suite grows. Nextest does not run doctests; run `cargo test --doc` separately.
 - `tempfile` for isolated filesystem tests.
 - `proptest` for properties.
-- `UiBridge` / `DesktopApp` IPC tests for WebView (`tao` + `wry`) interaction and state snapshots.
+- `DesktopApp` IPC tests for command handling and state snapshots.
+- `bash scripts/dev.sh ui` for DOM tests. The combined `bash scripts/dev.sh all` check runs them too.
 - `cargo-llvm-cov` for coverage reports.
 - `cargo-mutants` for mutation testing of high-risk pure logic.
 - `cargo-fuzz` for parser and boundary fuzzing on supported Unix-like CI/nightly jobs.
