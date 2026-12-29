@@ -29,6 +29,10 @@ cargo() {
         'bench --bench') return "${BENCH:-0}" ;;
     esac
 }
+npm() {
+    echo "npm $*" >&2
+    return "${NPM:-0}"
+}
 python3() {
     echo "python3 $*" >&2
     case "${2:-}" in
@@ -59,6 +63,19 @@ class DevScriptTests(unittest.TestCase):
         else:
             self.assertIn("[PASS] Completed:", result.stdout)
         return result.stderr
+
+    def test_ui_command_reports_success_and_preserves_failure(self):
+        log = self.run_dev("ui", 0)
+        self.assertIn("npm --prefix tests/ui test", log)
+        self.assertNotIn("cargo", log)
+        self.run_dev("ui", 23, NPM="23")
+        self.run_dev("ui", 127, NPM="127")
+
+    def test_ui_failure_stops_all_before_documentation(self):
+        log = self.run_dev("all", 24, NPM="24")
+        self.assertIn("cargo test --doc --workspace", log)
+        self.assertIn("npm --prefix tests/ui test", log)
+        self.assertNotIn("cargo doc", log)
 
     def test_nextest_failure_stops_test_and_all(self):
         for command in ("test", "all"):
