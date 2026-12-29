@@ -10,6 +10,11 @@ import unittest
 from pathlib import Path
 from textwrap import dedent
 
+if __package__:
+    from .fixture_shell import run_bash
+else:
+    from fixture_shell import run_bash
+
 
 def executable(path: Path, commands: str) -> None:
     path.write_text("#!/bin/sh\nset -eu\n" + dedent(commands) + "\n", encoding="utf-8")
@@ -62,24 +67,21 @@ class LinuxInstallerTests(unittest.TestCase):
             "HOME": str(self.home),
             "HOOKS": str(self.hooks),
         }
-        subprocess.run(
-            ["bash", "scripts/package-linux.sh"],
+        result = run_bash(
+            [shutil.which("bash"), "scripts/package-linux.sh"],
             cwd=self.root,
             env=self.env,
             timeout=10,
-            check=True,
-            stdout=subprocess.DEVNULL,
         )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.installer = self.root / "dist/biotorrent-1.0-linux-x86_64/install-linux.sh"
 
     def install(self, **overrides: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [self.installer],
+        return run_bash(
+            [shutil.which("bash"), str(self.installer)],
             cwd=self.root,
             env={**self.env, **overrides},
             timeout=10,
-            capture_output=True,
-            text=True,
         )
 
     def test_launcher_preserves_installed_path_and_url_argument(self) -> None:
