@@ -107,3 +107,11 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 ## 6. Merge gates
 
 At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs build, dependency/security checks. Feature PRs affecting platform code must compile/test on both Linux and Windows. Release candidates must pass cross-platform smoke tests and manual review of file association, tray, notifications, installer/uninstaller and browser native messaging where included.
+
+### WebView progress regressions
+
+Install the locked development-only DOM packages with `npm --prefix tests/ui ci --ignore-scripts` and run `npm --prefix tests/ui test`. The node:test suite executes the embedded frontend against jsdom with external resource loading disabled. Repeated full snapshots and compact progress patches exercise drafts, focus, cursor selection, file scrolling, stable controls, proxy saves, listener transitions and one-shot clipboard behavior. The tests use synthetic data and close each window after execution. jsdom does not verify native WebView layout, OS focus behavior or real network transfers.
+
+Rust tests in `ui::gui::live_updates` compare compact metrics with full snapshots, coalesce sparse file samples, exercise terminal and visibility changes, and force delivery failure and recovery. The baseline retains scalar metadata and a single replaced progress vector per sampled torrent during a drain. Local checks run one build job with 4 GiB RAM, 256 MiB swap and 96 tasks. The DOM and script checks run with 1 GiB RAM, no swap and 64 tasks. These are local investigation limits, not application requirements.
+
+Run `cargo bench --locked --bench core_benchmarks -- --json` and feed its JSON into `python3 scripts/check-budgets.py bench --input <file>`. The full desktop snapshot workload covers 512 file entries. The provisional 2 ms ceiling needs continued CI calibration. Linux and Windows native smoke tests must still check focus, menus, file scrolling, clipboard handling and graphics during a local synthetic transfer.
