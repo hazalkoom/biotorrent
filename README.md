@@ -91,8 +91,16 @@ See [browser-extension/README.md](browser-extension/README.md) for Firefox and C
 
 ## Development & Testing
 
+The `ui` and `all` checks need Node.js and npm. CI uses Node.js 22.23.4. You can build and run BioTorrent without either tool.
+
 ```bash
-# Run formatting, Clippy, check, unit + integration + doc tests, rustdoc, and link validation
+# From the repository root, install once and repeat when the UI lockfile changes
+npm --prefix tests/ui ci --ignore-scripts
+
+# Run the WebView DOM tests alone
+bash scripts/dev.sh ui
+
+# Run formatting, Clippy, cargo check, Rust and UI tests, rustdoc, static budgets and link validation
 bash scripts/dev.sh all
 
 # Run core performance benchmarks

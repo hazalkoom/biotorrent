@@ -55,13 +55,17 @@ Commands:
   fmt       Check formatting
   lint      Run Clippy with warnings denied
   test      Run tests (nextest if installed, otherwise cargo test)
+  ui        Run WebView DOM tests
   bench     Run performance benchmarks (core_benchmarks)
   budgets   Run static architecture checks and benchmark ns/op ceiling gates
   docs      Build rustdoc without dependencies
   check     Run cargo check for all workspace targets
   security  Run cargo-audit and cargo-deny (both required)
   deps      Check for unused dependencies (cargo-machete)
-  all       Run fmt, lint, check, tests, docs and docs validation
+  all       Run fmt, lint, check, Rust and UI tests, docs and docs validation
+
+Before ui or all, install the UI test dependencies from the repository root.
+  npm --prefix tests/ui ci --ignore-scripts
 USAGE
 }
 
@@ -91,6 +95,10 @@ run_tests() {
     fi
 }
 
+run_ui_tests() {
+    run_step "WebView DOM tests" npm --prefix tests/ui test
+}
+
 run_docs() {
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 }
@@ -117,6 +125,9 @@ case "$cmd" in
     test)
         need_cargo
         run_step "Workspace & doc tests" run_tests
+        ;;
+    ui)
+        run_ui_tests
         ;;
     bench)
         need_cargo
@@ -152,6 +163,7 @@ case "$cmd" in
         run_step "Clippy lint" run_lint
         run_step "Cargo check" cargo check --workspace --all-targets
         run_step "Workspace & doc tests" run_tests
+        run_ui_tests
         run_step "Rustdoc build" run_docs
         run_step "Static architecture budgets" python3 scripts/check-budgets.py static
         run_step "Documentation link validation" python3 scripts/validate-docs.py
