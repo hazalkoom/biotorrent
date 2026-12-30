@@ -756,8 +756,8 @@ impl<S: DownloadStore> AppService<S> {
             TransferEvent::Paused {
                 id,
                 bytes_done,
+                resume_meta,
                 downloaded_delta,
-                ..
             } => {
                 let Some(dl) = self.store.get_mut(*id) else {
                     return false;
@@ -766,6 +766,7 @@ impl<S: DownloadStore> AppService<S> {
                 if !dl.acknowledge_pause(*bytes_done) {
                     return false;
                 }
+                dl.record_http_total(resume_meta.expected_total);
                 if *downloaded_delta > 0 {
                     self.quota
                         .record(kind, TrafficDirection::Download, *downloaded_delta);
@@ -1496,6 +1497,32 @@ mod tests {
     }
 
     #[test]
+    fn pause_before_first_progress_records_only_http_totals() {
+        for kind in [DownloadKind::Http, DownloadKind::Torrent] {
+            let mut service = AppService::new(TestStore::default());
+            let id = service.add_download("file.bin", kind).expect("add");
+            service.start_download(id).expect("start");
+            let paused = TransferEvent::Paused {
+                id,
+                bytes_done: 256,
+                resume_meta: HttpResumeMeta {
+                    expected_total: Some(1024),
+                    ..HttpResumeMeta::default()
+                },
+                downloaded_delta: 0,
+            };
+            assert!(service.apply_transfer_event(&paused));
+            let dl = &service.list_downloads()[0];
+            assert_eq!(dl.status(), DownloadStatus::Paused);
+            assert_eq!(dl.bytes_done(), 256);
+            assert_eq!(
+                dl.bytes_total(),
+                (kind == DownloadKind::Http).then_some(1024)
+            );
+        }
+    }
+
+    #[test]
     fn late_transfer_events_do_not_overwrite_settled_statuses_or_quota() {
         use std::path::PathBuf;
 
@@ -1535,10 +1562,13 @@ mod tests {
             bytes_total: 1000,
             downloaded_delta: 800,
         };
-        let late_paused = TransferEvent::Paused {
+        let late_paused = |expected_total| TransferEvent::Paused {
             id,
             bytes_done: 500,
-            resume_meta: HttpResumeMeta::default(),
+            resume_meta: HttpResumeMeta {
+                expected_total,
+                ..HttpResumeMeta::default()
+            },
             downloaded_delta: 300,
         };
 
@@ -1553,9 +1583,10 @@ mod tests {
         assert_eq!(service.quota().total_bytes(), 200);
 
         // Worker confirmation of Pause records the final flushed delta without leaving Paused.
-        assert!(service.apply_transfer_event(&late_paused));
+        assert!(service.apply_transfer_event(&late_paused(None)));
         assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Paused);
         assert_eq!(service.list_downloads()[0].bytes_done(), 500);
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1000));
         assert_eq!(service.quota().total_bytes(), 500);
 
         // After Stop, Failed, and Completed: all late events are dropped.
@@ -1582,11 +1613,12 @@ mod tests {
             let before_bytes = service.list_downloads()[0].bytes_done();
             let before_quota = service.quota().total_bytes();
             assert!(!service.apply_transfer_event(&late_progress));
-            assert!(!service.apply_transfer_event(&late_paused));
+            assert!(!service.apply_transfer_event(&late_paused(Some(2000))));
             assert!(!service.apply_transfer_event(&late_completed));
             assert!(!service.apply_transfer_event(&late_failed));
             assert_eq!(service.list_downloads()[0].status(), expected);
             assert_eq!(service.list_downloads()[0].bytes_done(), before_bytes);
+            assert_eq!(service.list_downloads()[0].bytes_total(), Some(1000));
             assert_eq!(service.quota().total_bytes(), before_quota);
         }
     }

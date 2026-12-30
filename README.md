@@ -25,8 +25,9 @@ Open the [GitHub Releases](https://github.com/hazalkoom/biotorrent/releases) pag
   Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. It installs `biotorrent.exe` into `Program Files\BioTorrent`, adds a Start Menu shortcut, and registers `.torrent` and `magnet:` handlers cleanly.
 - **Windows 10/11 (Portable `.zip`):**
   Download `biotorrent-<version>-windows-x86_64.zip`, extract, and double-click `biotorrent.exe`.
+  To register `.torrent` files and `magnet:` links for your Windows account, open PowerShell in the extracted folder and run `.\generate-handlers.ps1`. Review the generated `register-handlers.reg` in a text editor, then double-click it to import. If you move the folder, regenerate and import the file again.
 - **Linux (Fedora / x86-64 `.zip`):**
-  Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent` (or run `./install-linux.sh` inside the folder to install `~/.local/bin/biotorrent` and the desktop menu shortcut).
+  Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent`. To install for the current user, run `./install-linux.sh` inside the extracted folder. It copies the executable to `~/.local/bin/biotorrent` and writes the launcher to `$XDG_DATA_HOME/applications/biotorrent.desktop`. If `XDG_DATA_HOME` is unset, empty, or relative, the installer uses `~/.local/share`. It also tries to set BioTorrent as the default handler for `.torrent` files and magnet links.
 
 ### Build from Source
 Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C build tools.
@@ -46,13 +47,19 @@ Launch `biotorrent` (or `cargo run --release`):
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
+You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
+
 ### Desktop transfer settings
+
+Right-click a download and choose **Custom** under either speed limit to set the global cap in KB/s (1 KB = 1024 bytes). BioTorrent rounds to the nearest whole byte per second. Enter zero or leave the prompt blank for unlimited speed. Canceling or entering an invalid value, including a positive rate that rounds to zero or exceeds the safe integer range, keeps the previous cap.
 
 Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.
 
 - **Night Owl** allows transfers from 23:00 to 06:00. Outside that window, transfers are still allowed unless another rule applies.
 - **Work Hours** caps downloads at 500 KiB/s from 09:00 to 17:00. A stricter personal limit still applies. When the window ends, BioTorrent restores your latest saved limits.
 - **Evening Peak** pauses active transfers and blocks starts from 19:00 to 23:00. Use **Resume** or **Resume All** after the window ends to restart paused downloads.
+
+HTTP downloads can use caps below **16 KiB/s**. A positive download cap below that threshold pauses queued and active torrents. The same minimum applies to upload caps when torrent uploading is enabled. Only the upload cap affects seeders. If seeding stops, the download stays **Completed**. Raise the relevant cap to at least **16 KiB/s**, choose **Unlimited**, or wait for the schedule to change, then resume paused torrents.
 
 The monthly quota counts downloaded and uploaded payload, including torrent seeding. Your provider may also count protocol overhead. With auto-pause enabled, reaching the limit pauses transfers and blocks new starts. Choose **Reset Counters** at the start of your billing period. Counters survive restarts and do not reset automatically.
 
@@ -88,12 +95,25 @@ See [browser-extension/README.md](browser-extension/README.md) for Firefox and C
 
 ## Development & Testing
 
+The `ui` and `all` checks need Node.js and npm. CI uses Node.js 22.23.4. You can build and run BioTorrent without either tool.
+
 ```bash
-# Run formatting, Clippy, check, unit + integration + doc tests, rustdoc, and link validation
+# From the repository root, install once and repeat when the UI lockfile changes
+npm --prefix tests/ui ci --ignore-scripts
+
+# Run the WebView DOM tests alone
+bash scripts/dev.sh ui
+
+# Run formatting, Clippy, cargo check, Rust and UI tests, rustdoc, static budgets and link validation
 bash scripts/dev.sh all
 
 # Run core performance benchmarks
 bash scripts/dev.sh bench
+
+# Run frontend and browser-extension tests with JavaScript coverage
+mkdir -p coverage
+npm --prefix tests/ui ci --ignore-scripts
+npm --prefix tests/ui run coverage
 ```
 
 ### Architecture & Documentation

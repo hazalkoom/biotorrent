@@ -1,8 +1,8 @@
-//! Single-stream HTTP/HTTPS download adapter with validated `Range` resume.
+//! HTTP/HTTPS download adapter with segmented transfers and validated `Range` resume.
 //!
 //! Safety & correctness invariants:
 //! - Only `http` and `https` URLs are accepted.
-//! - Payloads stream directly to a `<filename>.part` file (never buffered in RAM).
+//! - Payloads stream directly to a `.part` file (never buffered in RAM).
 //! - Resume sends `Range` + `If-Range` only when a validator (`ETag` or `Last-Modified`) is known.
 //! - If the server returns `200 OK` (range ignored / validator changed), `.part` is truncated and
 //!   restarted from byte 0 so incompatible bytes are never appended.
@@ -20,7 +20,7 @@ use reqwest::header::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::fs::{self, OpenOptions};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::{Mutex, mpsc, watch};
 use url::Url;
 
@@ -194,6 +194,35 @@ impl HttpDownloader {
         save_dir: &Path,
         suggested_name: &str,
         resume_meta: HttpResumeMeta,
+        cancel_rx: watch::Receiver<bool>,
+        rate_limit_rx: Option<watch::Receiver<Option<u64>>>,
+        events_tx: mpsc::Sender<TransferEvent>,
+    ) -> TransferEvent {
+        self.download_to_part(
+            id,
+            url,
+            save_dir,
+            None,
+            suggested_name,
+            resume_meta,
+            cancel_rx,
+            rate_limit_rx,
+            events_tx,
+        )
+        .await
+    }
+
+    /// The desktop supplies its persisted per-task partial. The CLI uses a shared display name
+    /// and cannot assume that arbitrary neighboring files belong to this transfer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn download_to_part(
+        &self,
+        id: DownloadId,
+        url: &str,
+        save_dir: &Path,
+        owned_part: Option<&Path>,
+        suggested_name: &str,
+        resume_meta: HttpResumeMeta,
         mut cancel_rx: watch::Receiver<bool>,
         rate_limit_rx: Option<watch::Receiver<Option<u64>>>,
         events_tx: mpsc::Sender<TransferEvent>,
@@ -203,6 +232,7 @@ impl HttpDownloader {
                 id,
                 url,
                 save_dir,
+                owned_part,
                 suggested_name,
                 resume_meta,
                 &mut cancel_rx,
@@ -220,6 +250,7 @@ impl HttpDownloader {
         id: DownloadId,
         url: &str,
         save_dir: &Path,
+        owned_part: Option<&Path>,
         suggested_name: &str,
         resume_meta: HttpResumeMeta,
         cancel_rx: &mut watch::Receiver<bool>,
@@ -250,21 +281,25 @@ impl HttpDownloader {
         }
 
         let safe_name = sanitize_filename(suggested_name);
-        let part_path = save_dir.join(format!("{safe_name}.part"));
-        let sidecar_path = save_dir.join(format!("{safe_name}.part.segs"));
+        let default_part = save_dir.join(format!("{safe_name}.part"));
+        let part_path = owned_part.unwrap_or(&default_part);
+        let sidecar_path = part_path.with_extension("part.segs");
         let mut current_meta = resume_meta;
-        let has_part = fs::metadata(&part_path).await.is_ok_and(|m| m.len() > 0);
-        let has_sidecar = sidecar_path.exists();
+        let part_len = partial_file_len(part_path).await;
+        let has_part = part_len.is_some_and(|len| len > 0);
+        let mut pending_sidecar =
+            PendingSidecar::inspect(&sidecar_path, part_len, owned_part.is_some()).await;
         let has_validator = current_meta.etag.is_some() || current_meta.last_modified.is_some();
         let mut initial_response: Option<reqwest::Response> = None;
 
-        if self.config.connections > 1 && (has_sidecar || !(has_part && has_validator)) {
+        if self.config.connections > 1
+            && (pending_sidecar.is_some() || !(has_part && has_validator))
+        {
             match self.probe_range_support(&parsed, cancel_rx).await {
                 ProbeOutcome::Canceled => {
-                    let flushed = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
                     return TransferEvent::Paused {
                         id,
-                        bytes_done: flushed,
+                        bytes_done: saved_progress(part_path, pending_sidecar.as_ref()).await,
                         resume_meta: current_meta,
                         downloaded_delta: 0,
                     };
@@ -278,9 +313,10 @@ impl HttpDownloader {
                             &parsed,
                             save_dir,
                             &safe_name,
-                            &part_path,
+                            part_path,
                             &sidecar_path,
-                            probe,
+                            pending_sidecar.and_then(|pending| pending.checkpoint),
+                            &probe,
                             &mut current_meta,
                             cancel_rx,
                             rate_limit_rx,
@@ -289,10 +325,11 @@ impl HttpDownloader {
                         .await
                     {
                         SegmentRunOutcome::Terminal(ev) => return ev,
-                        SegmentRunOutcome::FallbackSingleStream => {
-                            let _ = fs::remove_file(&sidecar_path).await;
-                            let _ = fs::remove_file(&part_path).await;
-                            current_meta = HttpResumeMeta::default();
+                        SegmentRunOutcome::FallbackSingleStream(checkpoint) => {
+                            pending_sidecar = Some(PendingSidecar {
+                                cleanup: Some(&sidecar_path),
+                                checkpoint: Some(checkpoint),
+                            });
                         }
                     }
                 }
@@ -313,7 +350,8 @@ impl HttpDownloader {
                     &parsed,
                     save_dir,
                     &safe_name,
-                    &part_path,
+                    part_path,
+                    &mut pending_sidecar,
                     &mut current_meta,
                     &mut unreported_downloaded,
                     initial_response.take(),
@@ -331,10 +369,9 @@ impl HttpDownloader {
                     let delay = retry_delay(attempt, self.config.retry_base_delay, retry_after);
                     attempt = attempt.saturating_add(1);
                     if sleep_cancelable(delay, cancel_rx).await {
-                        let flushed = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
                         return TransferEvent::Paused {
                             id,
-                            bytes_done: flushed,
+                            bytes_done: saved_progress(part_path, pending_sidecar.as_ref()).await,
                             resume_meta: current_meta,
                             downloaded_delta: unreported_downloaded,
                         };
@@ -352,6 +389,7 @@ impl HttpDownloader {
         save_dir: &Path,
         safe_name: &str,
         part_path: &Path,
+        pending_sidecar: &mut Option<PendingSidecar<'_>>,
         resume_meta: &mut HttpResumeMeta,
         unreported_downloaded: &mut u64,
         preopened_response: Option<reqwest::Response>,
@@ -359,12 +397,19 @@ impl HttpDownloader {
         rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
         events_tx: &mpsc::Sender<TransferEvent>,
     ) -> AttemptOutcome {
-        let existing_len = fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0);
+        // A preallocated segmented file can contain gaps even when it has its final length.
+        let bytes_done = saved_progress(part_path, pending_sidecar.as_ref()).await;
+        let existing_len = if pending_sidecar.is_some() {
+            0
+        } else {
+            bytes_done
+        };
         let (response, attempted_resume) = match self
             .open_single_stream_response(
                 id,
                 parsed,
                 existing_len,
+                bytes_done,
                 resume_meta,
                 *unreported_downloaded,
                 preopened_response,
@@ -382,6 +427,26 @@ impl HttpDownloader {
                 Err(outcome) => return outcome,
             };
 
+        if pending_sidecar.is_some() && response.status() != StatusCode::OK {
+            return AttemptOutcome::Terminal(TransferEvent::Failed {
+                id,
+                error: format!(
+                    "cannot restart segmented download with HTTP {}",
+                    response.status()
+                ),
+            });
+        }
+        let cleanup = pending_sidecar.as_ref().and_then(|pending| pending.cleanup);
+        let file = match open_single_stream_file(part_path, append_mode, cleanup).await {
+            Ok(file) => file,
+            Err(error) => return AttemptOutcome::Terminal(TransferEvent::Failed { id, error }),
+        };
+        *pending_sidecar = None;
+        // A fresh response may represent different content, even if it omits validators.
+        if !append_mode {
+            *resume_meta = HttpResumeMeta::default();
+        }
+
         let resp_etag = header_str(response.headers(), ETAG);
         let resp_last_mod = header_str(response.headers(), LAST_MODIFIED);
         *resume_meta = HttpResumeMeta {
@@ -394,8 +459,7 @@ impl HttpDownloader {
             .stream_single_stream_body(
                 id,
                 response,
-                part_path,
-                append_mode,
+                file,
                 initial_done,
                 expected_total,
                 resume_meta,
@@ -428,6 +492,7 @@ impl HttpDownloader {
         id: DownloadId,
         parsed: &Url,
         existing_len: u64,
+        bytes_done: u64,
         resume_meta: &HttpResumeMeta,
         unreported_downloaded: u64,
         preopened_response: Option<reqwest::Response>,
@@ -454,7 +519,7 @@ impl HttpDownloader {
                 SendOutcome::Canceled => {
                     return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                         id,
-                        bytes_done: existing_len,
+                        bytes_done,
                         resume_meta: resume_meta.clone(),
                         downloaded_delta: unreported_downloaded,
                     }));
@@ -499,8 +564,7 @@ impl HttpDownloader {
         &self,
         id: DownloadId,
         mut response: reqwest::Response,
-        part_path: &Path,
-        append_mode: bool,
+        raw_file: fs::File,
         mut bytes_done: u64,
         expected_total: Option<u64>,
         resume_meta: &HttpResumeMeta,
@@ -509,19 +573,6 @@ impl HttpDownloader {
         rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
         events_tx: &mpsc::Sender<TransferEvent>,
     ) -> Result<u64, AttemptOutcome> {
-        let raw_file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append_mode)
-            .truncate(!append_mode)
-            .open(part_path)
-            .await
-            .map_err(|err| {
-                AttemptOutcome::Terminal(TransferEvent::Failed {
-                    id,
-                    error: format!("failed to open .part file: {err}"),
-                })
-            })?;
         let mut file = BufWriter::with_capacity(SINGLE_STREAM_BUF_BYTES, raw_file);
         let mut last_tick = Instant::now();
         let mut last_flush = Instant::now();
@@ -533,7 +584,7 @@ impl HttpDownloader {
             let chunk =
                 match read_next_chunk(&mut response, self.config.stall_timeout, cancel_rx).await {
                     ChunkStep::Canceled => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                             id,
                             bytes_done,
@@ -542,7 +593,7 @@ impl HttpDownloader {
                         }));
                     }
                     ChunkStep::Stalled => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!(
                                 "download stalled for {}s without receiving data",
@@ -552,7 +603,7 @@ impl HttpDownloader {
                         });
                     }
                     ChunkStep::StreamErr(err) => {
-                        let _ = file.flush().await;
+                        flush_single_stream(&mut file, id).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!("stream interrupted: {err}"),
                             retry_after: None,
@@ -574,17 +625,12 @@ impl HttpDownloader {
             *unreported_downloaded = unreported_downloaded.saturating_add(len);
 
             if last_flush.elapsed() >= FLUSH_INTERVAL {
-                file.flush().await.map_err(|err| {
-                    AttemptOutcome::Terminal(TransferEvent::Failed {
-                        id,
-                        error: format!("disk flush failed: {err}"),
-                    })
-                })?;
+                flush_single_stream(&mut file, id).await?;
                 last_flush = Instant::now();
             }
 
             if pace_chunk(len, &pacer, rate_limit_rx.as_mut(), cancel_rx).await {
-                let _ = file.flush().await;
+                flush_single_stream(&mut file, id).await?;
                 return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                     id,
                     bytes_done,
@@ -604,14 +650,21 @@ impl HttpDownloader {
             );
         }
 
-        file.flush().await.map_err(|err| {
-            AttemptOutcome::Terminal(TransferEvent::Failed {
-                id,
-                error: format!("failed to flush file: {err}"),
-            })
-        })?;
+        flush_single_stream(&mut file, id).await?;
         Ok(bytes_done)
     }
+}
+
+async fn flush_single_stream(
+    file: &mut BufWriter<fs::File>,
+    id: DownloadId,
+) -> Result<(), AttemptOutcome> {
+    file.flush().await.map_err(|err| {
+        AttemptOutcome::Terminal(TransferEvent::Failed {
+            id,
+            error: format!("disk flush failed: {err}"),
+        })
+    })
 }
 
 enum ChunkStep<T> {
@@ -691,6 +744,40 @@ fn resolve_single_stream_plan(
     Ok((false, 0, content_len))
 }
 
+async fn open_single_stream_file(
+    part_path: &Path,
+    append_mode: bool,
+    pending_sidecar: Option<&Path>,
+) -> Result<fs::File, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append_mode)
+        .truncate(!append_mode && pending_sidecar.is_none())
+        .open(part_path)
+        .await
+        .map_err(|err| format!("failed to open .part file: {err}"))?;
+    if let Some(sidecar) = pending_sidecar {
+        // A crash before truncation must leave a marker that the preallocation has gaps.
+        // Only the main sidecar is eligible for offset reuse, never the temporary file.
+        let tmp = sidecar.with_extension("segs.tmp");
+        if sidecar.is_dir() || tmp.is_dir() {
+            return Err(String::from("a directory blocks segment metadata cleanup"));
+        }
+        if let Err(err) = fs::rename(sidecar, &tmp).await
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("failed to retire segment metadata: {err}"));
+        }
+        file.set_len(0)
+            .await
+            .map_err(|err| format!("failed to truncate .part file: {err}"))?;
+        fs::remove_file(tmp)
+            .await
+            .map_err(|err| format!("failed to delete obsolete segment metadata: {err}"))?;
+    }
+    Ok(file)
+}
 fn emit_single_stream_progress(
     id: DownloadId,
     bytes_done: u64,
@@ -816,7 +903,7 @@ struct RangeProbe {
 
 enum SegmentRunOutcome {
     Terminal(TransferEvent),
-    FallbackSingleStream,
+    FallbackSingleStream(SegmentSidecar),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -834,11 +921,105 @@ struct SegmentRecord {
     next_offset: u64,
 }
 
+// Even a damaged marker prevents a contiguous resume. Only a full-size partial and a
+// committed, structurally valid checkpoint can establish previous progress.
+struct PendingSidecar<'a> {
+    cleanup: Option<&'a Path>,
+    checkpoint: Option<SegmentSidecar>,
+}
+
+impl<'a> PendingSidecar<'a> {
+    async fn inspect(path: &'a Path, part_len: Option<u64>, owned: bool) -> Option<Self> {
+        let tmp = path.with_extension("segs.tmp");
+        let committed = path.exists();
+        if !committed && !tmp.exists() {
+            return None;
+        }
+        // A valid temporary checkpoint may be the retired main file after a crash.
+        // It establishes provenance for cleanup only, never offsets for resumption.
+        let marker = if part_len.is_some() {
+            read_checkpoint(if committed { path } else { &tmp }).await
+        } else {
+            None
+        };
+        Some(Self {
+            cleanup: (owned || marker.is_some()).then_some(path),
+            checkpoint: marker.filter(|s| committed && part_len == Some(s.total_bytes)),
+        })
+    }
+}
+
+async fn partial_file_len(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .await
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+}
+
+async fn saved_progress(part: &Path, pending: Option<&PendingSidecar<'_>>) -> u64 {
+    match pending {
+        Some(pending) => pending
+            .checkpoint
+            .as_ref()
+            .map_or(0, SegmentSidecar::bytes_done),
+        None => partial_file_len(part).await.unwrap_or(0),
+    }
+}
+
+async fn read_checkpoint(path: &Path) -> Option<SegmentSidecar> {
+    // A CLI download directory can contain unrelated files. Limit even a growing file.
+    const MAX_CHECKPOINT_BYTES: u64 = 1024 * 1024;
+    let metadata = fs::symlink_metadata(path).await.ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_CHECKPOINT_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).await.ok()?;
+    let mut data = Vec::new();
+    file.take(MAX_CHECKPOINT_BYTES + 1)
+        .read_to_end(&mut data)
+        .await
+        .ok()?;
+    if data.len() as u64 > MAX_CHECKPOINT_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&data)
+        .ok()
+        .filter(valid_segment_layout)
+}
+
+impl SegmentSidecar {
+    fn bytes_done(&self) -> u64 {
+        self.segments.iter().map(|s| s.next_offset - s.start).sum()
+    }
+}
+
 enum SegmentWorkerOutcome {
     Done,
     Paused,
     FallbackSingleStream,
-    Failed(String),
+    NetworkFailed(String),
+    LocalFailed(String),
+}
+
+impl SegmentWorkerOutcome {
+    // A fresh GET can recover from a range request failure. It must never hide a
+    // payload I/O error or a worker that failed to join.
+    fn combine(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::LocalFailed(error), _) | (_, Self::LocalFailed(error)) => {
+                Self::LocalFailed(error)
+            }
+            (Self::FallbackSingleStream, _) | (_, Self::FallbackSingleStream) => {
+                Self::FallbackSingleStream
+            }
+            (Self::Paused, _) | (_, Self::Paused) => Self::Paused,
+            (Self::NetworkFailed(error), _) | (_, Self::NetworkFailed(error)) => {
+                Self::NetworkFailed(error)
+            }
+            (Self::Done, Self::Done) => Self::Done,
+        }
+    }
 }
 
 struct SharedPacer {
@@ -1030,13 +1211,19 @@ impl HttpDownloader {
         safe_name: &str,
         part_path: &Path,
         sidecar_path: &Path,
-        probe: RangeProbe,
+        checkpoint: Option<SegmentSidecar>,
+        probe: &RangeProbe,
         resume_meta: &mut HttpResumeMeta,
         cancel_rx: &mut watch::Receiver<bool>,
         rate_limit_rx: Option<&watch::Receiver<Option<u64>>>,
         events_tx: &mpsc::Sender<TransferEvent>,
     ) -> SegmentRunOutcome {
-        let sidecar = load_or_init_sidecar(sidecar_path, part_path, &probe, self.config).await;
+        let sidecar = load_or_init_sidecar(checkpoint, part_path, probe, self.config).await;
+        // Retire stale offsets before extending a missing or truncated file. A failed
+        // checkpoint write must not leave zero-filled gaps eligible for reuse on retry.
+        if let Err(err) = write_sidecar(sidecar_path, &sidecar).await {
+            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
+        }
         if let Err(err) = ensure_preallocated_file(part_path, sidecar.total_bytes).await {
             return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
         }
@@ -1045,17 +1232,8 @@ impl HttpDownloader {
             last_modified: sidecar.last_modified.clone(),
             expected_total: Some(sidecar.total_bytes),
         };
-        if let Err(err) = write_sidecar(sidecar_path, &sidecar).await {
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
-        }
-
         let expected_total = sidecar.total_bytes;
-
-        let initial_done: u64 = sidecar
-            .segments
-            .iter()
-            .map(|s| s.next_offset.saturating_sub(s.start))
-            .sum();
+        let initial_done = sidecar.bytes_done();
         let total_done = Arc::new(AtomicU64::new(initial_done));
         let net_fetched = Arc::new(AtomicU64::new(0));
         let seg_offsets: Vec<Arc<AtomicU64>> = sidecar
@@ -1106,7 +1284,7 @@ impl HttpDownloader {
         let mut last_tick_bytes = initial_done;
         let mut last_tick = Instant::now();
         let mut last_sidecar_flush = Instant::now();
-        let mut paused = false;
+        let mut outcome = SegmentWorkerOutcome::Done;
 
         loop {
             if handles.iter().all(tokio::task::JoinHandle::is_finished) {
@@ -1115,7 +1293,7 @@ impl HttpDownloader {
             tokio::select! {
                 _ = cancel_rx.changed() => {
                     if *cancel_rx.borrow() {
-                        paused = true;
+                        outcome = SegmentWorkerOutcome::Paused;
                         let _ = worker_cancel_tx.send(true);
                         break;
                     }
@@ -1151,49 +1329,40 @@ impl HttpDownloader {
             }
         }
 
-        let mut fallback = false;
-        let mut first_error: Option<String> = None;
         for handle in handles {
-            match handle.await {
-                Ok(SegmentWorkerOutcome::Done) => {}
-                Ok(SegmentWorkerOutcome::Paused) => paused = true,
-                Ok(SegmentWorkerOutcome::FallbackSingleStream) => {
-                    fallback = true;
-                    let _ = worker_cancel_tx.send(true);
-                }
-                Ok(SegmentWorkerOutcome::Failed(err)) => {
-                    if first_error.is_none() {
-                        first_error = Some(err);
-                    }
-                    let _ = worker_cancel_tx.send(true);
-                }
-                Err(err) => {
-                    if first_error.is_none() {
-                        first_error = Some(format!("segment task failed: {err}"));
-                    }
-                }
-            }
+            let worker = handle.await.unwrap_or_else(|err| {
+                SegmentWorkerOutcome::LocalFailed(format!("segment task failed: {err}"))
+            });
+            outcome = outcome.combine(worker);
         }
 
         let final_fetched = net_fetched.load(Ordering::Relaxed);
         let unreported = final_fetched.saturating_sub(last_reported_fetched);
         let snap = snapshot_sidecar(&sidecar, &seg_offsets);
 
-        if fallback {
-            return SegmentRunOutcome::FallbackSingleStream;
-        }
-        if paused {
-            let _ = write_sidecar(sidecar_path, &snap).await;
-            return SegmentRunOutcome::Terminal(TransferEvent::Paused {
-                id,
-                bytes_done: total_done.load(Ordering::Relaxed),
-                resume_meta: resume_meta.clone(),
-                downloaded_delta: unreported,
-            });
-        }
-        if let Some(error) = first_error {
-            let _ = write_sidecar(sidecar_path, &snap).await;
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+        match outcome {
+            SegmentWorkerOutcome::LocalFailed(error)
+            | SegmentWorkerOutcome::NetworkFailed(error) => {
+                let _ = write_sidecar(sidecar_path, &snap).await;
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+            }
+            SegmentWorkerOutcome::FallbackSingleStream => {
+                // Preserve the flushed offsets if the fallback request fails or is canceled.
+                if let Err(error) = write_sidecar(sidecar_path, &snap).await {
+                    return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+                }
+                return SegmentRunOutcome::FallbackSingleStream(snap);
+            }
+            SegmentWorkerOutcome::Paused => {
+                let _ = write_sidecar(sidecar_path, &snap).await;
+                return SegmentRunOutcome::Terminal(TransferEvent::Paused {
+                    id,
+                    bytes_done: total_done.load(Ordering::Relaxed),
+                    resume_meta: resume_meta.clone(),
+                    downloaded_delta: unreported,
+                });
+            }
+            SegmentWorkerOutcome::Done => {}
         }
 
         let part_owned = part_path.to_path_buf();
@@ -1287,7 +1456,7 @@ impl HttpDownloader {
                     return SegmentWorkerOutcome::Paused;
                 }
                 AttemptOutcome::Terminal(TransferEvent::Failed { error, .. }) => {
-                    return SegmentWorkerOutcome::Failed(error);
+                    return SegmentWorkerOutcome::LocalFailed(error);
                 }
                 AttemptOutcome::Terminal(TransferEvent::Progress(_)) => {}
                 AttemptOutcome::Retryable { error, retry_after } => {
@@ -1370,7 +1539,7 @@ impl HttpDownloader {
                     None => SegmentRequest::Retry,
                 };
             }
-            return SegmentRequest::Stop(SegmentWorkerOutcome::Failed(format!(
+            return SegmentRequest::Stop(SegmentWorkerOutcome::NetworkFailed(format!(
                 "segment returned HTTP {status}"
             )));
         }
@@ -1380,7 +1549,7 @@ impl HttpDownloader {
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
         else {
-            return SegmentRequest::Stop(SegmentWorkerOutcome::Failed(String::from(
+            return SegmentRequest::Stop(SegmentWorkerOutcome::NetworkFailed(String::from(
                 "segment missing Content-Range header",
             )));
         };
@@ -1401,7 +1570,7 @@ impl HttpDownloader {
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Option<SegmentWorkerOutcome> {
         if *attempt >= self.config.max_retries {
-            return Some(SegmentWorkerOutcome::Failed(error));
+            return Some(SegmentWorkerOutcome::NetworkFailed(error));
         }
         let delay = retry_delay(*attempt, self.config.retry_base_delay, retry_after);
         *attempt = attempt.saturating_add(1);
@@ -1474,27 +1643,26 @@ impl HttpDownloader {
             total_done.fetch_add(n, Ordering::Relaxed);
             net_fetched.fetch_add(n, Ordering::Relaxed);
             if last_flush.elapsed() >= FLUSH_INTERVAL {
-                if let Err(err) = writer.flush().await {
-                    return AttemptOutcome::Terminal(TransferEvent::Failed {
-                        id: DownloadId::new(0),
-                        error: format!("segment flush failed: {err}"),
-                    });
+                if let Err(failure) = flush_segment(&mut writer, offset_atom, cursor).await {
+                    return failure;
                 }
-                offset_atom.store(cursor, Ordering::Relaxed);
                 last_flush = Instant::now();
             }
-            if pace_chunk(n, pacer, rate_limit_rx.as_deref_mut(), cancel_rx).await {
+            if pace_chunk(
+                chunk_bytes.len() as u64,
+                pacer,
+                rate_limit_rx.as_deref_mut(),
+                cancel_rx,
+            )
+            .await
+            {
                 return pause_segment(&mut writer, offset_atom, cursor).await;
             }
         }
 
-        if let Err(err) = writer.flush().await {
-            return AttemptOutcome::Terminal(TransferEvent::Failed {
-                id: DownloadId::new(0),
-                error: format!("segment flush failed: {err}"),
-            });
+        if let Err(failure) = flush_segment(&mut writer, offset_atom, cursor).await {
+            return failure;
         }
-        offset_atom.store(cursor, Ordering::Relaxed);
         if cursor <= seg_end {
             return AttemptOutcome::Retryable {
                 error: String::from("segment ended before expected byte range"),
@@ -1516,13 +1684,30 @@ enum SegmentRequest {
     Stop(SegmentWorkerOutcome),
 }
 
+async fn flush_segment(
+    writer: &mut BufWriter<fs::File>,
+    offset_atom: &AtomicU64,
+    cursor: u64,
+) -> Result<(), AttemptOutcome> {
+    writer.flush().await.map_err(|err| {
+        AttemptOutcome::Terminal(TransferEvent::Failed {
+            id: DownloadId::new(0),
+            error: format!("segment flush failed: {err}"),
+        })
+    })?;
+    // A concurrent checkpoint may copy this offset as soon as it is published.
+    offset_atom.store(cursor, Ordering::Relaxed);
+    Ok(())
+}
+
 async fn pause_segment(
     writer: &mut BufWriter<tokio::fs::File>,
     offset_atom: &AtomicU64,
     cursor: u64,
 ) -> AttemptOutcome {
-    let _ = writer.flush().await;
-    offset_atom.store(cursor, Ordering::Relaxed);
+    if let Err(failure) = flush_segment(writer, offset_atom, cursor).await {
+        return failure;
+    }
     AttemptOutcome::Terminal(TransferEvent::Paused {
         id: DownloadId::new(0),
         bytes_done: cursor,
@@ -1537,8 +1722,9 @@ async fn retry_segment(
     cursor: u64,
     error: impl Into<String>,
 ) -> AttemptOutcome {
-    let _ = writer.flush().await;
-    offset_atom.store(cursor, Ordering::Relaxed);
+    if let Err(failure) = flush_segment(writer, offset_atom, cursor).await {
+        return failure;
+    }
     AttemptOutcome::Retryable {
         error: error.into(),
         retry_after: None,
@@ -1546,21 +1732,20 @@ async fn retry_segment(
 }
 
 fn validate_sidecar(sidecar: &SegmentSidecar, probe: &RangeProbe) -> bool {
-    if probe.total_bytes == 0 || sidecar.total_bytes != probe.total_bytes {
-        return false;
-    }
-    if probe.etag.is_none() && probe.last_modified.is_none() {
-        return false;
-    }
-    if sidecar.etag != probe.etag || sidecar.last_modified != probe.last_modified {
-        return false;
-    }
+    sidecar.total_bytes == probe.total_bytes
+        && (probe.etag.is_some() || probe.last_modified.is_some())
+        && sidecar.etag == probe.etag
+        && sidecar.last_modified == probe.last_modified
+        && valid_segment_layout(sidecar)
+}
+
+fn valid_segment_layout(sidecar: &SegmentSidecar) -> bool {
     if sidecar.segments.is_empty() || sidecar.segments.len() > 8 {
         return false;
     }
     let mut cursor = 0u64;
     for seg in &sidecar.segments {
-        if seg.start != cursor || seg.start > seg.end || seg.end >= probe.total_bytes {
+        if seg.start != cursor || seg.start > seg.end || seg.end >= sidecar.total_bytes {
             return false;
         }
         let max_next = seg.end.saturating_add(1);
@@ -1569,19 +1754,18 @@ fn validate_sidecar(sidecar: &SegmentSidecar, probe: &RangeProbe) -> bool {
         }
         cursor = max_next;
     }
-    cursor == probe.total_bytes
+    cursor == sidecar.total_bytes
 }
 
 async fn load_or_init_sidecar(
-    sidecar_path: &Path,
+    checkpoint: Option<SegmentSidecar>,
     part_path: &Path,
     probe: &RangeProbe,
     config: HttpConfig,
 ) -> SegmentSidecar {
-    if part_path.exists()
-        && let Ok(raw) = fs::read_to_string(sidecar_path).await
-        && let Ok(existing) = serde_json::from_str::<SegmentSidecar>(&raw)
+    if let Some(existing) = checkpoint
         && validate_sidecar(&existing, probe)
+        && partial_file_len(part_path).await == Some(probe.total_bytes)
     {
         return existing;
     }
@@ -1894,6 +2078,171 @@ mod tests {
         }
     }
 
+    async fn buffered_read_only_file() -> BufWriter<fs::File> {
+        // The read-only handle accepts no writes, but a short payload stays buffered
+        // until flush. This also works when tests run with elevated permissions.
+        let file = fs::File::open("Cargo.toml").await.expect("read-only file");
+        let mut writer = BufWriter::with_capacity(64, file);
+        writer.write_all(b"abc").await.expect("buffer payload");
+        writer
+    }
+
+    fn assert_segment_flush_failure(offset: &AtomicU64, outcome: AttemptOutcome) {
+        let failed = matches!(outcome, AttemptOutcome::Terminal(TransferEvent::Failed { error, .. })
+            if error.contains("segment flush failed"));
+        assert_eq!((offset.load(Ordering::Relaxed), failed), (7, true));
+    }
+
+    #[tokio::test]
+    async fn segment_pause_preserves_offset_on_flush_failure() {
+        let mut writer = buffered_read_only_file().await;
+        let offset = AtomicU64::new(7);
+        let outcome = pause_segment(&mut writer, &offset, 10).await;
+        assert_segment_flush_failure(&offset, outcome);
+    }
+
+    #[tokio::test]
+    async fn segment_retry_preserves_offset_on_flush_failure() {
+        let mut writer = buffered_read_only_file().await;
+        let offset = AtomicU64::new(7);
+        let outcome = retry_segment(&mut writer, &offset, 10, "segment stalled").await;
+        assert_segment_flush_failure(&offset, outcome);
+    }
+
+    #[tokio::test]
+    async fn single_stream_flush_failure_is_terminal_for_the_original_download() {
+        let mut writer = buffered_read_only_file().await;
+        let id = DownloadId::new(17);
+        let outcome = flush_single_stream(&mut writer, id).await;
+        assert!(matches!(outcome,
+            Err(AttemptOutcome::Terminal(TransferEvent::Failed { id: failed_id, error }))
+                if failed_id == id && error.contains("disk flush failed")
+        ));
+    }
+
+    #[tokio::test]
+    async fn segment_pause_and_retry_publish_successfully_flushed_bytes() {
+        let path = std::env::temp_dir().join(format!("segment-flush-{}.part", std::process::id()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+            .expect("new partial");
+        let mut writer = BufWriter::with_capacity(64, file);
+        let offset = AtomicU64::new(0);
+        writer.write_all(b"abc").await.expect("buffer payload");
+        let outcome = retry_segment(&mut writer, &offset, 3, "segment stalled").await;
+        assert!(
+            matches!(outcome, AttemptOutcome::Retryable { error, .. } if error == "segment stalled")
+        );
+        assert_eq!(offset.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(&path).await.expect("first flush"), b"abc");
+
+        writer.write_all(b"de").await.expect("buffer payload");
+        let outcome = pause_segment(&mut writer, &offset, 5).await;
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Terminal(TransferEvent::Paused { bytes_done: 5, .. })
+        ));
+        assert_eq!(offset.load(Ordering::Relaxed), 5);
+        assert_eq!(fs::read(&path).await.expect("second flush"), b"abcde");
+        drop(writer);
+        fs::remove_file(path).await.expect("cleanup");
+    }
+
+    #[test]
+    fn segment_failure_survives_pause_and_fallback_in_either_order() {
+        use SegmentWorkerOutcome::{
+            Done, FallbackSingleStream, LocalFailed, NetworkFailed, Paused,
+        };
+
+        for outcome in [
+            LocalFailed("flush".into()).combine(Paused),
+            Paused.combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(FallbackSingleStream),
+            FallbackSingleStream.combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(NetworkFailed("timeout".into())),
+            NetworkFailed("timeout".into()).combine(LocalFailed("flush".into())),
+            LocalFailed("flush".into()).combine(LocalFailed("later".into())),
+        ] {
+            assert!(matches!(outcome, LocalFailed(error) if error == "flush"));
+        }
+        assert!(matches!(Done.combine(Paused), Paused));
+        assert!(matches!(
+            Paused.combine(FallbackSingleStream),
+            FallbackSingleStream
+        ));
+    }
+
+    #[test]
+    fn segment_network_failure_yields_to_fallback_or_pause_in_either_order() {
+        use SegmentWorkerOutcome::{Done, FallbackSingleStream, NetworkFailed, Paused};
+
+        let failed = || NetworkFailed("timeout".into());
+        assert!(matches!(
+            failed().combine(FallbackSingleStream),
+            FallbackSingleStream
+        ));
+        assert!(matches!(
+            FallbackSingleStream.combine(failed()),
+            FallbackSingleStream
+        ));
+        assert!(matches!(failed().combine(Paused), Paused));
+        assert!(matches!(Paused.combine(failed()), Paused));
+        for outcome in [
+            failed().combine(Done),
+            Done.combine(failed()),
+            failed().combine(NetworkFailed("later".into())),
+        ] {
+            assert!(matches!(outcome, NetworkFailed(error) if error == "timeout"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pacing_counts_the_full_received_chunk_when_segment_writes_are_clipped() {
+        // An accepted response can deliver bytes beyond this worker's range in one chunk.
+        let response = axum::http::Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_RANGE, "bytes 0-3/8")
+            .body("abcdefgh")
+            .expect("response");
+        let dir = std::env::temp_dir().join(format!("http-pace-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("mkdir");
+        let part = dir.join("test.part");
+        std::fs::write(&part, b"....WXYZ").expect("seed neighboring segment");
+        let offset = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicU64::new(0));
+        let fetched = Arc::new(AtomicU64::new(0));
+        let pacer = Arc::new(Mutex::new(SharedPacer::new()));
+        let (_rate_tx, mut rate_rx) = watch::channel(Some(8_000));
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let outcome = HttpDownloader::new()
+            .expect("client")
+            .stream_segment_body(
+                response.into(),
+                &part,
+                3,
+                &offset,
+                &done,
+                &fetched,
+                &pacer,
+                &mut cancel_rx,
+                Some(&mut rate_rx),
+            )
+            .await;
+        let contents = std::fs::read(&part).expect("read part");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Terminal(TransferEvent::Completed { .. })
+        ));
+        assert_eq!(contents, b"abcdWXYZ");
+        assert_eq!(offset.load(Ordering::Relaxed), 4);
+        assert_eq!(done.load(Ordering::Relaxed), 4);
+        assert_eq!(pacer.lock().await.reserved_bytes, 8);
+    }
+
     #[test]
     fn parse_content_range_parses_known_and_unknown_totals() {
         assert_eq!(
@@ -1953,6 +2302,72 @@ mod tests {
         let mut no_validator = valid;
         no_validator.etag = None;
         assert!(!validate_sidecar(&no_validator, &no_validator_probe));
+    }
+
+    #[tokio::test]
+    async fn desktop_restart_retires_only_the_persisted_tasks_sidecars() {
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("http-owned-restart-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("mkdir");
+        let owned = dir.join(".biotorrent-17-123.part");
+        let sidecar = owned.with_extension("part.segs");
+        let tmp = sidecar.with_extension("segs.tmp");
+        let shared = dir.join("display.bin.part");
+        let shared_sidecar = shared.with_extension("part.segs");
+        std::fs::write(&owned, b"abc\0\0\0").expect("preallocation");
+        std::fs::write(&sidecar, b"damaged checkpoint").expect("checkpoint");
+        std::fs::write(&tmp, b"interrupted").expect("tmp");
+        std::fs::write(&shared, b"keep me").expect("CLI partial");
+        std::fs::write(&shared_sidecar, b"also keep me").expect("CLI metadata");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0u8; 1024];
+            let len = socket.read(&mut request).await.expect("request");
+            let request = String::from_utf8_lossy(&request[..len]).to_ascii_lowercase();
+            assert!(request.contains("range: bytes=0-0"), "{request}");
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh",
+                )
+                .await
+                .expect("send");
+        });
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (tx, _rx) = mpsc::channel(8);
+        let event = HttpDownloader::new()
+            .expect("client")
+            .download_to_part(
+                DownloadId::new(17),
+                &format!("http://{addr}/display.bin"),
+                &dir,
+                Some(&owned),
+                "display.bin",
+                HttpResumeMeta {
+                    etag: Some(String::from("\"old\"")),
+                    ..HttpResumeMeta::default()
+                },
+                cancel_rx,
+                None,
+                tx,
+            )
+            .await;
+        server.await.expect("server");
+        let TransferEvent::Completed { final_path, .. } = event else {
+            panic!("expected Completed, got {event:?}");
+        };
+        assert_eq!(final_path, dir.join("display.bin"));
+        assert_eq!(std::fs::read(final_path).expect("final"), b"fresh");
+        assert!(!owned.exists() && !sidecar.exists() && !tmp.exists());
+        assert_eq!(std::fs::read(shared).expect("CLI partial"), b"keep me");
+        assert_eq!(
+            std::fs::read(shared_sidecar).expect("CLI metadata"),
+            b"also keep me"
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[tokio::test]
