@@ -18,6 +18,10 @@ BioTorrent uses SQLite through [rusqlite](adr/0004-sqlite-rusqlite.md). The [mig
 
 One row per user-visible transfer.
 
+[Migration 0007](../migrations/0007_http_output.sql) adds two nullable text columns. The column `http_output` holds an absolute partial path until completion, then the exact promoted destination. A null value identifies tasks with no recorded output, including pre-migration rows. The migration leaves those files untouched. The column `http_file_identity` holds the completed file’s metadata key when available. An existing completed file without a matching key requires manual cleanup.
+
+An HTTP checkpoint must match the original partial path. Once the row is complete, further writes must preserve the completed status, destination and identity. Removal checks the recorded output and identity. The desktop reads resume validators before starting a worker. Saving an active transfer clears the old validators, and the next pause can save new ones only while the same partial is still unfinished. A rejected write reports a storage error.
+
 Suggested columns: `id`, `kind` (`http`/`torrent`), `name`, `status`, `priority`, `save_directory`, `final_path` (nullable), `bytes_total` (nullable), `bytes_done`, `created_at`, `updated_at`, `started_at`, `completed_at`, `last_error_code` (nullable), `last_error_message` (sanitized nullable), `queue_position`, `scheduled_at` (nullable), `deleted_at` (nullable if soft deletion is chosen).
 
 Indexes: `(status, queue_position)`, `updated_at`, unique ID.

@@ -65,6 +65,8 @@ The monthly quota counts downloaded and uploaded payload, including torrent seed
 
 Torrent uploading is off by default. Enable **Allow torrent uploading & seeding** in **Settings**, then choose **Seed Until Stopped** or **Stop On Completion** in **Quota & Rules**. Stopping a seeder leaves the download marked **Completed**. To apply new torrent connection settings, pause active torrents and stop any seeders. HTTP downloads can keep running.
 
+For HTTP downloads, **Delete Files** uses the file recorded for that task, including numbered copies. Changing the default folder affects new downloads. If a file has changed, was replaced or belongs to an older task without a recorded path, you may need to use **Keep Files** and remove it manually. Resuming an old partial without a recorded path starts a fresh transfer and leaves the original partial untouched.
+
 When removing a torrent, **Delete Files** requires the current session to manage that torrent. If BioTorrent cannot identify the files after a restart, **Keep Files** removes the task and leaves the files on disk.
 
 ### CLI Modes

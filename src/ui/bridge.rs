@@ -801,6 +801,7 @@ mod tests {
             let id = service.add_download(name, kind).expect("add download");
             assert!(service.apply_transfer_event(&TransferEvent::Completed {
                 id,
+                http_file_identity: None,
                 final_path: name.into(),
                 bytes_total: 1,
                 downloaded_delta: 1,
@@ -937,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn bridge_remove_delete_files_true_cleans_http_and_torrent_artifacts() {
+    fn bridge_remove_delete_files_preserves_unstarted_http_and_unmanaged_torrent_files() {
         let dir = unique_bridge_dir("delete-true");
         let http_part = dir.join("movie.mkv.part");
         let http_segs = dir.join("movie.mkv.part.segs");
@@ -963,8 +964,8 @@ mod tests {
         )
         .expect("snapshot");
         assert!(snap.last_error.is_none());
-        assert!(!http_part.exists());
-        assert!(!http_segs.exists());
+        assert!(http_part.exists());
+        assert!(http_segs.exists());
 
         let snap2: UiStateSnapshot = serde_json::from_str(
             &bridge.handle_json_command(r#"{"cmd":"remove","id":2,"delete_files":true}"#),
@@ -1024,6 +1025,7 @@ mod tests {
         service.start_download(completed_id).expect("start c");
         assert!(service.apply_transfer_event(&TransferEvent::Completed {
             id: completed_id,
+            http_file_identity: None,
             final_path: std::path::PathBuf::from("downloads/c.bin"),
             bytes_total: 512,
             downloaded_delta: 0,

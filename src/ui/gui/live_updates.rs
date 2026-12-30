@@ -560,6 +560,7 @@ mod tests {
         assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
             id,
             final_path: "synthetic".into(),
+            http_file_identity: None,
             bytes_total: 200,
             downloaded_delta: 0,
         }));

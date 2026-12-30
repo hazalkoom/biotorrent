@@ -6,7 +6,7 @@
 //! - Resume sends `Range` + `If-Range` only when a validator (`ETag` or `Last-Modified`) is known.
 //! - If the server returns `200 OK` (range ignored / validator changed), `.part` is truncated and
 //!   restarted from byte 0 so incompatible bytes are never appended.
-//! - Completed `.part` files are promoted atomically via [`finalize_part_file_no_overwrite`].
+//! - Completed `.part` files are promoted atomically without replacing an existing file.
 //! - Quota follows received chunks across attempts, independently of successful disk writes.
 
 use std::io::SeekFrom;
@@ -26,9 +26,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use url::Url;
 
 use crate::domain::network::{screen_remote_http_url, validate_proxy_url};
-use crate::domain::{
-    DownloadId, finalize_part_file_no_overwrite, plan_http_segments, sanitize_filename,
-};
+use crate::domain::{DownloadId, plan_http_segments, promote_part_file, sanitize_filename};
 pub use crate::domain::{HttpResumeMeta, TransferEvent, TransferProgress};
 
 const SINGLE_STREAM_BUF_BYTES: usize = 512 * 1024;
@@ -841,6 +839,11 @@ fn emit_single_stream_progress(
     *bytes_since_tick = 0;
 }
 
+fn promoted_identity(metadata: Option<std::fs::Metadata>, bytes: u64) -> Option<String> {
+    // Missing metadata prevents automatic deletion, but a published file is still complete.
+    crate::application::LocalFileCleaner::metadata_identity(&metadata?, bytes).ok()
+}
+
 async fn finalize_single_stream_file(
     id: DownloadId,
     part_path: &Path,
@@ -862,8 +865,8 @@ async fn finalize_single_stream_file(
     let part_owned = part_path.to_path_buf();
     let save_owned = save_dir.to_path_buf();
     let name_owned = safe_name.to_owned();
-    let final_path = match tokio::task::spawn_blocking(move || {
-        finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+    let file = match tokio::task::spawn_blocking(move || {
+        promote_part_file(&part_owned, &save_owned, &name_owned)
     })
     .await
     {
@@ -886,7 +889,8 @@ async fn finalize_single_stream_file(
 
     AttemptOutcome::Terminal(TransferEvent::Completed {
         id,
-        final_path,
+        final_path: file.path,
+        http_file_identity: promoted_identity(file.metadata, bytes_done),
         bytes_total: bytes_done,
         downloaded_delta: std::mem::take(unreported_downloaded),
     })
@@ -1425,8 +1429,8 @@ impl HttpDownloader {
         let part_owned = part_path.to_path_buf();
         let save_owned = save_dir.to_path_buf();
         let name_owned = safe_name.to_owned();
-        let final_path = match tokio::task::spawn_blocking(move || {
-            finalize_part_file_no_overwrite(&part_owned, &save_owned, &name_owned)
+        let file = match tokio::task::spawn_blocking(move || {
+            promote_part_file(&part_owned, &save_owned, &name_owned)
         })
         .await
         {
@@ -1449,7 +1453,8 @@ impl HttpDownloader {
         let _ = fs::remove_file(sidecar_path).await;
         SegmentRunOutcome::Terminal(TransferEvent::Completed {
             id,
-            final_path,
+            final_path: file.path,
+            http_file_identity: promoted_identity(file.metadata, sidecar.total_bytes),
             bytes_total: sidecar.total_bytes,
             downloaded_delta: unreported,
         })
@@ -1738,6 +1743,7 @@ impl HttpDownloader {
         AttemptOutcome::Terminal(TransferEvent::Completed {
             id: DownloadId::new(0),
             final_path: PathBuf::new(),
+            http_file_identity: None,
             bytes_total: 0,
             downloaded_delta: 0,
         })
