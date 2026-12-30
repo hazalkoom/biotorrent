@@ -26,7 +26,9 @@ use crate::adapters::os::{
     AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
     register_linux_mime_defaults, set_linux_autostart,
 };
-use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes, torrent_rate_too_low};
+use crate::adapters::torrent::{
+    MIN_TORRENT_RATE_BPS, TorrentAdapter, inspect_torrent_bytes, torrent_rate_too_low,
+};
 use crate::application::{AppService, DownloadStore, RemoveMode, UiPreferences};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
 use crate::domain::network::{
@@ -448,13 +450,14 @@ impl<S: DownloadStore> DesktopApp<S> {
         } else {
             ThemeMode::Dark
         };
-        let (rate_limit_tx, _rate_limit_rx) = watch::channel(prefs.download_limit_bps);
+        let (down, up) = effective_limits(&prefs, ScheduleAction::Allow);
+        let (rate_limit_tx, _rate_limit_rx) = watch::channel(down);
         let runtime = tokio::runtime::Runtime::new().ok();
         let net_policy = service.network_policy().clone();
         let downloader = Self::http_downloader(&service).ok();
         let (torrent_controls, _) = watch::channel(TorrentControls {
-            down: prefs.download_limit_bps,
-            up: prefs.upload_limit_bps,
+            down,
+            up,
             seeding: service.seeding_policy(),
         });
         let os_paths = AppPaths::resolve();
@@ -1015,54 +1018,85 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.apply_effective_limits();
     }
 
-    fn apply_effective_limits(&mut self) {
-        let prefs = self.service.ui_preferences();
-        let (down, up) = match self.active_schedule_action {
-            ScheduleAction::Limited {
-                download_bps,
-                upload_bps,
-            } => (
-                min_optional_limit(prefs.download_limit_bps, download_bps),
-                min_optional_limit(prefs.upload_limit_bps, upload_bps),
-            ),
-            ScheduleAction::Allow | ScheduleAction::Pause => {
-                (prefs.download_limit_bps, prefs.upload_limit_bps)
+    fn active_download_counts(&self) -> (u64, bool) {
+        let mut http_tasks = 0_u64;
+        let mut torrent_active = false;
+        for dl in self.service.list_downloads() {
+            // A seeder still has a cancel handle, and a cancellation can precede
+            // the domain transition. Count only downloads with both signals.
+            if !dl.is_active() || !self.active_cancels.contains_key(&dl.id()) {
+                continue;
             }
-        };
-        if *self.rate_limit_tx.borrow() == down && self.torrent_controls.borrow().up == up {
+            match dl.kind() {
+                DownloadKind::Http => http_tasks += 1,
+                DownloadKind::Torrent => torrent_active = true,
+            }
+        }
+        (http_tasks, torrent_active)
+    }
+
+    fn torrent_start_rate_error(&self) -> Option<&'static str> {
+        let (down, up) =
+            effective_limits(self.service.ui_preferences(), self.active_schedule_action);
+        let uploads = self.service.connection_config().allow_upload_and_seeding;
+        let http_tasks = down.map_or(0, |_| self.active_download_counts().0);
+        torrent_rate_error(down, up, uploads, http_tasks)
+    }
+
+    fn apply_effective_limits(&mut self) {
+        let (global_down, up) =
+            effective_limits(self.service.ui_preferences(), self.active_schedule_action);
+        let (http_tasks, torrent_active) =
+            global_down.map_or((0, false), |_| self.active_download_counts());
+        // Pending connection settings apply only to the next torrent session.
+        let saved_uploads = self.service.connection_config().allow_upload_and_seeding;
+        let live_uploads = self
+            .torrent_adapter
+            .get()
+            .map_or(saved_uploads, |adapter| !adapter.is_upload_disabled());
+        let live_error = torrent_rate_error(global_down, up, live_uploads, http_tasks);
+        let queued_error = torrent_rate_error(global_down, up, saved_uploads, http_tasks);
+        if live_error.is_some() || queued_error.is_some() {
+            // Signal cancellation before publishing blocked controls, so a worker
+            // finishing initialization cannot fail and discard a later resume.
+            let seed_error = torrent_rate_error(None, up, live_uploads, 0);
+            self.pause_limited_torrents(live_error, queued_error, seed_error);
+        }
+
+        let (http_down, down) = download_shares(
+            global_down,
+            http_tasks,
+            torrent_active && live_error.is_none(),
+        );
+        // The HTTP share can change while the torrent session stays at its floor.
+        if *self.rate_limit_tx.borrow() != http_down {
+            self.rate_limit_tx.send_replace(http_down);
+        }
+        let previous = *self.torrent_controls.borrow();
+        if previous.down == down && previous.up == up {
             return;
         }
-        self.rate_limit_tx.send_replace(down);
-        // A worker finishing initialization must see its cancellation by the
-        // time it reads a blocked rate, or its failure can discard a later resume.
-        self.pause_limited_torrents(down, up);
         self.torrent_controls.send_replace(TorrentControls {
             down,
             up,
             seeding: self.service.seeding_policy(),
         });
         if let Some(adapter) = self.torrent_adapter.get() {
-            // An existing seeder still needs its upload cap during a download restriction.
-            if !torrent_rate_too_low(down) {
+            if previous.down != down && !torrent_rate_too_low(down) {
                 adapter.set_download_limit(down);
             }
-            if !adapter.is_upload_disabled() && !torrent_rate_too_low(up) {
+            if previous.up != up && live_uploads && !torrent_rate_too_low(up) {
                 adapter.set_upload_limit(up);
             }
         }
     }
 
-    fn pause_limited_torrents(&mut self, down: Option<u64>, up: Option<u64>) {
-        let saved_uploads = self.service.connection_config().allow_upload_and_seeding;
-        let live_uploads = self
-            .torrent_adapter
-            .get()
-            .map_or(saved_uploads, |a| !a.is_upload_disabled());
-        let live_error = torrent_rate_error(down, up, live_uploads);
-        let queued_error = torrent_rate_error(down, up, saved_uploads);
-        if live_error.is_none() && queued_error.is_none() {
-            return;
-        }
+    fn pause_limited_torrents(
+        &mut self,
+        live_error: Option<&str>,
+        queued_error: Option<&str>,
+        seed_error: Option<&str>,
+    ) {
         // A resume waiting for an old worker to exit is also a future start.
         if let Some(reason) = queued_error {
             let pending_torrents: HashSet<DownloadId> = self
@@ -1088,9 +1122,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             let error = match dl.status() {
                 DownloadStatus::Queued => queued_error,
-                DownloadStatus::Completed if self.is_seeding(dl) => {
-                    torrent_rate_error(None, up, live_uploads)
-                }
+                DownloadStatus::Completed if self.is_seeding(dl) => seed_error,
                 _ if dl.is_active() => live_error,
                 _ => None,
             };
@@ -1100,16 +1132,17 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
         let mut pause_error = None;
         for (id, status, reason) in affected {
-            self.cancel_task(id);
+            // The caller rebalances once for the entire batch of cancellations.
+            self.request_cancel(id);
             self.last_error = Some(reason.to_owned());
             if status != DownloadStatus::Completed
                 && let Err(err) = self.service.pause_download(id)
             {
-                pause_error = Some(err.to_string());
+                pause_error = Some(format!("{reason} Failed to pause torrent: {err}"));
             }
         }
-        if let Some(err) = pause_error {
-            self.last_error = Some(err);
+        if pause_error.is_some() {
+            self.last_error = pause_error;
         }
     }
 
@@ -1251,6 +1284,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             })
             .collect();
 
+        let (rate_limit_bps, upload_limit_bps) =
+            effective_limits(self.service.ui_preferences(), self.active_schedule_action);
         DesktopSnapshot {
             theme: match self.theme {
                 ThemeMode::Dark => String::from("dark"),
@@ -1280,8 +1315,8 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .collect(),
             tmdb_configured: self.service.tmdb_token().is_some(),
             artwork_picker: self.artwork_picker.as_ref().map(|p| p.state.clone()),
-            rate_limit_bps: *self.rate_limit_tx.borrow(),
-            upload_limit_bps: self.torrent_controls.borrow().up,
+            rate_limit_bps,
+            upload_limit_bps,
             max_concurrent: self.service.queue_policy().max_concurrent(),
             monthly_limit_bytes: qpolicy.monthly_limit_bytes,
             auto_pause_on_limit: qpolicy.auto_pause_on_limit,
@@ -1796,8 +1831,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             if !self.schedule_allows_start() {
                 return;
             }
-            let current = *self.torrent_controls.borrow();
-            self.pause_limited_torrents(current.down, current.up);
+            self.apply_effective_limits();
         }
         // A cancelling worker keeps its place in priority order until it exits.
         // A live torrent (including a seeder) can defer settings indefinitely,
@@ -1859,7 +1893,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
-    fn cancel_task(&mut self, id: DownloadId) {
+    fn request_cancel(&mut self, id: DownloadId) -> bool {
         self.pending_manual_starts.remove(&id);
         self.torrent_telemetry.remove(&id);
         if let Some(cancel_tx) = self.active_cancels.remove(&id) {
@@ -1868,6 +1902,14 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.cancelling_http.insert(id);
             }
             let _ = cancel_tx.send(true);
+            return true;
+        }
+        false
+    }
+
+    fn cancel_task(&mut self, id: DownloadId) {
+        if self.request_cancel(id) {
+            self.apply_effective_limits();
         }
     }
 
@@ -1917,17 +1959,10 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.last_error = Some(String::from("Torrent removal in progress."));
                 return;
             }
-            let limits = *self.torrent_controls.borrow();
-            if let Some(error) = torrent_rate_error(
-                limits.down,
-                limits.up,
-                self.service.connection_config().allow_upload_and_seeding,
-            ) {
+            if let Some(error) = self.torrent_start_rate_error() {
                 self.pending_manual_starts.remove(&id);
                 self.last_error = Some(error.to_owned());
-                if queued && let Err(err) = self.service.pause_download(id) {
-                    self.last_error = Some(err.to_string());
-                }
+                self.apply_effective_limits();
                 return;
             }
             if self.torrent_adapter_stale || self.torrent_workers.contains_key(&id) {
@@ -1972,28 +2007,18 @@ impl<S: DownloadStore> DesktopApp<S> {
         };
 
         let http_output = dl.http_output().map(Path::to_path_buf);
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.active_cancels.insert(id, cancel_tx);
         let events_tx = self.event_tx.clone();
 
         match kind {
             DownloadKind::Http => {
                 let Some(part_path) = http_output else {
-                    self.active_cancels.remove(&id);
                     self.last_error = Some(String::from("Missing HTTP output path."));
                     return;
                 };
-                self.spawn_http_worker(
-                    id,
-                    source,
-                    name,
-                    part_path,
-                    cancel_rx,
-                    events_tx,
-                    &runtime_handle,
-                );
+                self.spawn_http_worker(id, source, name, part_path, events_tx, &runtime_handle);
             }
             DownloadKind::Torrent => {
+                let cancel_rx = self.register_worker(id);
                 self.spawn_torrent_worker(
                     id,
                     source,
@@ -2017,14 +2042,21 @@ impl<S: DownloadStore> DesktopApp<S> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // Claim bandwidth only after setup succeeds. A failed HTTP client must never
+    // displace a running torrent whose budget is already at the minimum.
+    fn register_worker(&mut self, id: DownloadId) -> watch::Receiver<bool> {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.active_cancels.insert(id, cancel_tx);
+        self.apply_effective_limits();
+        cancel_rx
+    }
+
     fn spawn_http_worker(
         &mut self,
         id: DownloadId,
         source: String,
         name: String,
         part_path: PathBuf,
-        cancel_rx: watch::Receiver<bool>,
         events_tx: mpsc::Sender<TransferEvent>,
         runtime: &tokio::runtime::Handle,
     ) {
@@ -2033,7 +2065,6 @@ impl<S: DownloadStore> DesktopApp<S> {
             None => match Self::http_downloader(&self.service) {
                 Ok(dl) => dl,
                 Err(err) => {
-                    self.active_cancels.remove(&id);
                     self.last_error = Some(match self.service.pause_download(id) {
                         Ok(()) => err,
                         Err(pause_err) => format!("{err}. Failed to pause download: {pause_err}"),
@@ -2053,10 +2084,10 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
         };
         let Some(save_dir) = part_path.parent().map(Path::to_path_buf) else {
-            self.active_cancels.remove(&id);
             self.last_error = Some(String::from("Missing HTTP output directory."));
             return;
         };
+        let cancel_rx = self.register_worker(id);
         let rate_rx = self.rate_limit_tx.subscribe();
         runtime.spawn(async move {
             let _ = downloader
@@ -2113,13 +2144,12 @@ impl<S: DownloadStore> DesktopApp<S> {
                 if *cancel_rx.borrow() {
                     return Ok(());
                 }
-                if let Some(error) =
-                    torrent_rate_error(limits.down, limits.up, !adapter.is_upload_disabled())
-                {
+                let uploads = !adapter.is_upload_disabled();
+                if let Some(error) = torrent_rate_error(limits.down, limits.up, uploads, 0) {
                     return Err(error.to_owned());
                 }
                 adapter.set_download_limit(limits.down);
-                if !adapter.is_upload_disabled() {
+                if uploads {
                     adapter.set_upload_limit(limits.up);
                 }
             }
@@ -2223,6 +2253,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         &mut self,
         event: TransferEvent,
         draining_error: &mut Option<String>,
+        rebalance: &mut bool,
     ) -> bool {
         let (id, terminal) = match &event {
             TransferEvent::Progress(prog) => (prog.id, false),
@@ -2247,6 +2278,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
         }
         if accepted {
+            *rebalance |= terminal;
             self.apply_accepted_transfer_event(event);
         }
         if terminal && draining_http && self.pending_http_deletes.remove(&id) {
@@ -2314,9 +2346,10 @@ impl<S: DownloadStore> DesktopApp<S> {
             .collect();
         let previous_error = self.last_error.take();
         let mut draining_error = None;
+        let mut rebalance = !finished.is_empty();
         let mut saw_event = self.sample_torrent_payload() | self.drain_torrent_telemetry();
         while let Ok(event) = self.event_rx.try_recv() {
-            saw_event |= self.handle_transfer_event(event, &mut draining_error);
+            saw_event |= self.handle_transfer_event(event, &mut draining_error, &mut rebalance);
         }
         if !finished.is_empty() {
             for id in finished {
@@ -2327,6 +2360,9 @@ impl<S: DownloadStore> DesktopApp<S> {
             saw_event = true;
         }
         if saw_event && !self.shutting_down {
+            if rebalance {
+                self.apply_effective_limits();
+            }
             self.enforce_quota_policy();
             self.resume_ready_manual_starts();
             if self.last_persist_at.elapsed() >= Duration::from_secs(2) {
@@ -2940,10 +2976,25 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     });
 }
 
+fn effective_limits(prefs: &UiPreferences, action: ScheduleAction) -> (Option<u64>, Option<u64>) {
+    let (down, up) = match action {
+        ScheduleAction::Limited {
+            download_bps,
+            upload_bps,
+        } => (download_bps, upload_bps),
+        ScheduleAction::Allow | ScheduleAction::Pause => (None, None),
+    };
+    (
+        min_optional_limit(prefs.download_limit_bps, down),
+        min_optional_limit(prefs.upload_limit_bps, up),
+    )
+}
+
 fn torrent_rate_error(
     down: Option<u64>,
     up: Option<u64>,
     uploads_enabled: bool,
+    http_tasks: u64,
 ) -> Option<&'static str> {
     if uploads_enabled && torrent_rate_too_low(up) {
         Some(
@@ -2953,8 +3004,34 @@ fn torrent_rate_error(
         Some(
             "Torrent download requires at least 16 KiB/s. Raise the limit or change the schedule before resuming.",
         )
+    } else if down.is_some_and(|bps| bps > 0 && bps < MIN_TORRENT_RATE_BPS + http_tasks) {
+        Some(
+            "Torrent download requires 16 KiB/s plus 1 B/s per active HTTP download. Raise the limit or pause HTTP downloads before resuming.",
+        )
     } else {
         None
+    }
+}
+
+// Returns the per-HTTP-task and session-wide torrent caps after blocked torrents
+// have been paused. Zero disables throttling, so every HTTP task needs 1 B/s.
+fn download_shares(
+    limit: Option<u64>,
+    http_tasks: u64,
+    torrent_active: bool,
+) -> (Option<u64>, Option<u64>) {
+    let Some(limit) = limit else {
+        return (None, None);
+    };
+    if !torrent_active {
+        return (Some((limit / http_tasks.max(1)).max(1)), Some(limit));
+    }
+    let equal = limit / (http_tasks + 1);
+    if http_tasks > 0 && equal < MIN_TORRENT_RATE_BPS {
+        let http_share = (limit - MIN_TORRENT_RATE_BPS) / http_tasks;
+        (Some(http_share), Some(MIN_TORRENT_RATE_BPS))
+    } else {
+        (Some(equal), Some(equal))
     }
 }
 
@@ -3357,6 +3434,59 @@ mod schedule_tests {
         app.enforce_schedule_at(Weekday::Mon, hour(12));
         assert_eq!(*app.rate_limit_tx.borrow(), Some(65_536));
         assert_eq!(app.snapshot().counts.paused, 1);
+    }
+
+    #[test]
+    fn global_download_limit_treats_zero_in_restored_preferences_as_unlimited() {
+        for (down, up) in [(0, 0), (0, 16_384), (1, 0), (u64::MAX, u64::MAX)] {
+            let prefs = UiPreferences {
+                download_limit_bps: Some(down),
+                upload_limit_bps: Some(up),
+                ..UiPreferences::default()
+            };
+            let expected = ((down > 0).then_some(down), (up > 0).then_some(up));
+            assert_eq!(effective_limits(&prefs, ScheduleAction::Allow), expected);
+            assert_eq!(effective_limits(&prefs, ScheduleAction::Pause), expected);
+        }
+    }
+
+    #[test]
+    fn global_download_limit_splits_the_stricter_cap_and_keeps_uploads_independent() {
+        let mut app = DesktopApp::new(configured_service(InMemoryStore::new()));
+        for name in ["one", "two"] {
+            let id = app
+                .service
+                .add_http_download(&format!("http://127.0.0.1/{name}"), None)
+                .expect("add");
+            app.service.start_download(id).expect("start");
+            app.active_cancels.insert(id, watch::channel(false).0);
+        }
+        app.enforce_schedule_at(Weekday::Mon, hour(10));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(250_000));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(500_000));
+        assert_eq!(app.snapshot().upload_limit_bps, Some(200_000));
+        assert_eq!(
+            app.service.ui_preferences().download_limit_bps,
+            Some(2_000_000)
+        );
+
+        app.enforce_schedule_at(Weekday::Mon, hour(14));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1_000_000));
+        assert_eq!(app.snapshot().upload_limit_bps, Some(800_000));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1));
+        app.set_global_rate_limit(RateLimit::unlimited());
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
+        app.service.add_schedule(rule(
+            14,
+            15,
+            ScheduleAction::Limited {
+                download_bps: Some(0),
+                upload_bps: None,
+            },
+        ));
+        app.enforce_schedule_at(Weekday::Mon, hour(14));
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
     }
 
     #[test]
@@ -5776,5 +5906,272 @@ mod tests {
             .find(|d| d.id() == id)
             .expect("download");
         assert_eq!(dl.status(), DownloadStatus::Checking);
+    }
+
+    fn mixed_rate_fixture() -> (
+        DesktopApp<InMemoryStore>,
+        DownloadId,
+        DownloadId,
+        DownloadId,
+    ) {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        // Keep the workers pending so only the desktop's allocation decisions run.
+        app.runtime = Some(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime"),
+        );
+        let torrent = app
+            .service
+            .add_torrent_file_download(Path::new("mixed.torrent"))
+            .expect("torrent");
+        let first = app
+            .service
+            .add_http_download("http://127.0.0.1/first", None)
+            .expect("first");
+        let second = app
+            .service
+            .add_http_download("http://127.0.0.1/second", None)
+            .expect("second");
+        (app, torrent, first, second)
+    }
+
+    #[test]
+    fn global_download_limit_reserves_a_torrent_block_and_rebalances_http_independently() {
+        let (mut app, torrent, first, second) = mixed_rate_fixture();
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(24 * 1024));
+        app.start_task(first);
+        app.start_task(second);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(12 * 1024));
+        app.start_task(torrent);
+        assert_eq!(app.active_cancels.len(), 3);
+        assert_eq!(app.torrent_controls.borrow().down, Some(16 * 1024));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(4 * 1024));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(24 * 1024));
+
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(20 * 1024 + 1));
+        assert_eq!(app.torrent_controls.borrow().down, Some(16 * 1024));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(2 * 1024));
+        app.pause_one(second);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(4 * 1024 + 1));
+        app.set_global_rate_limit(RateLimit::unlimited());
+        assert_eq!(*app.rate_limit_tx.borrow(), None);
+        assert_eq!(app.torrent_controls.borrow().down, None);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(24 * 1024));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(8 * 1024));
+        app.pause_one(torrent);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(24 * 1024));
+    }
+
+    #[test]
+    fn global_download_limit_pauses_a_torrent_if_http_would_receive_zero() {
+        let (mut app, torrent, first, _) = mixed_rate_fixture();
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_384));
+        app.start_task(torrent);
+        assert_eq!(app.torrent_controls.borrow().down, Some(16_384));
+        assert!(app.active_cancels.contains_key(&torrent));
+        app.start_task(first);
+        assert!(app.active_cancels.contains_key(&first));
+        assert!(!app.active_cancels.contains_key(&torrent));
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(16_384));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s") && e.contains("HTTP"))
+        );
+    }
+
+    #[test]
+    fn global_download_limit_needs_one_byte_per_http_task_beside_the_torrent_session() {
+        let (mut app, torrent, first, second) = mixed_rate_fixture();
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_386));
+        app.start_task(first);
+        app.start_task(second);
+        app.start_task(torrent);
+        assert_eq!(app.active_cancels.len(), 3);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1));
+        assert_eq!(app.torrent_controls.borrow().down, Some(16_384));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_385));
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(!app.active_cancels.contains_key(&torrent));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(8192));
+        assert_eq!(
+            app.service.ui_preferences().download_limit_bps,
+            Some(16_385)
+        );
+    }
+
+    #[test]
+    fn global_download_limit_pauses_all_torrents_sharing_one_session() {
+        let (mut app, torrent, http, _) = mixed_rate_fixture();
+        let other = app
+            .service
+            .add_torrent_file_download(Path::new("other.torrent"))
+            .expect("other torrent");
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_385));
+        for id in [http, torrent, other] {
+            app.start_task(id);
+        }
+        assert_eq!(app.active_cancels.len(), 3);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1));
+        assert_eq!(app.torrent_controls.borrow().down, Some(16_384));
+
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_384));
+        assert_eq!(app.snapshot().counts.paused, 2);
+        assert_eq!(app.active_cancels.len(), 1);
+        assert!(app.active_cancels.contains_key(&http));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(16_384));
+    }
+
+    #[test]
+    fn global_download_limit_blocks_mixed_torrent_starts_until_http_pauses() {
+        let (mut app, torrent, first, _) = mixed_rate_fixture();
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_384));
+        app.start_task(first);
+        app.start_task(torrent);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.torrent_workers.is_empty());
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(16_384));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s") && e.contains("HTTP"))
+        );
+        app.pause_one(first);
+        app.start_task(torrent);
+        assert!(app.active_cancels.contains_key(&torrent));
+        assert_eq!(app.torrent_controls.borrow().down, Some(16_384));
+    }
+
+    #[test]
+    fn global_download_limit_failed_http_setup_keeps_a_running_torrent() {
+        let (mut app, torrent, first, _) = mixed_rate_fixture();
+        // A torrent-only proxy prevents HTTP client setup before it can claim a share.
+        app.apply_network_policy(
+            false,
+            String::new(),
+            Some(String::from("socks5://127.0.0.1:1080")),
+            true,
+        );
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_384));
+        app.start_task(torrent);
+        app.start_task(first);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("proxy"))
+        );
+        assert_eq!(app.active_cancels.len(), 1);
+        assert!(app.active_cancels.contains_key(&torrent));
+        assert_eq!(app.torrent_controls.borrow().down, Some(16_384));
+    }
+
+    #[test]
+    fn global_download_limit_counts_one_torrent_session_and_reclaims_ended_shares() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let http = app
+            .service
+            .add_http_download("http://127.0.0.1/one", None)
+            .expect("HTTP");
+        let other = app
+            .service
+            .add_http_download("http://127.0.0.1/two", None)
+            .expect("HTTP");
+        let first = app
+            .service
+            .add_torrent_file_download(Path::new("a.torrent"))
+            .expect("torrent");
+        let last = app
+            .service
+            .add_torrent_file_download(Path::new("b.torrent"))
+            .expect("torrent");
+        assert!(app.service.set_max_concurrent(4));
+        for id in [http, other, first, last] {
+            app.service.start_download(id).expect("start");
+            app.active_cancels.insert(id, watch::channel(false).0);
+        }
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(90_001));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(30_000));
+        assert_eq!(app.torrent_controls.borrow().down, Some(30_000));
+        app.pause_one(other);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(45_000));
+
+        // Keep the completed torrent's cancel handle to simulate live seeding.
+        assert!(app.service.apply_transfer_event(&TransferEvent::Completed {
+            id: first,
+            final_path: "a".into(),
+            http_file_identity: None,
+            bytes_total: 1,
+            downloaded_delta: 0,
+        }));
+        app.event_tx
+            .try_send(TransferEvent::Failed {
+                id: last,
+                error: "fixture failure".into(),
+                downloaded_delta: 0,
+            })
+            .expect("event");
+        app.tick_background();
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(90_001));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(90_001));
+    }
+
+    #[test]
+    fn global_download_limit_paces_two_concurrent_http_workers_together() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let listener = app
+            .runtime
+            .as_ref()
+            .expect("runtime")
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("bind");
+        let dir = std::env::temp_dir().join(format!("biotorrent-rate-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh fixture");
+        app.save_dir = dir.to_string_lossy().into_owned();
+        app.auto_fetch_artwork = false;
+        app.handle_ipc_json(r#"{"cmd":"set_max_concurrent","max":2}"#);
+        app.handle_ipc_json(r#"{"cmd":"set_rate_limit","bytes_per_sec":262144}"#);
+
+        let runtime = app.runtime.as_ref().expect("runtime");
+        let addr = listener.local_addr().expect("address");
+        let server = runtime.spawn(async move {
+            let payload = vec![0xAB; 128 * 1024];
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.expect("request") > 0);
+                socket.write_all(header.as_bytes()).await.expect("header");
+                socket.write_all(&payload).await.expect("payload");
+            }
+        });
+
+        let start = Instant::now();
+        app.submit_download(&format!("http://{addr}/one.bin"), "http");
+        app.submit_download(&format!("http://{addr}/two.bin"), "http");
+        assert_eq!(app.snapshot().counts.active, 2);
+        assert_eq!(app.snapshot().rate_limit_bps, Some(256 * 1024));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(128 * 1024));
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        let elapsed = start.elapsed();
+        assert_eq!(app.snapshot().counts.completed, 2);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(256 * 1024));
+        app.runtime
+            .as_ref()
+            .expect("runtime")
+            .block_on(server)
+            .expect("server");
+        assert_eq!(app.service.quota().http_down_bytes, 256 * 1024);
+        app.shutdown();
+        std::fs::remove_dir_all(dir).expect("cleanup");
+        // 256 KiB combined at 256 KiB/s should take about a second.
+        assert!(elapsed >= Duration::from_millis(800), "elapsed {elapsed:?}");
     }
 }
