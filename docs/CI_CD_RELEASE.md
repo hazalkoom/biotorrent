@@ -17,17 +17,21 @@ Recommended workflow stages (`.github/workflows/ci.yml` runs on `pull_request`, 
 4. `cargo fmt --all -- --check` (Linux).
 5. `cargo clippy --workspace --all-targets --locked -- -D warnings` (strict lints).
 6. `cargo test --workspace --locked` (covers unit, integration, and doc tests).
-7. `python3 -m unittest discover -s scripts -p "test_*.py"`, `node --check assets/ui/app.js`, `node --check browser-extension/src/background.js`, and `--print-firefox-manifest` / `--native-host` smoke checks.
+7. `python3 -m unittest discover -s scripts -p "test_*.py"` and `--print-firefox-manifest` / `--native-host` smoke checks.
 8. `cargo build --workspace --locked` on Linux, Windows, and macOS.
 9. Build docs with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
 10. Validate project markdown (`python3 scripts/validate-docs.py`) and static architecture budgets (`python3 scripts/check-budgets.py static`).
 11. **Benchmark budget gate:** `cargo bench --bench core_benchmarks --locked -- --json > bench-results.json` followed by `python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md` (no `tee` pipeline masking failures; raw JSON + summary archived as artifacts).
 12. **Coverage baseline:** `cargo llvm-cov --workspace --locked --lcov --output-path lcov.info` with a minimum `50.0%` line-coverage floor.
 
-Reproduce locally:
+The separate **WebView DOM tests** job on Ubuntu checks JavaScript syntax for the desktop and browser extension, installs the locked test dependencies, then runs `bash scripts/dev.sh ui`. The local `all` command includes the [DOM suite](TESTING_STRATEGY.md#gui-component-tests). Run the syntax checks separately to reproduce CI.
+
 ```bash
 cargo fmt --all -- --check
 python3 -m unittest discover -s scripts -p "test_*.py"
+node --check assets/ui/app.js
+node --check browser-extension/src/background.js
+npm --prefix tests/ui ci --ignore-scripts
 bash scripts/dev.sh all
 bash scripts/dev.sh budgets
 ```
@@ -70,7 +74,10 @@ These jobs can be scheduled; do not burden every small documentation PR with exp
 
 ## 6. Release pipeline
 
-Release is tag-driven and human-approved:
+Releases require human approval and a version tag.
+
+The tag workflow requires one ZIP and a checksum manifest from each of the Linux and Windows packaging jobs. If Inno Setup is available, it also attaches the Windows installer. A ZIP-only Windows build can be published with either changelog notes or generated notes. Run `python3 -B scripts/test_release_assets.py` to exercise the publication step offline with synthetic artifacts and a recording GitHub CLI stub.
+
 1. Confirm changelog, version, migration compatibility and release notes.
 2. Run full Linux/Windows test matrix.
 3. Build release binaries/installers with reproducible configuration.
@@ -79,6 +86,8 @@ Release is tag-driven and human-approved:
 6. Generate provenance/attestation if the final supply-chain workflow supports it.
 7. Publish GitHub Release with artifacts, checksums, supported platforms and known limitations.
 8. Verify install, upgrade, uninstall and data preservation on clean test machines.
+
+`scripts/package-windows.ps1` runs `scripts/test-portable-windows.ps1` on the finished ZIP. Windows PR CI also runs this test against the release executable and shipped generator. It extracts to a different path with spaces and Unicode, verifies that the archive contains no prebuilt registration file, and checks both generated handler commands without importing them.
 
 `cargo-dist` is a candidate for release automation, not yet selected. Validate its supported formats and installer behavior against requirements. Potential packages include Windows installer/portable archive and Linux AppImage plus distro-specific packages if maintainable. Avoid shipping many formats before support capacity exists.
 

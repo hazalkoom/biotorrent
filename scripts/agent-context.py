@@ -77,10 +77,10 @@ def build_report(base_ref: str, max_diff_lines: int) -> tuple[Path, str]:
     status = run_git("status", "--short", "--branch")
     files = run_git("ls-files")
     recent = run_git("log", "-8", "--oneline", "--decorate", check=False)
-    base_exists = (
-        subprocess.run(["git", "rev-parse", "--verify", "--", base_ref], capture_output=True).returncode
-        == 0
-    )
+    base_exists = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"],
+        capture_output=True,
+    ).returncode == 0
     lines: list[str] = [
         "# Agent context report",
         "",

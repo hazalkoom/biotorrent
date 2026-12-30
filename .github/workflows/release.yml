@@ -94,20 +94,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          shopt -s nullglob
+          assets=()
+          for platform in linux windows; do
+            dir="release-assets/biotorrent-$platform-x86_64"
+            archives=("$dir"/biotorrent-*-"$platform"-x86_64.zip)
+            checksum="$dir/SHA256SUMS-$platform.txt"
+            if (( ${#archives[@]} != 1 )) || [[ ! -f "${archives[0]}" || ! -f "$checksum" ]]; then
+              echo "Expected one $platform ZIP and its checksum manifest in $dir" >&2
+              exit 1
+            fi
+            assets+=("${archives[0]}" "$checksum")
+          done
+          # Inno Setup is optional. An unmatched installer pattern contributes no arguments.
+          assets+=(release-assets/biotorrent-windows-x86_64/biotorrent-*-windows-x86_64-setup.exe)
+          notes=(--generate-notes)
           if [[ -s release-notes.md ]]; then
-            gh release create "$GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              release-assets/*/*.zip \
-              release-assets/*/*.exe \
-              release-assets/*/SHA256SUMS-*.txt \
-              --title "BioTorrent $GITHUB_REF_NAME" \
-              --notes-file release-notes.md
-          else
-            gh release create "$GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              release-assets/*/*.zip \
-              release-assets/*/*.exe \
-              release-assets/*/SHA256SUMS-*.txt \
-              --title "BioTorrent $GITHUB_REF_NAME" \
-              --generate-notes
+            notes=(--notes-file release-notes.md)
           fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            "${assets[@]}" --title "BioTorrent $GITHUB_REF_NAME" "${notes[@]}"

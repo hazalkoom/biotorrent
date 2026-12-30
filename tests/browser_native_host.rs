@@ -1,6 +1,6 @@
 //! Integration tests for the browser Native Messaging adapter and SQLite persistence.
 
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -220,6 +220,177 @@ fn firefox_requires_an_absolute_host_manifest_and_valid_add_on_id() {
         dir.path().join("other.json").display().to_string(),
         "rustorrent@example.org".into()
     ]));
+}
+
+struct FragmentedReader {
+    input: Cursor<Vec<u8>>,
+    interruptions: Vec<u64>,
+    failure_offset: Option<u64>,
+}
+
+impl Read for FragmentedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let offset = self.input.position();
+        if self.interruptions.first() == Some(&offset) {
+            self.interruptions.remove(0);
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        if self.failure_offset == Some(offset) {
+            return Err(io::Error::other("injected reader failure"));
+        }
+        let len = buf.len().min(2);
+        self.input.read(&mut buf[..len])
+    }
+}
+
+#[derive(Default)]
+struct FragmentedWriter {
+    bytes: Vec<u8>,
+    failure_offset: Option<usize>,
+    fail_flush: bool,
+    flush_calls: usize,
+}
+
+impl Write for FragmentedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.failure_offset == Some(self.bytes.len()) {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        let available = self
+            .failure_offset
+            .map(|offset| offset.saturating_sub(self.bytes.len()))
+            .unwrap_or(buf.len());
+        let len = buf.len().min(2).min(available);
+        self.bytes.extend_from_slice(&buf[..len]);
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_calls += 1;
+        if self.fail_flush {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn native_frame_reads_retry_interrupted_fragments_and_preserve_boundaries() {
+    let requests = [
+        NativeRequest {
+            version: 1,
+            action: "add".to_string(),
+            url: "https://example.com/first.bin".to_string(),
+            filename: None,
+        },
+        NativeRequest {
+            version: 1,
+            action: "add".to_string(),
+            url: "https://example.com/second.bin".to_string(),
+            filename: Some("second.bin".to_string()),
+        },
+    ];
+    let wire = requests
+        .iter()
+        .flat_map(|request| encode_frame(&serde_json::to_vec(request).expect("serialize request")))
+        .collect();
+    let mut reader = FragmentedReader {
+        input: Cursor::new(wire),
+        interruptions: vec![0, 2, 4, 6],
+        failure_offset: None,
+    };
+
+    for request in requests {
+        assert_eq!(
+            read_frame(&mut reader).expect("fragmented frame"),
+            Some(request)
+        );
+    }
+    assert!(reader.interruptions.is_empty());
+    assert_eq!(read_frame(&mut reader).expect("frame boundary EOF"), None);
+}
+
+#[test]
+fn native_frame_reads_report_truncation_invalid_json_and_io_failures() {
+    for header_len in 1..4 {
+        let mut reader = Cursor::new(vec![1u8; header_len]);
+        let error = read_frame(&mut reader).expect_err("partial header must fail");
+        assert!(error.contains("truncated native messaging frame header"));
+    }
+
+    let mut truncated = 8u32.to_le_bytes().to_vec();
+    truncated.extend_from_slice(b"{}");
+    let error = read_frame(&mut Cursor::new(truncated)).expect_err("partial body must fail");
+    assert!(error.starts_with("failed to read native messaging payload:"));
+
+    for payload in [b"{".as_slice(), br#"{"version":"wrong-type"}"#.as_slice()] {
+        let error = read_frame(&mut Cursor::new(encode_frame(payload)))
+            .expect_err("invalid JSON request must fail");
+        assert!(error.starts_with("invalid native messaging JSON:"));
+    }
+
+    for (failure_offset, prefix) in [
+        (2, "failed to read frame length:"),
+        (6, "failed to read native messaging payload:"),
+    ] {
+        let mut reader = FragmentedReader {
+            input: Cursor::new(encode_frame(
+                br#"{"version":1,"action":"add","url":"https://example.com/a"}"#,
+            )),
+            interruptions: Vec::new(),
+            failure_offset: Some(failure_offset),
+        };
+        let error = read_frame(&mut reader).expect_err("injected read failure");
+        assert!(error.starts_with(prefix), "{error}");
+        assert!(error.contains("injected reader failure"));
+    }
+}
+
+#[test]
+fn native_frame_writes_handle_short_writes_and_flush_once() {
+    let response = NativeResponse {
+        ok: true,
+        id: Some(9),
+        message: "queued".to_string(),
+    };
+    let mut writer = FragmentedWriter::default();
+    write_frame(&mut writer, &response).expect("fragmented response");
+    let payload = serde_json::to_vec(&response).expect("serialize response");
+    assert_eq!(writer.bytes, encode_frame(&payload));
+    assert_eq!(writer.flush_calls, 1);
+}
+
+#[test]
+fn native_frame_writes_report_each_io_failure_and_bound_output() {
+    let response = NativeResponse {
+        ok: true,
+        id: Some(9),
+        message: "queued".to_string(),
+    };
+    for (failure_offset, fail_flush, prefix, flush_calls) in [
+        (Some(2), false, "failed to write frame length:", 0),
+        (Some(6), false, "failed to write frame payload:", 0),
+        (None, true, "failed to flush native messaging frame:", 1),
+    ] {
+        let mut writer = FragmentedWriter {
+            failure_offset,
+            fail_flush,
+            ..FragmentedWriter::default()
+        };
+        let error = write_frame(&mut writer, &response).expect_err("injected write failure");
+        assert!(error.starts_with(prefix), "{error}");
+        assert_eq!(writer.flush_calls, flush_calls);
+    }
+
+    let oversized = NativeResponse {
+        message: "x".repeat(MAX_FRAME_BYTES),
+        ..response
+    };
+    let mut writer = FragmentedWriter::default();
+    let error = write_frame(&mut writer, &oversized).expect_err("oversized response");
+    assert!(error.contains("response exceeds"));
+    assert!(writer.bytes.is_empty());
+    assert_eq!(writer.flush_calls, 0);
 }
 
 #[test]
