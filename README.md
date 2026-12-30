@@ -51,6 +51,8 @@ You can pause and resume a torrent while BioTorrent verifies existing files. To 
 
 ### Desktop transfer settings
 
+When you stop or remove an active HTTP download, BioTorrent starts the highest-priority queued download that your settings allow. At equal priority, the oldest queued download starts first. With **Delete Files**, the next download can start while the previous worker finishes writing its last checkpoint.
+
 Right-click a download and choose **Custom** under either speed limit to set the global cap in KB/s (1 KB = 1024 bytes). BioTorrent rounds to the nearest whole byte per second. Enter zero or leave the prompt blank for unlimited speed. Canceling or entering an invalid value, including a positive rate that rounds to zero or exceeds the safe integer range, keeps the previous cap.
 
 Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks local time at startup, after a schedule change, before starting a transfer, and every 30 seconds while a rule is enabled. The first matching rule wins.
