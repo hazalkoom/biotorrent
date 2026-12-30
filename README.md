@@ -47,6 +47,8 @@ Launch `biotorrent` (or `cargo run --release`):
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
+You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
+
 ### Desktop transfer settings
 
 Right-click a download and choose **Custom** under either speed limit to set the global cap in KB/s (1 KB = 1024 bytes). BioTorrent rounds to the nearest whole byte per second. Enter zero or leave the prompt blank for unlimited speed. Canceling or entering an invalid value, including a positive rate that rounds to zero or exceeds the safe integer range, keeps the previous cap.

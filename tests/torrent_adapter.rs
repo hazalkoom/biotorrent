@@ -49,11 +49,18 @@ fn synthetic_zero_torrent_bytes(length: u64) -> Vec<u8> {
 }
 
 fn temp_torrent_dir(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    std::env::temp_dir().join(format!("rustorrent_torrent_{label}_{nanos}"))
+    std::env::temp_dir().join(format!(
+        "rustorrent_torrent_{label}_{}_{nanos}_{seq}",
+        std::process::id()
+    ))
 }
 
 #[test]
@@ -348,6 +355,82 @@ async fn pause_and_resume_keeps_torrent_managed_without_creating_unselected_file
 
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// These tests use the current-thread runtime so the initial check cannot finish
+// between adding the torrent and requesting a pause in the same poll.
+async fn paused_check(selection: Option<Vec<usize>>) -> (TorrentAdapter, DownloadId, PathBuf) {
+    let dir = temp_torrent_dir("paused-check");
+    let adapter = TorrentAdapter::new(dir.clone(), true)
+        .await
+        .expect("offline session");
+    let source = dir.join("show.torrent");
+    std::fs::write(&source, synthetic_two_file_torrent_bytes()).expect("write fixture");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &source, selection)
+        .await
+        .expect("add torrent");
+    adapter.pause(id).await.expect("pause check");
+    assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+    (adapter, id, dir)
+}
+
+async fn resume_check(adapter: &TorrentAdapter, id: DownloadId) {
+    adapter.resume(id).await.expect("resume check");
+    for _ in 0..100 {
+        if !adapter.stats_snapshot(id).expect("managed").is_checking {
+            assert_eq!(adapter.session_payload_bytes(), (0, 0));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("verification did not finish after resume");
+}
+
+#[tokio::test]
+async fn paused_check_accepts_reapplying_the_same_selection_before_resume() {
+    let (adapter, id, dir) = paused_check(Some(vec![0])).await;
+    adapter
+        .update_selected_files(id, &[0])
+        .await
+        .expect("reapply selection");
+    resume_check(&adapter, id).await;
+    assert!(!dir.join("episode2.mkv").exists());
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn paused_check_treats_all_indices_as_the_implicit_all_selection() {
+    let (adapter, id, dir) = paused_check(None).await;
+    assert!(adapter.update_selected_files(id, &[0, 2]).await.is_err());
+    adapter
+        .update_selected_files(id, &[1, 0, 1])
+        .await
+        .expect("reapply all files");
+    resume_check(&adapter, id).await;
+    assert!(
+        adapter
+            .file_entries(id)
+            .expect("files")
+            .iter()
+            .all(|file| file.selected)
+    );
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn paused_check_rejects_changes_without_promoting_skipped_files_on_resume() {
+    let (adapter, id, dir) = paused_check(Some(vec![0])).await;
+    assert!(adapter.update_selected_files(id, &[0, 1]).await.is_err());
+    // Resume directly so another selection update cannot mask a storage mutation.
+    resume_check(&adapter, id).await;
+    assert!(!adapter.file_entries(id).expect("files")[1].selected);
+    assert!(!dir.join("episode2.mkv").exists());
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }
 
 #[tokio::test]
