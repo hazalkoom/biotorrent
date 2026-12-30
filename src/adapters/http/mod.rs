@@ -7,6 +7,7 @@
 //! - If the server returns `200 OK` (range ignored / validator changed), `.part` is truncated and
 //!   restarted from byte 0 so incompatible bytes are never appended.
 //! - Completed `.part` files are promoted atomically via [`finalize_part_file_no_overwrite`].
+//! - Quota follows received chunks across attempts, independently of successful disk writes.
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -263,12 +264,14 @@ impl HttpDownloader {
                 return TransferEvent::Failed {
                     id,
                     error: format!("unsupported URL scheme '{}'", u.scheme()),
+                    downloaded_delta: 0,
                 };
             }
             Err(err) => {
                 return TransferEvent::Failed {
                     id,
                     error: format!("invalid URL: {err}"),
+                    downloaded_delta: 0,
                 };
             }
         };
@@ -277,6 +280,7 @@ impl HttpDownloader {
             return TransferEvent::Failed {
                 id,
                 error: format!("failed to create save directory: {err}"),
+                downloaded_delta: 0,
             };
         }
 
@@ -291,6 +295,7 @@ impl HttpDownloader {
             PendingSidecar::inspect(&sidecar_path, part_len, owned_part.is_some()).await;
         let has_validator = current_meta.etag.is_some() || current_meta.last_modified.is_some();
         let mut initial_response: Option<reqwest::Response> = None;
+        let mut unreported_downloaded: u64 = 0;
 
         if self.config.connections > 1
             && (pending_sidecar.is_some() || !(has_part && has_validator))
@@ -325,7 +330,11 @@ impl HttpDownloader {
                         .await
                     {
                         SegmentRunOutcome::Terminal(ev) => return ev,
-                        SegmentRunOutcome::FallbackSingleStream(checkpoint) => {
+                        SegmentRunOutcome::FallbackSingleStream {
+                            checkpoint,
+                            downloaded_delta,
+                        } => {
+                            unreported_downloaded = downloaded_delta;
                             pending_sidecar = Some(PendingSidecar {
                                 cleanup: Some(&sidecar_path),
                                 checkpoint: Some(checkpoint),
@@ -340,7 +349,6 @@ impl HttpDownloader {
             }
         }
 
-        let mut unreported_downloaded: u64 = 0;
         let mut attempt: u8 = 0;
 
         loop {
@@ -364,7 +372,11 @@ impl HttpDownloader {
                 AttemptOutcome::Terminal(ev) => return ev,
                 AttemptOutcome::Retryable { error, retry_after } => {
                     if attempt >= self.config.max_retries {
-                        return TransferEvent::Failed { id, error };
+                        return TransferEvent::Failed {
+                            id,
+                            error,
+                            downloaded_delta: unreported_downloaded,
+                        };
                     }
                     let delay = retry_delay(attempt, self.config.retry_base_delay, retry_after);
                     attempt = attempt.saturating_add(1);
@@ -421,11 +433,16 @@ impl HttpDownloader {
             Err(outcome) => return outcome,
         };
 
-        let (append_mode, initial_done, expected_total) =
-            match resolve_single_stream_plan(id, &response, existing_len, attempted_resume) {
-                Ok(plan) => plan,
-                Err(outcome) => return outcome,
-            };
+        let (append_mode, initial_done, expected_total) = match resolve_single_stream_plan(
+            id,
+            &response,
+            existing_len,
+            attempted_resume,
+            *unreported_downloaded,
+        ) {
+            Ok(plan) => plan,
+            Err(outcome) => return outcome,
+        };
 
         if pending_sidecar.is_some() && response.status() != StatusCode::OK {
             return AttemptOutcome::Terminal(TransferEvent::Failed {
@@ -434,12 +451,19 @@ impl HttpDownloader {
                     "cannot restart segmented download with HTTP {}",
                     response.status()
                 ),
+                downloaded_delta: *unreported_downloaded,
             });
         }
         let cleanup = pending_sidecar.as_ref().and_then(|pending| pending.cleanup);
         let file = match open_single_stream_file(part_path, append_mode, cleanup).await {
             Ok(file) => file,
-            Err(error) => return AttemptOutcome::Terminal(TransferEvent::Failed { id, error }),
+            Err(error) => {
+                return AttemptOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error,
+                    downloaded_delta: *unreported_downloaded,
+                });
+            }
         };
         *pending_sidecar = None;
         // A fresh response may represent different content, even if it omits validators.
@@ -556,6 +580,7 @@ impl HttpDownloader {
         Err(AttemptOutcome::Terminal(TransferEvent::Failed {
             id,
             error: err,
+            downloaded_delta: unreported_downloaded,
         }))
     }
 
@@ -584,7 +609,7 @@ impl HttpDownloader {
             let chunk =
                 match read_next_chunk(&mut response, self.config.stall_timeout, cancel_rx).await {
                     ChunkStep::Canceled => {
-                        flush_single_stream(&mut file, id).await?;
+                        flush_single_stream(&mut file, id, *unreported_downloaded).await?;
                         return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                             id,
                             bytes_done,
@@ -593,7 +618,7 @@ impl HttpDownloader {
                         }));
                     }
                     ChunkStep::Stalled => {
-                        flush_single_stream(&mut file, id).await?;
+                        flush_single_stream(&mut file, id, *unreported_downloaded).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!(
                                 "download stalled for {}s without receiving data",
@@ -603,7 +628,7 @@ impl HttpDownloader {
                         });
                     }
                     ChunkStep::StreamErr(err) => {
-                        flush_single_stream(&mut file, id).await?;
+                        flush_single_stream(&mut file, id, *unreported_downloaded).await?;
                         return Err(AttemptOutcome::Retryable {
                             error: format!("stream interrupted: {err}"),
                             retry_after: None,
@@ -613,24 +638,25 @@ impl HttpDownloader {
                     ChunkStep::Chunk(c) => c,
                 };
 
+            let len = chunk.as_ref().len() as u64;
+            *unreported_downloaded = unreported_downloaded.saturating_add(len);
             file.write_all(chunk.as_ref()).await.map_err(|err| {
                 AttemptOutcome::Terminal(TransferEvent::Failed {
                     id,
                     error: format!("disk write failed: {err}"),
+                    downloaded_delta: *unreported_downloaded,
                 })
             })?;
-            let len = chunk.as_ref().len() as u64;
             bytes_done = bytes_done.saturating_add(len);
             bytes_since_tick = bytes_since_tick.saturating_add(len);
-            *unreported_downloaded = unreported_downloaded.saturating_add(len);
 
             if last_flush.elapsed() >= FLUSH_INTERVAL {
-                flush_single_stream(&mut file, id).await?;
+                flush_single_stream(&mut file, id, *unreported_downloaded).await?;
                 last_flush = Instant::now();
             }
 
             if pace_chunk(len, &pacer, rate_limit_rx.as_mut(), cancel_rx).await {
-                flush_single_stream(&mut file, id).await?;
+                flush_single_stream(&mut file, id, *unreported_downloaded).await?;
                 return Err(AttemptOutcome::Terminal(TransferEvent::Paused {
                     id,
                     bytes_done,
@@ -650,7 +676,7 @@ impl HttpDownloader {
             );
         }
 
-        flush_single_stream(&mut file, id).await?;
+        flush_single_stream(&mut file, id, *unreported_downloaded).await?;
         Ok(bytes_done)
     }
 }
@@ -658,11 +684,13 @@ impl HttpDownloader {
 async fn flush_single_stream(
     file: &mut BufWriter<fs::File>,
     id: DownloadId,
+    downloaded_delta: u64,
 ) -> Result<(), AttemptOutcome> {
     file.flush().await.map_err(|err| {
         AttemptOutcome::Terminal(TransferEvent::Failed {
             id,
             error: format!("disk flush failed: {err}"),
+            downloaded_delta,
         })
     })
 }
@@ -716,6 +744,7 @@ fn resolve_single_stream_plan(
     response: &reqwest::Response,
     existing_len: u64,
     attempted_resume: bool,
+    unreported_downloaded: u64,
 ) -> Result<(bool, u64, Option<u64>), AttemptOutcome> {
     let content_len = response
         .headers()
@@ -735,6 +764,7 @@ fn resolve_single_stream_plan(
             }
             _ => Err(AttemptOutcome::Terminal(TransferEvent::Failed {
                 id,
+                downloaded_delta: unreported_downloaded,
                 error: String::from(
                     "server returned 206 Partial Content with invalid Content-Range",
                 ),
@@ -839,12 +869,17 @@ async fn finalize_single_stream_file(
     {
         Ok(Ok(p)) => p,
         Ok(Err(error)) => {
-            return AttemptOutcome::Terminal(TransferEvent::Failed { id, error });
+            return AttemptOutcome::Terminal(TransferEvent::Failed {
+                id,
+                error,
+                downloaded_delta: *unreported_downloaded,
+            });
         }
         Err(err) => {
             return AttemptOutcome::Terminal(TransferEvent::Failed {
                 id,
                 error: format!("failed to finalize file: {err}"),
+                downloaded_delta: *unreported_downloaded,
             });
         }
     };
@@ -903,7 +938,10 @@ struct RangeProbe {
 
 enum SegmentRunOutcome {
     Terminal(TransferEvent),
-    FallbackSingleStream(SegmentSidecar),
+    FallbackSingleStream {
+        checkpoint: SegmentSidecar,
+        downloaded_delta: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1222,10 +1260,18 @@ impl HttpDownloader {
         // Retire stale offsets before extending a missing or truncated file. A failed
         // checkpoint write must not leave zero-filled gaps eligible for reuse on retry.
         if let Err(err) = write_sidecar(sidecar_path, &sidecar).await {
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
+            return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                id,
+                error: err,
+                downloaded_delta: 0,
+            });
         }
         if let Err(err) = ensure_preallocated_file(part_path, sidecar.total_bytes).await {
-            return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error: err });
+            return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                id,
+                error: err,
+                downloaded_delta: 0,
+            });
         }
         *resume_meta = HttpResumeMeta {
             etag: sidecar.etag.clone(),
@@ -1344,14 +1390,25 @@ impl HttpDownloader {
             SegmentWorkerOutcome::LocalFailed(error)
             | SegmentWorkerOutcome::NetworkFailed(error) => {
                 let _ = write_sidecar(sidecar_path, &snap).await;
-                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error,
+                    downloaded_delta: unreported,
+                });
             }
             SegmentWorkerOutcome::FallbackSingleStream => {
                 // Preserve the flushed offsets if the fallback request fails or is canceled.
                 if let Err(error) = write_sidecar(sidecar_path, &snap).await {
-                    return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+                    return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                        id,
+                        error,
+                        downloaded_delta: unreported,
+                    });
                 }
-                return SegmentRunOutcome::FallbackSingleStream(snap);
+                return SegmentRunOutcome::FallbackSingleStream {
+                    checkpoint: snap,
+                    downloaded_delta: unreported,
+                };
             }
             SegmentWorkerOutcome::Paused => {
                 let _ = write_sidecar(sidecar_path, &snap).await;
@@ -1375,12 +1432,17 @@ impl HttpDownloader {
         {
             Ok(Ok(p)) => p,
             Ok(Err(error)) => {
-                return SegmentRunOutcome::Terminal(TransferEvent::Failed { id, error });
+                return SegmentRunOutcome::Terminal(TransferEvent::Failed {
+                    id,
+                    error,
+                    downloaded_delta: unreported,
+                });
             }
             Err(err) => {
                 return SegmentRunOutcome::Terminal(TransferEvent::Failed {
                     id,
                     error: format!("failed to finalize segmented file: {err}"),
+                    downloaded_delta: unreported,
                 });
             }
         };
@@ -1592,6 +1654,7 @@ impl HttpDownloader {
         cancel_rx: &mut watch::Receiver<bool>,
         mut rate_limit_rx: Option<&mut watch::Receiver<Option<u64>>>,
     ) -> AttemptOutcome {
+        // Only the coordinator reports network deltas, after aggregating every worker.
         let mut cursor = offset_atom.load(Ordering::Relaxed);
         let mut raw_file = match OpenOptions::new().write(true).open(part_path).await {
             Ok(f) => f,
@@ -1599,6 +1662,7 @@ impl HttpDownloader {
                 return AttemptOutcome::Terminal(TransferEvent::Failed {
                     id: DownloadId::new(0),
                     error: format!("failed to open segment file: {err}"),
+                    downloaded_delta: 0,
                 });
             }
         };
@@ -1606,6 +1670,7 @@ impl HttpDownloader {
             return AttemptOutcome::Terminal(TransferEvent::Failed {
                 id: DownloadId::new(0),
                 error: format!("failed to seek segment file: {err}"),
+                downloaded_delta: 0,
             });
         }
         let mut writer = BufWriter::with_capacity(SEGMENT_BUF_BYTES, raw_file);
@@ -1630,18 +1695,19 @@ impl HttpDownloader {
                 };
 
             let chunk_bytes = chunk.as_ref();
+            net_fetched.fetch_add(chunk_bytes.len() as u64, Ordering::Relaxed);
             let remaining = seg_end.saturating_sub(cursor).saturating_add(1) as usize;
             let slice = &chunk_bytes[..chunk_bytes.len().min(remaining)];
             if let Err(err) = writer.write_all(slice).await {
                 return AttemptOutcome::Terminal(TransferEvent::Failed {
                     id: DownloadId::new(0),
                     error: format!("segment write failed: {err}"),
+                    downloaded_delta: 0,
                 });
             }
             let n = slice.len() as u64;
             cursor = cursor.saturating_add(n);
             total_done.fetch_add(n, Ordering::Relaxed);
-            net_fetched.fetch_add(n, Ordering::Relaxed);
             if last_flush.elapsed() >= FLUSH_INTERVAL {
                 if let Err(failure) = flush_segment(&mut writer, offset_atom, cursor).await {
                     return failure;
@@ -1693,6 +1759,7 @@ async fn flush_segment(
         AttemptOutcome::Terminal(TransferEvent::Failed {
             id: DownloadId::new(0),
             error: format!("segment flush failed: {err}"),
+            downloaded_delta: 0,
         })
     })?;
     // A concurrent checkpoint may copy this offset as soon as it is published.
@@ -1868,6 +1935,51 @@ pub fn parse_content_range_start(header: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_http_quota_on_finalization_excludes_delivered_progress() {
+        let id = DownloadId::new(8);
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut last_tick = Instant::now() - Duration::from_secs(1);
+        let mut since_tick = 32;
+        let mut pending = 32;
+        emit_single_stream_progress(
+            id,
+            32,
+            Some(40),
+            &mut last_tick,
+            &mut since_tick,
+            &mut pending,
+            &tx,
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TransferEvent::Progress(TransferProgress {
+                downloaded_delta: 32,
+                ..
+            }))
+        ));
+        pending += 8;
+        // A regular file cannot be used as a destination directory.
+        let invalid_dir = Path::new(file!());
+        let outcome = finalize_single_stream_file(
+            id,
+            &invalid_dir.join("sample.part"),
+            invalid_dir,
+            "sample",
+            40,
+            Some(40),
+            &mut pending,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Terminal(TransferEvent::Failed {
+                downloaded_delta: 8,
+                ..
+            })
+        ));
+    }
 
     impl SharedPacer {
         fn reserve_at(&mut self, bytes: u64, limit_bps: Option<u64>, now: Instant) -> Duration {
@@ -2113,10 +2225,13 @@ mod tests {
     async fn single_stream_flush_failure_is_terminal_for_the_original_download() {
         let mut writer = buffered_read_only_file().await;
         let id = DownloadId::new(17);
-        let outcome = flush_single_stream(&mut writer, id).await;
+        let outcome = flush_single_stream(&mut writer, id, 19).await;
         assert!(matches!(outcome,
-            Err(AttemptOutcome::Terminal(TransferEvent::Failed { id: failed_id, error }))
-                if failed_id == id && error.contains("disk flush failed")
+            Err(AttemptOutcome::Terminal(TransferEvent::Failed {
+                id: failed_id,
+                error,
+                downloaded_delta: 19,
+            })) if failed_id == id && error.contains("disk flush failed")
         ));
     }
 
@@ -2240,6 +2355,7 @@ mod tests {
         assert_eq!(contents, b"abcdWXYZ");
         assert_eq!(offset.load(Ordering::Relaxed), 4);
         assert_eq!(done.load(Ordering::Relaxed), 4);
+        assert_eq!(fetched.load(Ordering::Relaxed), 8);
         assert_eq!(pacer.lock().await.reserved_bytes, 8);
     }
 

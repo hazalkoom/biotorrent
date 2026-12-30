@@ -348,6 +348,44 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
 }
 
 #[test]
+fn failed_http_quota_checkpoints_progress_and_failure_once_across_restart() {
+    let (dir, db_path) = temp_db_path("failed-http-quota");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        assert!(
+            service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                id,
+                bytes_done: 1024,
+                bytes_total: Some(2048),
+                speed_bytes_per_sec: 32,
+                downloaded_delta: 32,
+                is_checking: false,
+            }))
+        );
+        let failure = TransferEvent::Failed {
+            id,
+            error: String::from("stream interrupted"),
+            downloaded_delta: 8,
+        };
+        assert!(service.apply_transfer_event(&failure));
+        assert!(!service.apply_transfer_event(&failure));
+        assert_eq!(service.quota().http_down_bytes, 40);
+        assert!(service.take_storage_error().is_none());
+    }
+    {
+        let service = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        assert_eq!(service.quota().http_down_bytes, 40);
+        assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Failed);
+        assert_eq!(service.list_downloads()[0].bytes_done(), 1024);
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
 fn persists_schedules_across_restarts_and_applies_migration_0003() {
     let (dir, db_path) = temp_db_path("schedules");
 

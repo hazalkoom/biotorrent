@@ -2087,6 +2087,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.service.apply_transfer_event(&TransferEvent::Failed {
                     id,
                     error: error.clone(),
+                    downloaded_delta: 0, // Torrent usage comes from session counters.
                 });
             }
             self.last_error = Some(error);
@@ -2148,7 +2149,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                         self.resume_meta.insert(id, resume_meta);
                     }
                 }
-                TransferEvent::Failed { id, error } => {
+                TransferEvent::Failed { id, error, .. } => {
                     self.active_cancels.remove(&id);
                     self.last_error = Some(error);
                 }
@@ -4459,6 +4460,45 @@ mod tests {
         assert_eq!(seeding.counts.seeding, 0);
         assert!(seeding.downloads.is_empty());
         app.shutdown();
+    }
+
+    #[test]
+    fn failed_http_quota_at_limit_pauses_other_transfers_and_blocks_restarts() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.runtime = None;
+        let id = app
+            .service
+            .add_http_download("http://127.0.0.1/one", None)
+            .expect("add");
+        let other = app
+            .service
+            .add_http_download("http://127.0.0.1/two", None)
+            .expect("add");
+        app.service.start_download(id).expect("start");
+        app.service.start_download(other).expect("start");
+        app.update_quota_policy(Some(40), true);
+        app.event_tx
+            .try_send(TransferEvent::Failed {
+                id,
+                error: String::from("stream interrupted"),
+                downloaded_delta: 40,
+            })
+            .expect("queue failure");
+
+        assert!(app.drain_transfer_events());
+        assert_eq!(app.service.quota().http_down_bytes, 40);
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Failed
+        );
+        assert_eq!(app.snapshot().counts.paused, 1);
+        app.start_task(other);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|err| err.contains("quota"))
+        );
     }
 
     #[test]

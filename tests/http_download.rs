@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::http::{HttpConfig, HttpDownloader, HttpResumeMeta, TransferEvent};
-use rustorrent::domain::DownloadId;
+use rustorrent::application::AppService;
+use rustorrent::domain::{DownloadId, DownloadStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
@@ -1045,6 +1047,168 @@ fn parse_range_header(req: &str) -> Option<(u64, u64)> {
         }
     }
     None
+}
+
+async fn quota_without_progress(
+    addr: std::net::SocketAddr,
+    config: HttpConfig,
+) -> (DownloadStatus, u64) {
+    let dir = temp_test_dir("quota");
+    let url = format!("http://{addr}/quota.bin");
+    let mut service = AppService::new(InMemoryStore::new());
+    let id = service.add_http_download(&url, None).expect("add");
+    service.start_download(id).expect("start");
+    let downloader = HttpDownloader::with_proxy_and_config(None, config).expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    // Force every progress try_send to fail regardless of how quickly the workers run.
+    // The returned terminal event must carry the entire remaining payload.
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    let event = downloader
+        .download(
+            id,
+            &url,
+            &dir,
+            "quota.bin",
+            HttpResumeMeta::default(),
+            cancel_rx,
+            tx,
+        )
+        .await;
+    assert!(service.apply_transfer_event(&event));
+    assert!(!service.apply_transfer_event(&event));
+    std::fs::remove_dir_all(dir).expect("cleanup");
+    (
+        service.list_downloads()[0].status(),
+        service.quota().http_down_bytes,
+    )
+}
+
+const TRUNCATED: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n01234567890123456789";
+
+async fn quota_after_retry(second_response: &'static [u8]) -> (DownloadStatus, u64) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        for response in [TRUNCATED, second_response] {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = read_http_request(&mut socket).await;
+            socket.write_all(response).await.expect("response");
+        }
+    });
+    let result = quota_without_progress(
+        addr,
+        HttpConfig {
+            connections: 1,
+            max_retries: 1,
+            retry_base_delay: std::time::Duration::ZERO,
+            ..HttpConfig::default()
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("missing retry")
+        .expect("server");
+    result
+}
+
+#[tokio::test]
+async fn failed_http_quota_counts_both_truncated_attempts() {
+    assert_eq!(
+        quota_after_retry(TRUNCATED).await,
+        (DownloadStatus::Failed, 40)
+    );
+}
+
+#[tokio::test]
+async fn failed_http_quota_survives_non_retryable_status_on_retry() {
+    let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert_eq!(
+        quota_after_retry(missing).await,
+        (DownloadStatus::Failed, 20)
+    );
+}
+
+async fn quota_after_interrupted_segments(fallback: Option<&'static str>) -> (DownloadStatus, u64) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        // Probe, two segment requests in either order, then an optional full retry.
+        let requests = if fallback.is_some() { 4 } else { 3 };
+        for _ in 0..requests {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_http_request(&mut socket).await;
+            let response = match parse_range_header(&request) {
+                Some((0, 0)) => String::from(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/16\r\n\
+                     Content-Length: 1\r\nConnection: close\r\n\r\n0",
+                ),
+                Some((8, 15)) if fallback.is_some() => String::from(
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+                Some((start, end)) => {
+                    let body = if fallback.is_some() {
+                        "01234567"
+                    } else {
+                        "0123"
+                    };
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/16\r\n\
+                         Content-Length: 8\r\nConnection: close\r\n\r\n{body}"
+                    )
+                }
+                None => fallback.expect("unexpected full request").to_owned(),
+            };
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("response");
+        }
+    });
+    let result = quota_without_progress(
+        addr,
+        HttpConfig {
+            connections: 2,
+            min_segment_bytes: 1,
+            max_retries: 0,
+            ..HttpConfig::default()
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("missing segment or fallback request")
+        .expect("server");
+    result
+}
+
+#[tokio::test]
+async fn failed_http_quota_aggregates_interrupted_segments() {
+    assert_eq!(
+        quota_after_interrupted_segments(None).await,
+        (DownloadStatus::Failed, 8)
+    );
+}
+
+#[tokio::test]
+async fn failed_http_quota_includes_discarded_segments_on_successful_fallback() {
+    let success =
+        "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef";
+    assert_eq!(
+        quota_after_interrupted_segments(Some(success)).await,
+        (DownloadStatus::Completed, 24)
+    );
+}
+
+#[tokio::test]
+async fn failed_http_quota_includes_discarded_segments_on_failed_fallback() {
+    let missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert_eq!(
+        quota_after_interrupted_segments(Some(missing)).await,
+        (DownloadStatus::Failed, 8)
+    );
 }
 
 #[tokio::test]

@@ -743,14 +743,7 @@ impl<S: DownloadStore> AppService<S> {
                 let kind = dl.kind();
                 dl.mark_completed(*bytes_total);
                 self.final_paths.insert(*id, final_path.clone());
-                if *downloaded_delta > 0 {
-                    self.quota
-                        .record(kind, TrafficDirection::Download, *downloaded_delta);
-                }
-                let persist_res = self.store.persist(*id);
-                let quota_res = self.store.save_quota(&self.quota);
-                self.record_result(persist_res);
-                self.record_result(quota_res);
+                self.checkpoint_transfer(*id, kind, *downloaded_delta);
                 true
             }
             TransferEvent::Paused {
@@ -767,29 +760,35 @@ impl<S: DownloadStore> AppService<S> {
                     return false;
                 }
                 dl.record_http_total(resume_meta.expected_total);
-                if *downloaded_delta > 0 {
-                    self.quota
-                        .record(kind, TrafficDirection::Download, *downloaded_delta);
-                }
-                let persist_res = self.store.persist(*id);
-                let quota_res = self.store.save_quota(&self.quota);
-                self.record_result(persist_res);
-                self.record_result(quota_res);
+                self.checkpoint_transfer(*id, kind, *downloaded_delta);
                 true
             }
-            TransferEvent::Failed { id, error } => {
+            TransferEvent::Failed {
+                id,
+                error,
+                downloaded_delta,
+            } => {
                 let Some(dl) = self.store.get_mut(*id) else {
                     return false;
                 };
                 if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
                     return false;
                 }
+                let kind = dl.kind();
                 dl.mark_failed(error);
-                let persist_res = self.store.persist(*id);
-                self.record_result(persist_res);
+                self.checkpoint_transfer(*id, kind, *downloaded_delta);
                 true
             }
         }
+    }
+
+    fn checkpoint_transfer(&mut self, id: DownloadId, kind: DownloadKind, downloaded_delta: u64) {
+        self.quota
+            .record(kind, TrafficDirection::Download, downloaded_delta);
+        let result = self.store.persist(id);
+        self.record_result(result);
+        // Earlier progress can still be unsaved even when the terminal delta is zero.
+        self.persist_quota();
     }
 
     /// Persists all current download progress snapshots and quota counters to storage.
@@ -1555,6 +1554,7 @@ mod tests {
         let late_failed = TransferEvent::Failed {
             id,
             error: String::from("stale error"),
+            downloaded_delta: 400,
         };
         let late_completed = TransferEvent::Completed {
             id,
@@ -1606,6 +1606,7 @@ mod tests {
                     assert!(service.apply_transfer_event(&TransferEvent::Failed {
                         id,
                         error: String::from("network error"),
+                        downloaded_delta: 0,
                     }));
                 }
             }

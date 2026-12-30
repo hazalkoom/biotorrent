@@ -61,7 +61,7 @@ Open **Quota & Rules** to set limits or add a daily schedule. BioTorrent checks 
 
 HTTP downloads can use caps below **16 KiB/s**. A positive download cap below that threshold pauses queued and active torrents. The same minimum applies to upload caps when torrent uploading is enabled. Only the upload cap affects seeders. If seeding stops, the download stays **Completed**. Raise the relevant cap to at least **16 KiB/s**, choose **Unlimited**, or wait for the schedule to change, then resume paused torrents.
 
-The monthly quota counts downloaded and uploaded payload, including torrent seeding. Your provider may also count protocol overhead. With auto-pause enabled, reaching the limit pauses transfers and blocks new starts. Choose **Reset Counters** at the start of your billing period. Counters survive restarts and do not reset automatically.
+The monthly quota counts downloaded and uploaded payload, including torrent seeding. HTTP downloads count bytes received even if a transfer fails or retries part of the file. Your provider may also count protocol overhead. With auto-pause enabled, reaching the limit pauses transfers and blocks new starts. Choose **Reset Counters** at the start of your billing period. Counters survive restarts and do not reset automatically.
 
 Torrent uploading is off by default. Enable **Allow torrent uploading & seeding** in **Settings**, then choose **Seed Until Stopped** or **Stop On Completion** in **Quota & Rules**. Stopping a seeder leaves the download marked **Completed**. To apply new torrent connection settings, pause active torrents and stop any seeders. HTTP downloads can keep running.
 
