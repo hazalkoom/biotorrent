@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { download, openUi } from "./harness.mjs";
+import { download, openUi, test } from "./harness.mjs";
 
 const cases = [
   [null, undefined],

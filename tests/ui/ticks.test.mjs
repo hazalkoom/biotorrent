@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { download, openUi } from "./harness.mjs";
+import { download, openUi, test } from "./harness.mjs";
 
 // Deliver the desktop's 200 ms snapshots synchronously so tests need no clock.
 function startTransfer({ update, get }, section = "all", fields = {}) {

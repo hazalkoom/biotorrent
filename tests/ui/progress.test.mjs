@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { download, openUi } from "./harness.mjs";
+import { download, openUi, test } from "./harness.mjs";
 
 const file = (index, done = 0) => ({ index, relative_path: 'part-' + index,
   length_bytes: 100, selected: true, done_bytes: done, progress_percent: done, state: "selected" });
