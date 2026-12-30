@@ -15,12 +15,36 @@ $stage = "dist\biotorrent-$version-windows-x86_64"
 $archive = "dist\biotorrent-$version-windows-x86_64.zip"
 $installer = "dist\biotorrent-$version-windows-x86_64-setup.exe"
 
-cargo build --release --locked --bin biotorrent
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+# Cargo reports the actual path even with a custom target directory or target triple.
+$executable = $null
+$artifactCount = 0
+$previousEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    cargo build --release --locked --bin biotorrent --message-format=json-render-diagnostics | ForEach-Object {
+        $message = ConvertFrom-Json -InputObject $_
+        if ($message.reason -ceq "compiler-artifact" -and $message.target.name -ceq "biotorrent" -and
+            $message.target.kind -ccontains "bin" -and $message.executable) {
+            $artifactCount++
+            $executable = $message.executable
+        }
+    }
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+} finally {
+    [Console]::OutputEncoding = $previousEncoding
+}
+if (-not $executable) { throw "Cargo did not report a biotorrent executable" }
+if ($artifactCount -gt 1) { throw "Cargo reported multiple biotorrent executables" }
+if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+    throw "Missing biotorrent executable reported by Cargo: $executable"
+}
+if ((Get-Item -LiteralPath $executable).Length -eq 0) {
+    throw "Empty biotorrent executable reported by Cargo: $executable"
+}
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item "target\release\biotorrent.exe" "$stage\biotorrent.exe"
+Copy-Item -LiteralPath $executable -Destination "$stage\biotorrent.exe"
 if ((Get-Item -LiteralPath "$stage\biotorrent.exe").Length -le 0) {
     throw "cargo build produced an empty biotorrent.exe"
 }

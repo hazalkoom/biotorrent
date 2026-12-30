@@ -74,10 +74,13 @@ These jobs can be scheduled; do not burden every small documentation PR with exp
 
 ## 6. Release pipeline
 
+The Linux and Windows packaging scripts stage the `biotorrent` executable reported by the current Cargo build. Both ZIPs, the desktop entry, the portable handler generator and the Windows installer use that staged copy. A custom `CARGO_TARGET_DIR` can contain spaces. Packaging stops before staging if Cargo reports no matching executable, multiple matches, or a missing or empty file.
+
+Run `python3 -m unittest discover -s scripts -p 'test_package_*_target.py'` on Linux with Cargo and PowerShell (`pwsh`) to check both scripts against isolated build directories.
+
 Releases require human approval and a version tag.
 
 The tag workflow requires one ZIP and a checksum manifest from each of the Linux and Windows packaging jobs. If Inno Setup is available, it also attaches the Windows installer. A ZIP-only Windows build can be published with either changelog notes or generated notes. Run `python3 -B scripts/test_release_assets.py` to exercise the publication step offline with synthetic artifacts and a recording GitHub CLI stub.
-
 1. Confirm changelog, version, migration compatibility and release notes.
 2. Run full Linux/Windows test matrix.
 3. Build release binaries/installers with reproducible configuration.
