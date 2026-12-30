@@ -7,8 +7,9 @@ import { test as nodeTest } from "node:test";
 
 const html = readFileSync(new URL("../../assets/ui/index.html", import.meta.url), "utf8");
 const scriptPath = new URL("../../assets/ui/app.js", import.meta.url);
-// Naming the real bundled source lets V8 coverage attribute executed frontend lines.
-const script = new Script(readFileSync(scriptPath, "utf8"), { filename: fileURLToPath(scriptPath) });
+// Execute only this fixed repository source in jsdom's isolated context with resource loading off.
+// Test payloads never become script text. The filename preserves real-source V8 attribution.
+const script = new Script(readFileSync(scriptPath, "utf8"), { filename: fileURLToPath(scriptPath) }); // NOSONAR — reviewed S1523 test-only execution of a fixed, trusted source.
 
 export function download(fields = {}) {
   return {

@@ -43,3 +43,7 @@ Rust, Python and JavaScript report production-source line coverage. Python addit
 The Python PDF-guide generator remains untested. Coverage reports include its unexecuted lines. Existing dependency/advisory and CodeQL jobs continue unchanged. Coverage instrumentation and the Codecov client run only during development/CI.
 
 Local builds run one compiler job under a 4 GiB memory cap. These investigation settings protect the development host and do not change application limits.
+
+## Test harness execution review
+
+Sonar rule S1523 reports the VM compilation used by the DOM harness. The source is the fixed repository-relative assets/ui/app.js file and is evaluated inside jsdom's isolated context with resource loading disabled. User input, downloaded metadata and test payloads never become script source. The existing tests require executing that bundled application to observe its behavior. A single-line NOSONAR annotation records this reviewed test-only case. It does not apply to production code or the other tests. It does not establish that Node VM is a sandbox for untrusted code.

@@ -128,17 +128,18 @@ class CheckBudgetsBenchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "summary.md"
             out_file.write_text("existing summary\n", encoding="utf-8")
+            payload = self._valid_payload()
+            output_path = str(out_file)
             with self.assertRaisesRegex(ValueError, "path escapes repository root"):
-                self._check_stdin_payload(
-                    self._valid_payload(), "--summary-out", str(out_file)
-                )
+                self._check_stdin_payload(payload, "--summary-out", output_path)
             self.assertEqual(out_file.read_text(encoding="utf-8"), "existing summary\n")
 
     def test_summary_write_failure_propagates(self) -> None:
         with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
             # A directory is always an invalid report file, regardless of OS permissions.
+            payload = self._valid_payload()
             with self.assertRaises(OSError):
-                self._check_stdin_payload(self._valid_payload(), "--summary-out", tmp)
+                self._check_stdin_payload(payload, "--summary-out", tmp)
 
     def test_malformed_json_fails_with_exit_2(self) -> None:
         with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:

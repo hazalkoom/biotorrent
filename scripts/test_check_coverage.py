@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_coverage import main, parse_report
+from check_coverage import REPOSITORY_ROOT, main, parse_report
 
 
 def report(source="src/main.rs", found=2, hit=1):
@@ -27,7 +27,7 @@ class CoverageValidationTests(unittest.TestCase):
                 parse_report(text)
 
     def test_floor_and_required_sources_are_checked_for_every_report(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=REPOSITORY_ROOT) as directory:
             path = Path(directory) / "coverage.lcov"
             path.write_text(report(), encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -42,7 +42,7 @@ class CoverageValidationTests(unittest.TestCase):
             parse_report("LF:1\nLH:1\nSF:assets/ui/app.js\nend_of_record\n")
 
     def test_missing_and_empty_reports_fail_even_after_valid_report(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=REPOSITORY_ROOT) as directory:
             valid = Path(directory) / "valid.lcov"
             invalid = Path(directory) / "invalid.lcov"
             valid.write_text(report(), encoding="utf-8")
@@ -57,6 +57,26 @@ class CoverageValidationTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as error:
                     main(["unused.lcov", "--minimum-percent", value])
                 self.assertEqual(error.exception.code, 2)
+
+    def test_report_paths_outside_the_checkout_are_rejected(self):
+        with tempfile.TemporaryDirectory() as outside:
+            report_path = Path(outside) / "outside.lcov"
+            report_path.write_text(report(), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main([str(report_path)]), 1)
+
+    @unittest.skipUnless(hasattr(Path, "symlink_to"), "symlinks unavailable")
+    def test_report_symlinks_cannot_escape_the_checkout(self):
+        with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory(dir=REPOSITORY_ROOT) as inside:
+            report_path = Path(outside) / "outside.lcov"
+            report_path.write_text(report(), encoding="utf-8")
+            link = Path(inside) / "linked.lcov"
+            try:
+                link.symlink_to(report_path)
+            except OSError as error:
+                self.skipTest(f"creating symlinks is unavailable: {error}")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main([str(link)]), 1)
 
 
 if __name__ == "__main__":
