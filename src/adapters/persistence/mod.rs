@@ -417,12 +417,13 @@ impl DownloadStore for SqliteStore {
 
     fn save_resume_meta(&mut self, id: DownloadId, meta: &HttpResumeMeta) -> Result<(), String> {
         let now = now_epoch_ms();
-        self.conn
+        let updated = self
+            .conn
             .execute(
                 "UPDATE downloads
                  SET etag = ?1, last_modified = ?2, bytes_total = COALESCE(?3, bytes_total),
                      updated_at = ?4
-                 WHERE id = ?5",
+                 WHERE id = ?5 AND kind = 'Http'",
                 params![
                     meta.etag.as_deref(),
                     meta.last_modified.as_deref(),
@@ -437,6 +438,15 @@ impl DownloadStore for SqliteStore {
                     id.as_u64()
                 )
             })?;
+        if updated != 1 {
+            return Err(format!(
+                "failed to save resume metadata for {id}: no HTTP row updated"
+            ));
+        }
+        // A later checkpoint writes bytes_total from this cached download.
+        if let Some(download) = self.get_mut(id) {
+            download.record_http_total(meta.expected_total);
+        }
         Ok(())
     }
 
