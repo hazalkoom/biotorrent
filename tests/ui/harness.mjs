@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { test as nodeTest } from "node:test";
 
 const html = readFileSync(new URL("../../assets/ui/index.html", import.meta.url), "utf8");
-const script = readFileSync(new URL("../../assets/ui/app.js", import.meta.url), "utf8");
+const scriptPath = new URL("../../assets/ui/app.js", import.meta.url);
+// Execute only this fixed repository source in jsdom's isolated context with resource loading off.
+// Test payloads never become script text. The filename preserves real-source V8 attribution.
+const script = new Script(readFileSync(scriptPath, "utf8"), { filename: fileURLToPath(scriptPath) }); // NOSONAR — reviewed S1523 test-only execution of a fixed, trusted source.
 
 export function download(fields = {}) {
   return {
@@ -50,7 +55,8 @@ export async function openUi(t) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (error) => errors.push(error.cause ?? error));
-  const { window } = new JSDOM(html, { runScripts: "outside-only", virtualConsole });
+  const dom = new JSDOM(html, { runScripts: "outside-only", virtualConsole });
+  const { window } = dom;
   const { document } = window;
   t.after(() => {
     window.close();
@@ -58,7 +64,7 @@ export async function openUi(t) {
   });
   window.ipc = { postMessage: (json) => messages.push(JSON.parse(json)) };
   const ready = new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
-  window.eval(script);
+  script.runInContext(dom.getInternalVMContext());
   await ready;
   assert.deepEqual(messages.splice(0), [{ cmd: "get_state" }]);
   function get(selector) {

@@ -105,6 +105,11 @@ bash scripts/dev.sh all
 
 # Run core performance benchmarks
 bash scripts/dev.sh bench
+
+# Run frontend and browser-extension tests with JavaScript coverage
+mkdir -p coverage
+npm --prefix tests/ui ci --ignore-scripts
+npm --prefix tests/ui run coverage
 ```
 
 ### Architecture & Documentation

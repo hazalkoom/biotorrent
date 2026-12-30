@@ -115,6 +115,35 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 
 At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs build, dependency/security checks. Feature PRs affecting platform code must compile/test on both Linux and Windows. Release candidates must pass cross-platform smoke tests and manual review of file association, tray, notifications, installer/uninstaller and browser native messaging where included.
 
+### Executed tests and coverage publication
+
+CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in `tests/cli_smoke.rs` uses isolated per-process profile directories, closed stdin, bounded output and a ten-second process deadline. It exercises summary and manifest modes, invalid CLI input and native messaging across separate invocations. It does not open a desktop window or prove coexistence with a live desktop process.
+
+The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
+
+The LLVM job also runs all discovered Python script tests with coverage.py 7.18.1, a test-only Apache-2.0 tool. Subprocess collection and combination include CLI tests that execute Python in child processes. Copied shell fixtures and PowerShell are exercised by their existing tests and platform gates, and are outside the Python and JavaScript coverage measurements. Stable Rust documentation tests execute in the workspace test jobs and are outside the LLVM line report.
+
+The same LLVM job downloads the JavaScript report and uploads the three LCOV reports together to Codecov using GitHub OIDC. Only that job has `id-token: write` permission. No upload secret is committed. Missing reports, missing executed production sources and uploader errors fail the job. The existing Rust 50% line floor remains enforced. Codecov tracks the combined project baseline with a one-percentage-point tolerance and a 60% changed-line target. The initial project comparison requires a successful default-branch upload. All referenced actions are pinned to immutable commits.
+
+Run the additional local checks from the repository root.
+
+```bash
+mkdir -p coverage
+python3 -m venv /tmp/biotorrent-coverage
+/tmp/biotorrent-coverage/bin/python -m pip install coverage==7.18.1
+/tmp/biotorrent-coverage/bin/python -m coverage erase
+/tmp/biotorrent-coverage/bin/python -m coverage run -m unittest discover -s scripts -p 'test_*.py'
+/tmp/biotorrent-coverage/bin/python -m coverage combine
+/tmp/biotorrent-coverage/bin/python -m coverage lcov
+npm --prefix tests/ui ci --ignore-scripts
+npm --prefix tests/ui run coverage
+python3 scripts/check_coverage.py coverage/python.lcov coverage/javascript.lcov \
+  --require-source scripts/agent-context.py --require-source assets/ui/app.js \
+  --require-source browser-extension/src/background.js
+```
+
+The [December 30 coverage audit](TEST_COVERAGE_AUDIT.md) records the added cases and the remaining issue-linked gaps. Coverage percentages describe measured execution and do not establish correctness, security or complete real-user lifecycle coverage.
+
 ### WebView progress regressions
 
 Install the locked development-only DOM packages with `npm --prefix tests/ui ci --ignore-scripts` and run `npm --prefix tests/ui test`. The node:test suite executes the embedded frontend against jsdom with external resource loading disabled. Repeated full snapshots and compact progress patches exercise drafts, focus, cursor selection, file scrolling, stable controls, proxy saves, listener transitions and one-shot clipboard behavior. The tests use synthetic data and close each window after execution. A single suite entry discovers test modules and loads shared DOM dependencies once, avoiding repeated startup on slow filesystems while preserving the 15-second timeout. Custom speed validation uses the same DOM harness for both download and upload commands, retaining the 40 input/command cases introduced in #96. jsdom does not verify native WebView layout, OS focus behavior or real network transfers.
