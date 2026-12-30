@@ -177,7 +177,7 @@ At startup and after connection or proxy changes, the desktop builds the HTTP do
 
 - A single owned session per application process unless library constraints require isolation.
 - Adapter maps `librqbit` session/handle types into application-owned IDs, snapshots and commands.
-- Validate info hash uniqueness and duplicate-add semantics.
+- Each managed torrent has one task ID and one info hash per session. The adapter supplies the task ID as the engine's preferred ID so concurrent adds compete under the same lock for both identifiers. A conflicting add fails without resuming the owner or changing its files. Retrying the same pair resumes a paused torrent and keeps its existing storage selection. Removing the owner frees the hash for a new task.
 - Preserve engine-managed piece verification and storage semantics; do not reimplement them in the app.
 - File selections/priorities are translated at the adapter boundary.
 - Peer and tracker updates are sampled/throttled; never persist large high-frequency peer snapshots.

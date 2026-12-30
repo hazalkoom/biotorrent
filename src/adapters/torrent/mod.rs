@@ -18,8 +18,9 @@ use std::time::Duration;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode,
-    ListenerOptions, ManagedTorrentShared, PeerConnectionOptions, Session, SessionOptions,
-    TorrentMetadata as RqbitTorrentMetadata, TorrentStatsState, torrent_from_bytes,
+    ListenerOptions, Magnet, ManagedTorrent, ManagedTorrentShared, ManagedTorrentState,
+    PeerConnectionOptions, Session, SessionOptions, TorrentMetadata as RqbitTorrentMetadata,
+    TorrentStatsState, torrent_from_bytes,
 };
 
 use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
@@ -131,6 +132,10 @@ pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
 type SharedSelectedFiles = Arc<Mutex<Option<HashSet<usize>>>>;
 
 /// Adapter managing a single `librqbit::Session` and mapping `DownloadId` -> `librqbit` torrent ID.
+///
+/// A task and an info hash may each belong to only one managed torrent. Re-adding the
+/// same pair resumes a paused or failed handle and preserves its storage selection. Use
+/// [`Self::update_selected_files`] to change the selection after adding.
 #[derive(Clone)]
 pub struct TorrentAdapter {
     session: Arc<Session>,
@@ -309,22 +314,36 @@ impl TorrentAdapter {
     ///
     /// # Errors
     ///
-    /// Returns an error string if `librqbit` rejects the magnet or fails to resolve metadata.
+    /// Returns an error on conflicting ownership, invalid magnets, or resolution/resume failure.
     pub async fn add_magnet(
         &self,
         id: DownloadId,
         magnet: &str,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
-        let add = AddTorrent::from_url(magnet);
-        self.add_inner(id, add, only_files).await
+        // librqbit resolves a magnet before detecting duplicates. Avoid peer discovery for
+        // an existing torrent, including one originally added from a local file.
+        let hash = Magnet::parse(magnet)
+            .map_err(|_| String::from("invalid magnet link"))?
+            .as_id20()
+            .ok_or_else(|| String::from("magnet link requires a BitTorrent v1 info hash"))?;
+        if let Some(handle) = self.session.get(hash.into()) {
+            return self.reuse_torrent(id, &handle).await;
+        }
+        self.add_inner(
+            id,
+            AddTorrent::from_url(magnet),
+            &hash.as_string(),
+            only_files,
+        )
+        .await
     }
 
     /// Reads a local `.torrent` file and adds it to the session under `id`.
     ///
     /// # Errors
     ///
-    /// Returns an error string if the file cannot be read or `librqbit` rejects the metadata.
+    /// Returns an error on conflicting ownership, unreadable or invalid metadata, or resume failure.
     pub async fn add_torrent_file(
         &self,
         id: DownloadId,
@@ -336,7 +355,7 @@ impl TorrentAdapter {
             .map_err(|err| format!("failed to read .torrent file: {err}"))?;
         let meta = inspect_torrent_bytes(&bytes)?;
         let add = AddTorrent::from_bytes(bytes);
-        let added = self.add_inner(id, add, only_files).await?;
+        let added = self.add_inner(id, add, &meta.info_hash, only_files).await?;
         Ok(TorrentMetadata {
             name: meta.name,
             info_hash: added.info_hash,
@@ -349,8 +368,13 @@ impl TorrentAdapter {
         &self,
         id: DownloadId,
         add: AddTorrent<'_>,
+        info_hash: &str,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
+        // librqbit checks both the preferred ID and the info hash under its session
+        // write lock, before creating storage. This also covers racing adapter clones.
+        let preferred_id = usize::try_from(id.as_u64())
+            .map_err(|_| format!("torrent {id} exceeds the session ID range"))?;
         let initial_set = only_files
             .as_ref()
             .map(|indices| indices.iter().copied().collect::<HashSet<usize>>());
@@ -363,6 +387,7 @@ impl TorrentAdapter {
             .boxed(),
         );
         let opts = AddTorrentOptions {
+            preferred_id: Some(preferred_id),
             overwrite: true,
             only_files,
             storage_factory,
@@ -375,36 +400,66 @@ impl TorrentAdapter {
             .await
             .map_err(|err| format!("failed to add torrent: {err}"))?;
 
-        let (rqbit_id, handle) = match resp {
-            AddTorrentResponse::Added(rid, h) => (rid, h),
-            AddTorrentResponse::AlreadyManaged(rid, h) => {
-                let _ = self.session.unpause(&h).await;
-                (rid, h)
+        let handle = match resp {
+            AddTorrentResponse::Added(rid, handle) => {
+                let mut map = self
+                    .handles
+                    .lock()
+                    .map_err(|_| String::from("torrent handle map lock poisoned"))?;
+                let mut sets = self
+                    .selected_sets
+                    .lock()
+                    .map_err(|_| String::from("torrent selection map lock poisoned"))?;
+                map.insert(id, rid);
+                sets.insert(id, shared_selected);
+                handle
+            }
+            AddTorrentResponse::AlreadyManaged(_, handle) => {
+                if handle.info_hash().as_string() != info_hash {
+                    return Err(format!("task {id} already manages a different torrent"));
+                }
+                return self.reuse_torrent(id, &handle).await;
             }
             AddTorrentResponse::ListOnly(_) => {
                 return Err(String::from("unexpected ListOnly response from librqbit"));
             }
         };
+        Ok(Self::handle_metadata(&handle))
+    }
 
-        // Short synchronous lock scope: never hold the MutexGuard across `.await`.
-        if let Ok(mut map) = self.handles.lock() {
-            map.insert(id, rqbit_id);
+    async fn reuse_torrent(
+        &self,
+        id: DownloadId,
+        handle: &Arc<ManagedTorrent>,
+    ) -> Result<TorrentMetadata, String> {
+        // Only the successful add owns the storage factory and its shared selection.
+        // A concurrent add can see the engine handle before its owner registers it.
+        if self.lookup_id(id) != Some(handle.id()) {
+            return Err(String::from("torrent is already managed by another task"));
         }
-        if let Ok(mut sets) = self.selected_sets.lock() {
-            sets.insert(id, shared_selected);
+        // A failed check leaves the pause flag clear. Unpause restarts verification
+        // with this handle's storage factory and selected files.
+        if handle.is_paused() || handle.with_state(|s| matches!(s, ManagedTorrentState::Error(_))) {
+            self.session
+                .unpause(handle)
+                .await
+                .map_err(|err| format!("failed to resume torrent: {err}"))?;
         }
+        Ok(Self::handle_metadata(handle))
+    }
 
+    fn handle_metadata(handle: &ManagedTorrent) -> TorrentMetadata {
         let stats = handle.stats();
         let name = handle
             .name()
             .unwrap_or_else(|| String::from("torrent-download"));
 
-        Ok(TorrentMetadata {
+        TorrentMetadata {
             name: sanitize_filename(&name),
             info_hash: handle.info_hash().as_string(),
             total_bytes: stats.total_bytes,
             files: Vec::new(),
-        })
+        }
     }
 
     /// Returns `true` if `id` is already registered in this active `librqbit` session.
@@ -1129,6 +1184,108 @@ mod tests {
             .expect("create replacement");
         assert!(!replacement.session.cancellation_token().is_cancelled());
         assert_eq!(replacement.session_payload_bytes(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn duplicate_owner_retry_keeps_the_storage_selection() {
+        use std::sync::Arc;
+
+        use crate::domain::DownloadId;
+
+        let dir = std::env::temp_dir().join(format!("rustorrent-retry-{}", std::process::id()));
+        let adapter = TorrentAdapter::new(dir.clone(), true)
+            .await
+            .expect("session");
+        let path = dir.join("test.torrent");
+        std::fs::write(
+            &path,
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee",
+        )
+        .expect("write torrent");
+        let id = DownloadId::new(10);
+        adapter
+            .add_torrent_file(id, &path, Some(vec![0]))
+            .await
+            .expect("add");
+        let selection = || Arc::clone(&adapter.selected_sets.lock().expect("selections")[&id]);
+        let original = selection();
+        adapter.pause(id).await.expect("pause");
+        adapter
+            .add_torrent_file(id, &path, None)
+            .await
+            .expect("retry");
+        assert!(Arc::ptr_eq(&original, &selection()));
+        let handle = adapter
+            .session
+            .get(adapter.lookup_id(id).expect("id").into())
+            .expect("handle");
+        assert!(!handle.is_paused());
+        adapter.remove(id, false).await.expect("remove");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn duplicate_owner_retry_restarts_a_failed_torrent() {
+        use crate::domain::DownloadId;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let dir =
+            std::env::temp_dir().join(format!("rustorrent-error-retry-{}", std::process::id()));
+        let adapter = TorrentAdapter::new(dir.clone(), true)
+            .await
+            .expect("session");
+        let path = dir.join("test.torrent");
+        let payload = dir.join("x");
+        // The missing piece hash fails verification only when the piece is present.
+        std::fs::write(&payload, b"x").expect("write piece");
+        std::fs::write(
+            &path,
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces0:ee",
+        )
+        .expect("write torrent");
+        let id = DownloadId::new(11);
+        let meta = adapter
+            .add_torrent_file(id, &path, Some(vec![0]))
+            .await
+            .expect("add");
+        let handle = adapter
+            .session
+            .get(adapter.lookup_id(id).expect("id").into())
+            .expect("handle");
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, handle.wait_until_initialized())
+            .await
+            .expect("verification timed out")
+            .expect_err("missing piece hash");
+        assert!(!handle.is_paused());
+
+        std::fs::remove_file(&payload).expect("remove piece");
+        std::fs::create_dir(&payload).expect("block file creation");
+        let err = adapter
+            .add_torrent_file(id, &path, None)
+            .await
+            .expect_err("storage is blocked");
+        assert!(err.contains("failed to resume torrent"), "{err}");
+
+        std::fs::remove_dir(&payload).expect("unblock file creation");
+        let magnet = format!("magnet:?xt=urn:btih:{}", meta.info_hash);
+        let other = DownloadId::new(12);
+        adapter
+            .add_magnet(other, &magnet, None)
+            .await
+            .expect_err("another task cannot restart the failed owner");
+        assert!(!adapter.is_managed(other));
+        assert!(!payload.exists());
+        adapter.add_magnet(id, &magnet, None).await.expect("retry");
+        timeout(deadline, handle.wait_until_initialized())
+            .await
+            .expect("retry timed out")
+            .expect("original handle restarted");
+        assert!(handle.live().is_some());
+        assert_eq!(handle.only_files(), Some(vec![0]));
+        adapter.remove(id, false).await.expect("remove");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[tokio::test]
