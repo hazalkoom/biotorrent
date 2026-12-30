@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
+import { test as nodeTest } from "node:test";
 
 const html = readFileSync(new URL("../../assets/ui/index.html", import.meta.url), "utf8");
 const script = readFileSync(new URL("../../assets/ui/app.js", import.meta.url), "utf8");
@@ -36,6 +37,11 @@ function snapshot(fields) {
       enable_utp: true, peer_limit: 100, allow_upload_and_seeding: false, active_listen_port: null },
     detected_interfaces: [], os_paths: { db_path: "/sample.db" }, ...fields,
   };
+}
+
+// Bound each case independently of dependency loading and suite startup.
+export function test(name, body) {
+  return nodeTest(name, { timeout: 15000 }, body);
 }
 
 // Load only the bundled frontend. jsdom does not load external resources by default.

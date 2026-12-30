@@ -33,6 +33,8 @@ Use temporary directories and local-only fixtures:
 
 ### GUI component tests
 
+The DOM suite has a 60-second aggregate deadline, including dependency loading, and a shared 15-second timeout for each case. Each case creates and closes its own window. The aggregate allowance covers filesystem startup latency while preserving the individual case limit.
+
 Use `UiBridge` / `DesktopApp` IPC snapshot tests and `node --check` to verify accessible labels and user interactions:
 - Adding a URL/torrent.
 - Changing tabs/screens.

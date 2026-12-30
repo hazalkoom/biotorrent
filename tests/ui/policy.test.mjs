@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { openUi } from "./harness.mjs";
+import { openUi, test } from "./harness.mjs";
 
 const policy = {
   kill_switch_enabled: false, required_interface: "tun0",
