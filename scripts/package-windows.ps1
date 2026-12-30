@@ -1,6 +1,15 @@
 $ErrorActionPreference = "Stop"
 
-$meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+# A failed rerun must not leave a checksum manifest that looks current.
+$manifest = "dist\SHA256SUMS-windows.txt"
+if (Test-Path -LiteralPath $manifest -PathType Leaf) { Remove-Item -LiteralPath $manifest -Force }
+
+$metadata = cargo metadata --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
+$meta = $metadata | ConvertFrom-Json
+if (-not $meta.packages -or [string]::IsNullOrWhiteSpace($meta.packages[0].version)) {
+    throw "cargo metadata did not report a package version"
+}
 $version = $meta.packages[0].version
 $stage = "dist\biotorrent-$version-windows-x86_64"
 $archive = "dist\biotorrent-$version-windows-x86_64.zip"
@@ -36,21 +45,28 @@ if ((Get-Item -LiteralPath $executable).Length -eq 0) {
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item -LiteralPath $executable -Destination "$stage\biotorrent.exe"
-Copy-Item "README.md" "$stage\README.md"
-& "$stage\biotorrent.exe" --print-windows-reg | Out-File -Encoding ascii "$stage\register-handlers.reg"
-if ((Get-Item "$stage\register-handlers.reg").Length -le 0) {
-    throw "FAIL: biotorrent.exe --print-windows-reg produced empty output"
+if ((Get-Item -LiteralPath "$stage\biotorrent.exe").Length -le 0) {
+    throw "cargo build produced an empty biotorrent.exe"
 }
+Copy-Item "README.md" "$stage\README.md"
+Copy-Item "scripts\generate-handlers.ps1" "$stage\generate-handlers.ps1"
 
 if (Test-Path $archive) { Remove-Item -Force $archive }
 Compress-Archive -Path "$stage\*" -DestinationPath $archive
+& "$PSScriptRoot\test-portable-windows.ps1" -Archive $archive
 
+# The release workflow also uploads matching installers by filename when ISCC is absent.
+if (Test-Path -LiteralPath $installer -PathType Leaf) { Remove-Item -LiteralPath $installer -Force }
 $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
 if (-not $iscc -and (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
     $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 }
 if ($iscc) {
     & $iscc "/DMyAppVersion=$version" "scripts\installer-windows.iss"
+    if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $installer -PathType Leaf) -or (Get-Item -LiteralPath $installer).Length -le 0) {
+        throw "ISCC.exe did not produce a nonempty installer at $installer"
+    }
 } else {
     Write-Warning "Inno Setup (ISCC.exe) not found; skipping Windows installer build."
 }
@@ -64,7 +80,7 @@ Write-Host "PASS [size]: $archive is $zipSizeMiB MiB (budget <= 5.27 MiB)"
 $hashLines = @()
 $zipHash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 $hashLines += "$zipHash  $(Split-Path -Leaf $archive)"
-if (Test-Path $installer) {
+if ($iscc) {
     $exeSizeMiB = [Math]::Round((Get-Item $installer).Length / 1MB, 2)
     if ($exeSizeMiB -gt 5.77) {
         throw "FAIL [size]: $installer is $exeSizeMiB MiB (budget <= 5.77 MiB)"
@@ -73,6 +89,6 @@ if (Test-Path $installer) {
     $exeHash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
     $hashLines += "$exeHash  $(Split-Path -Leaf $installer)"
 }
-$hashLines | Out-File -Encoding ascii "dist\SHA256SUMS-windows.txt"
+$hashLines | Out-File -Encoding ascii $manifest
 Write-Host "Packaged: $archive"
-if (Test-Path $installer) { Write-Host "Packaged installer: $installer" }
+if ($iscc) { Write-Host "Packaged installer: $installer" }

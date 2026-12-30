@@ -6,6 +6,7 @@
 - Git.
 - Bash on Linux; Windows users may use Git Bash/WSL for the supplied shell helpers. A PowerShell equivalent can be added if Windows contributors need native shell support.
 - Python 3 (standard library only for project helper scripts).
+- Node.js and npm for the `ui` and `all` checks. Follow the [UI test setup](../README.md#development--testing) before running either command.
 - GitHub CLI (`gh`) only for opening/pushing PRs and checking GitHub state.
 
 ## 2. Core Rust tools

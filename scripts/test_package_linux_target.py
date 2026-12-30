@@ -54,8 +54,9 @@ class LinuxPackageTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         with zipfile.ZipFile(self.archive) as archive:
             self.assertEqual(archive.read(f"{self.stem}/biotorrent.desktop"), b"FRESH\n")
-            self.assertTrue(
-                archive.read(f"{self.stem}/biotorrent") == (target / "release/biotorrent").read_bytes(),
+            self.assertEqual(
+                archive.read(f"{self.stem}/biotorrent"),
+                (target / "release/biotorrent").read_bytes(),
                 "Archived executable differs from Cargo output",
             )
 
