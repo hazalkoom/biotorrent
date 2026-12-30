@@ -91,6 +91,12 @@ The tag workflow requires one ZIP and a checksum manifest from each of the Linux
 
 `cargo-dist` is a candidate for release automation, not yet selected. Validate its supported formats and installer behavior against requirements. Potential packages include Windows installer/portable archive and Linux AppImage plus distro-specific packages if maintainable. Avoid shipping many formats before support capacity exists.
 
+### Windows package checks
+
+Run `scripts/package-windows.ps1` from the repository root. It clears the previous Windows checksum manifest before reading Cargo metadata. Any native command failure stops packaging. Before looking for Inno Setup, the script removes the previous installer for the current version. If `ISCC.exe` is available, it must produce a new, nonempty installer. Otherwise `dist/SHA256SUMS-windows.txt` lists only the ZIP.
+
+On Linux with PowerShell 7 (`pwsh`) on `PATH`, run `python3 -m unittest -v scripts/test_package_windows_exit.py`. The tests use synthetic native commands in temporary directories and verify the packaged bytes and checksums. Release candidates still need a native Windows installer smoke test.
+
 ## 7. Docker and Kubernetes
 
 - Docker is optional for deterministic local HTTP fixtures, test services or build tooling. It is not required to run or package the desktop app.
