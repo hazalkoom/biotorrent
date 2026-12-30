@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { download, openUi } from "./harness.mjs";
+import { download, openUi, test } from "./harness.mjs";
 
 function inspectorMetrics(get) {
   const items = get("#inspector-body .insp-grid").querySelectorAll(".metric-item");
