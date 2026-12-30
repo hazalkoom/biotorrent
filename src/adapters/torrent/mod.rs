@@ -904,6 +904,53 @@ struct SelectiveFilesystemStorage {
     slots: Mutex<Vec<FileSlot>>,
 }
 
+/// Builds one selected slot and one skipped slot for the positional I/O benchmark.
+/// The caller provides a scratch file opened for reading and writing. The returned
+/// operation overwrites a block at offset 16 KiB and checks both skipped read paths.
+#[doc(hidden)]
+pub fn selective_storage_benchmark_fixture(
+    directory: &Path,
+    file: std::fs::File,
+) -> impl Fn(&[u8; 16_384], &mut [u8; 16_384], &mut [u8; 16_384]) -> anyhow::Result<()> {
+    let storage = SelectiveFilesystemStorage {
+        output_folder: directory.to_owned(),
+        selected_files: Arc::new(Mutex::new(Some(HashSet::from([0])))),
+        file_paths: Mutex::new(vec![
+            Some(directory.join("selected.bin")),
+            Some(directory.join("skipped.bin")),
+        ]),
+        slots: Mutex::new(vec![
+            FileSlot::Disk {
+                file: Arc::new(file),
+            },
+            FileSlot::Skipped {
+                boundary: HashMap::new(),
+                cached_bytes: 0,
+            },
+        ]),
+    };
+    move |block, disk, skipped| {
+        storage.pwrite_all(0, 16_384, block)?;
+        storage.pread_exact(0, 16_384, disk)?;
+        let (left, right) = block.split_at(block.len() / 2);
+        storage.pwrite_all(1, 0, left)?;
+        storage.pwrite_all(1, left.len() as u64, right)?;
+        storage.pread_exact(1, 0, skipped)?;
+        // A one-byte overrun must fail even when both adjacent chunks are cached.
+        match storage.pread_exact(1, 1, skipped) {
+            Err(err)
+                if err
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err),
+            Ok(()) => Err(anyhow::anyhow!("skipped read crossed an uncached byte")),
+        }
+    }
+}
+
 impl SelectiveFilesystemStorage {
     fn is_file_selected(&self, file_id: usize) -> bool {
         self.selected_files
@@ -1476,6 +1523,39 @@ mod tests {
             .pread_exact(0, 0, &mut buf)
             .expect("fully covered boundary range should succeed");
         assert_eq!(&buf, b"hello world");
+    }
+
+    #[test]
+    fn selective_storage_benchmark_fixture_replaces_blocks_and_reports_write_failure() {
+        use super::selective_storage_benchmark_fixture;
+        use std::fs::File;
+
+        let dir =
+            std::env::temp_dir().join(format!("biotorrent-bench-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh scratch directory");
+        let path = dir.join("selected.bin");
+        let mut disk = [0; 16_384];
+        let mut skipped = [0; 16_384];
+        {
+            let roundtrip = selective_storage_benchmark_fixture(
+                &dir,
+                File::create_new(&path).expect("create file"),
+            );
+            for byte in [1, 2] {
+                let block = [byte; 16_384];
+                roundtrip(&block, &mut disk, &mut skipped).expect("covered and uncovered reads");
+                assert_eq!(disk, block);
+                assert_eq!(skipped, block);
+            }
+        }
+        let bytes = std::fs::read(&path).expect("selected bytes");
+        assert_eq!(&bytes[..16_384], &[0; 16_384]);
+        assert_eq!(&bytes[16_384..], &[2; 16_384]);
+        assert!(!dir.join("skipped.bin").try_exists().expect("check skipped"));
+        let readonly = File::open(&path).expect("open read-only");
+        selective_storage_benchmark_fixture(&dir, readonly)(&[3; 16_384], &mut disk, &mut skipped)
+            .expect_err("cannot write a read-only handle");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]

@@ -292,4 +292,6 @@ The baseline acknowledges only scalar values contained in the submitted snapshot
 
 A failed serialization or WebView injection invalidates the baseline. Delivery retries with a full snapshot, with at most three attempts while idle. Later user commands or transfer events can try again. Routine progress excludes the one-shot source URL. Native WebView evaluation acknowledges submission, so platform smoke tests remain necessary to detect JavaScript execution or layout failures.
 
-The serialization benchmark uses four torrents with 128 files each and 40 speed samples. Its provisional 2 ms ceiling reserves 1% of a 200 ms refresh interval. Membership and totals still scan the download collection. File comparisons scale with newly sampled file vectors and JSON excludes unchanged file metadata and static settings.
+Routine updates still scan the download collection for membership and totals. File comparisons scale with newly sampled file vectors, and compact JSON excludes unchanged file metadata and static settings.
+
+Two [benchmark workloads](TESTING_STRATEGY.md#runtime-benchmark-budgets) measure full snapshots. `serialize_desktop_snapshot` isolates JSON serialization of four prebuilt torrent cards with 512 file entries. `desktop_snapshot_json` calls the headless controller to build and serialize 50 cards with 1,280 file entries, schedules and live telemetry. Neither workload measures the compact progress update or WebView rendering.

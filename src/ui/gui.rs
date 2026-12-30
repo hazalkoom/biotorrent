@@ -439,6 +439,35 @@ pub struct DesktopApp<S: DownloadStore> {
     event_proxy: Option<EventLoopProxy<UserEvent>>,
 }
 
+impl DesktopApp<crate::adapters::InMemoryStore> {
+    /// Seeds the snapshot benchmark's in-memory controller without starting any transfers.
+    /// Each active torrent receives its own metadata and progress, as on a live desktop.
+    #[doc(hidden)]
+    pub fn snapshot_benchmark_fixture(
+        service: AppService<crate::adapters::InMemoryStore>,
+        files: &[TorrentFileEntry],
+        progress: &[u64],
+    ) -> Self {
+        let mut app = Self::new(service);
+        app.auto_fetch_artwork = false;
+        app.os_paths = AppPaths {
+            data_dir: "/sample/data".into(),
+            config_dir: "/sample/config".into(),
+            db_path: "/sample/data/db.sqlite3".into(),
+            default_downloads_dir: "/sample/downloads".into(),
+        };
+        app.save_dir = app.os_paths.default_downloads_dir.display().to_string();
+        for dl in app.service.list_downloads() {
+            if dl.kind() == DownloadKind::Torrent && dl.is_active() {
+                app.torrent_files.insert(dl.id(), files.to_vec());
+                app.torrent_file_progress.insert(dl.id(), progress.to_vec());
+                app.torrent_telemetry.insert(dl.id(), (8, 64 * 1024));
+            }
+        }
+        app
+    }
+}
+
 impl<S: DownloadStore> DesktopApp<S> {
     /// Creates a new headless [`DesktopApp`] wrapping `service` and restoring persisted metadata.
     pub fn new(service: AppService<S>) -> Self {
@@ -3752,6 +3781,35 @@ mod tests {
         root.extend_from_slice(&info);
         root.push(b'e');
         root
+    }
+
+    #[test]
+    fn snapshot_benchmark_fixture_only_seeds_active_torrents() {
+        let mut service = AppService::new(InMemoryStore::new());
+        let active = service
+            .add_download("Active", DownloadKind::Torrent)
+            .expect("torrent");
+        service.start_download(active).expect("activate torrent");
+        service
+            .add_download("Queued", DownloadKind::Torrent)
+            .expect("queue torrent");
+        let http = service
+            .add_download("Package", DownloadKind::Http)
+            .expect("HTTP");
+        service.start_download(http).expect("activate HTTP");
+        let files = [TorrentFileEntry {
+            index: 0,
+            relative_path: "part.bin".into(),
+            length_bytes: 8,
+            selected: true,
+        }];
+        let app = DesktopApp::snapshot_benchmark_fixture(service, &files, &[4]);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.total_peers, 8);
+        assert_eq!(snapshot.downloads[0].files[0].done_bytes, 4);
+        assert!(snapshot.downloads[1].files.is_empty());
+        assert!(snapshot.downloads[2].files.is_empty());
+        assert!(!app.has_active_transfers());
     }
 
     #[test]
