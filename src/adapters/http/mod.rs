@@ -2355,6 +2355,7 @@ mod tests {
         assert_eq!(contents, b"abcdWXYZ");
         assert_eq!(offset.load(Ordering::Relaxed), 4);
         assert_eq!(done.load(Ordering::Relaxed), 4);
+        assert_eq!(fetched.load(Ordering::Relaxed), 8);
         assert_eq!(pacer.lock().await.reserved_bytes, 8);
     }
 
