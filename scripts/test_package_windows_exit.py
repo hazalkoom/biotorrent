@@ -28,6 +28,13 @@ class WindowsPackagingTests(unittest.TestCase):
         (root / "scripts").mkdir()
         for script in Path(__file__).parent.glob("*.ps1"):
             shutil.copyfile(script, root / "scripts" / script.name)
+        # Expand-Archive on Linux drops the executable bit on the shell stand-in.
+        portable_test = root / "scripts/test-portable-windows.ps1"
+        portable_test.write_text(portable_test.read_text().replace(
+            '    $reg = Join-Path $folder.FullName "register-handlers.reg"',
+            '    & /bin/chmod +x (Join-Path $folder.FullName "biotorrent.exe")\n'
+            '    $reg = Join-Path $folder.FullName "register-handlers.reg"',
+        ))
         (root / "README.md").write_text("fixture")
         self.dist = root / "dist"
         self.dist.mkdir()
@@ -43,7 +50,10 @@ class WindowsPackagingTests(unittest.TestCase):
 [ "$1" = --print-windows-reg ] || exit 2
 [ "$CASE" != empty-reg ] || exit 0
 echo 'Windows Registry Editor Version 5.00'
-printf '@="\\"%s\\" \\"%%1\\""\n' "$0" "$0"
+for handler in Rustorrent.Torrent magnet; do
+    printf '%s\n' '[HKEY_CURRENT_USER\Software\Classes\'"$handler"'\shell\open\command]'
+    printf '@="\\"%s\\" \\"%%1\\""\n' "$0"
+done
 [ "$CASE" != failed-reg ] || exit 31
 ''')
         executable(root / "cargo", r'''
