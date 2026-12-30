@@ -134,6 +134,8 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
                 expected_total: Some(4096),
             },
         );
+        service.persist_all();
+        assert_eq!(service.last_storage_error(), None);
         id
     };
 
@@ -161,6 +163,74 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn early_http_pause_preserves_total_through_checkpoint_and_restart() {
+    let (dir, db_path) = temp_db_path("early_pause");
+    let meta = HttpResumeMeta {
+        etag: Some(String::from("\"early\"")),
+        expected_total: Some(4096),
+        ..HttpResumeMeta::default()
+    };
+    let id = {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.pause_download(id).expect("pause requested");
+        assert!(service.apply_transfer_event(&TransferEvent::Paused {
+            id,
+            bytes_done: 512,
+            resume_meta: meta.clone(),
+            downloaded_delta: 512,
+        }));
+        service.save_resume_meta(id, &meta);
+        service.persist_all();
+        assert_eq!(service.last_storage_error(), None);
+        id
+    };
+    {
+        let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        let dl = &reopened.list_downloads()[0];
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), 512);
+        assert_eq!(dl.bytes_total(), Some(4096));
+        assert_eq!(reopened.load_resume_meta(id).expect("load"), Some(meta));
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn missing_or_unsaved_http_totals_preserve_the_cached_size() {
+    let (dir, db_path) = temp_db_path("resume_write");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add");
+        let mut meta = HttpResumeMeta {
+            expected_total: Some(1024),
+            ..HttpResumeMeta::default()
+        };
+        service.save_resume_meta(id, &meta);
+        service.save_resume_meta(id, &HttpResumeMeta::default());
+        assert_eq!(service.last_storage_error(), None);
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1024));
+
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER skip_meta BEFORE UPDATE OF etag ON downloads
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .expect("create trigger");
+        meta.expected_total = Some(2048);
+        service.save_resume_meta(id, &meta);
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1024));
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
 }
 
 #[test]
@@ -561,6 +631,16 @@ fn sqlite_write_failures_are_surfaced_and_memory_stays_consistent() {
         .expect_err("priority update must fail");
     assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
     assert_eq!(service.list_downloads()[0].priority(), Priority::Normal);
+
+    service.save_resume_meta(
+        existing_id,
+        &HttpResumeMeta {
+            expected_total: Some(4096),
+            ..HttpResumeMeta::default()
+        },
+    );
+    assert!(service.take_storage_error().is_some());
+    assert_eq!(service.list_downloads()[0].bytes_total(), None);
 
     // Failed delete must return Storage error and retain the task in memory.
     let err = service
