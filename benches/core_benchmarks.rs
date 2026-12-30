@@ -6,30 +6,37 @@
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::Cursor;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustorrent::adapters::InMemoryStore;
+use rustorrent::adapters::artwork::{fallback_svg, score_title_match};
 use rustorrent::adapters::browser::{
     NativeRequest, NativeResponse, handle_request, read_frame, write_frame,
 };
 use rustorrent::adapters::http::parse_content_range_start;
-use rustorrent::adapters::torrent::inspect_torrent_bytes;
+use rustorrent::adapters::persistence::SqliteStore;
+use rustorrent::adapters::torrent::{inspect_torrent_bytes, selective_storage_benchmark_fixture};
 use rustorrent::application::AppService;
 use rustorrent::domain::media_title::{MediaCategory, parse_media_title};
 use rustorrent::domain::network::{
-    NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch, is_vpn_interface_name,
+    ConnectionConfig, NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch,
+    is_vpn_interface_name,
 };
 use rustorrent::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker, TrafficDirection};
 use rustorrent::domain::schedule::{
     ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule, Weekday, evaluate_schedules,
 };
 use rustorrent::domain::{
-    DownloadKind, TorrentFileEntry, plan_http_segments, sanitize_filename, summarize_torrent_files,
+    DownloadKind, DownloadStatus, TorrentFileEntry, TransferEvent, TransferProgress,
+    plan_http_segments, sanitize_filename, summarize_torrent_files,
 };
-use rustorrent::ui::bridge::{DownloadCardDto, NetworkPolicyDto, SectionCountsDto, TorrentFileDto};
+use rustorrent::ui::bridge::{
+    DownloadCardDto, NetworkPolicyDto, SectionCountsDto, TorrentFileDto, UiBridge, UiStateSnapshot,
+};
 use rustorrent::ui::gui::{
-    ConnectionConfigDto, DesktopDownloadCardDto, DesktopSnapshot, InterfaceViewDto, OsPathsViewDto,
-    ScheduleViewDto,
+    ConnectionConfigDto, DesktopApp, DesktopDownloadCardDto, DesktopSnapshot, InterfaceViewDto,
+    OsPathsViewDto, ScheduleViewDto,
 };
 use rustorrent::ui::render_summary;
 
@@ -240,9 +247,223 @@ fn synthetic_desktop_snapshot() -> DesktopSnapshot {
     }
 }
 
+fn desktop_snapshot_case(rules: Vec<ScheduleRule>) -> BenchResult {
+    const MIB: u64 = 1024 * 1024;
+    let mut service = AppService::new(InMemoryStore::new());
+    assert!(service.set_max_concurrent(10));
+    service
+        .set_connection_config(ConnectionConfig {
+            allow_upload_and_seeding: true,
+            ..ConnectionConfig::default()
+        })
+        .expect("configure synthetic telemetry");
+    for mut rule in rules {
+        // The local clock must never pause this workload during controller construction.
+        rule.enabled = rule.action == ScheduleAction::Allow;
+        assert_ne!(service.add_schedule(rule), 0);
+    }
+    let files: Vec<_> = (0..128)
+        .map(|index| TorrentFileEntry {
+            index,
+            relative_path: format!("archive/part-{index:03}.bin"),
+            length_bytes: 8 * MIB,
+            selected: index % 4 != 0,
+        })
+        .collect();
+    let progress: Vec<_> = files
+        .iter()
+        .map(|f| if f.selected { 4 * MIB } else { 0 })
+        .collect();
+    for index in 0..10 {
+        let id = service
+            .add_download(format!("Sample archive {index}"), DownloadKind::Torrent)
+            .expect("add torrent");
+        service.start_download(id).expect("start domain record");
+        assert!(
+            service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                id,
+                bytes_done: 384 * MIB,
+                bytes_total: Some(768 * MIB),
+                speed_bytes_per_sec: MIB,
+                downloaded_delta: 384 * MIB,
+                is_checking: false,
+            }))
+        );
+    }
+    for index in 0..40 {
+        service
+            .add_http_download(
+                &format!("https://example.invalid/package-{index}.bin"),
+                None,
+            )
+            .expect("queue HTTP download");
+    }
+    let mut app = DesktopApp::snapshot_benchmark_fixture(service, &files, &progress);
+    for _ in 0..40 {
+        app.record_speed_sample(10 * MIB);
+    }
+    // Check the actual wire output before timing to reject a fast error-only response.
+    let state: serde_json::Value =
+        serde_json::from_str(&app.snapshot_json()).expect("desktop JSON");
+    let cards = state["downloads"].as_array().expect("download cards");
+    assert_eq!(cards.len(), 50);
+    assert_eq!(state["counts"]["active"], 10);
+    assert_eq!(state["schedules"].as_array().expect("schedules").len(), 2);
+    assert_eq!(
+        state["speed_history"].as_array().expect("samples").len(),
+        40
+    );
+    assert_eq!(state["total_peers"], 80);
+    assert_eq!(state["total_upload_bps"], 10 * 64 * 1024);
+    for card in &cards[..10] {
+        let files = card["files"].as_array().expect("torrent files");
+        assert_eq!(files.len(), 128);
+        assert_eq!(files[0]["state"], "skipped");
+        assert_eq!(files[1]["done_bytes"], 4 * MIB);
+    }
+    bench_case("desktop_snapshot_json", 200, || {
+        black_box(black_box(&app).snapshot_json());
+    })
+}
+
+fn ipc_command_case(service: AppService<InMemoryStore>) -> BenchResult {
+    let mut bridge = UiBridge::new(service, "/sample/downloads");
+    let commands = [
+        r#"{"cmd":"set_priority","id":1,"priority":"high"}"#,
+        r#"{"cmd":"set_priority","id":1,"priority":"low"}"#,
+    ];
+    for (command, priority) in commands.into_iter().zip(["High", "Low"]) {
+        let state: UiStateSnapshot =
+            serde_json::from_str(&bridge.handle_json_command(command)).expect("IPC response");
+        assert_eq!(state.last_error, None);
+        assert_eq!(state.downloads.len(), 10);
+        assert_eq!(state.downloads[0].priority, priority);
+    }
+    let mut index = 0;
+    bench_case("ipc_command_roundtrip", 2_000, || {
+        black_box(bridge.handle_json_command(black_box(commands[index])));
+        index ^= 1;
+    })
+}
+
+struct ScratchDirectory(PathBuf);
+
+impl ScratchDirectory {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("biotorrent-bench-{}-{nanos}", std::process::id()));
+        // Only clean up a directory we created exclusively for this invocation.
+        std::fs::create_dir(&path).expect("create fresh benchmark directory");
+        Self(path)
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("failed to remove benchmark directory: {err}");
+        }
+    }
+}
+
+fn sqlite_persist_case(directory: &Path) -> BenchResult {
+    let db = directory.join("progress.db");
+    let mut service = AppService::new(SqliteStore::open(&db).expect("create benchmark database"));
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let id = service
+            .add_download(format!("package-{i}.bin"), DownloadKind::Http)
+            .expect("insert download");
+        service.start_download(id).expect("start domain record");
+        ids.push(id);
+    }
+    assert!(
+        directory
+            .join("progress.db-wal")
+            .metadata()
+            .expect("SQLite WAL")
+            .len()
+            > 0
+    );
+    let mut bytes_done = 0;
+    let result = bench_case("sqlite_persist_batch", 64, || {
+        // Change every row and the quota on every checkpoint, including warmup.
+        bytes_done += 16_384;
+        for &id in &ids {
+            assert!(
+                service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                    id,
+                    bytes_done,
+                    bytes_total: Some(64 * 1024 * 1024),
+                    speed_bytes_per_sec: 1024 * 1024,
+                    downloaded_delta: 16_384,
+                    is_checking: false,
+                }))
+            );
+        }
+        service.persist_all();
+        assert_eq!(service.last_storage_error(), None);
+    });
+    drop(service);
+    let restored = AppService::new(SqliteStore::open(&db).expect("reopen benchmark database"));
+    assert_eq!(restored.last_storage_error(), None);
+    assert_eq!(restored.quota().http_down_bytes, 4 * bytes_done);
+    assert_eq!(restored.list_downloads().len(), 4);
+    for dl in restored.list_downloads() {
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), bytes_done);
+    }
+    result
+}
+
+fn selective_storage_case(directory: &Path) -> BenchResult {
+    let file =
+        std::fs::File::create_new(directory.join("selected.bin")).expect("create scratch file");
+    let roundtrip = selective_storage_benchmark_fixture(directory, file);
+    let mut block = [0x11; 16_384];
+    block[8192..].fill(0x22);
+    let mut disk = [0; 16_384];
+    let mut skipped = [0; 16_384];
+    let result = bench_case("selective_storage_io", 5_000, || {
+        roundtrip(
+            black_box(&block),
+            black_box(&mut disk),
+            black_box(&mut skipped),
+        )
+        .expect("positional and skipped range I/O");
+    });
+    assert_eq!(disk, block);
+    assert_eq!(skipped, block);
+    assert!(
+        !directory
+            .join("skipped.bin")
+            .try_exists()
+            .expect("check skipped file")
+    );
+    result
+}
+
+fn artwork_case() -> BenchResult {
+    let render = || {
+        let title = black_box("Orbit & Echo");
+        let score = score_title_match(title, black_box("The Orbit-Echo"), 42);
+        (score, fallback_svg(title, MediaCategory::Show))
+    };
+    let (score, svg) = render();
+    assert_eq!(score, 892);
+    assert!(svg.contains("Orbit &amp; Echo"));
+    bench_case("artwork_match_and_fallback_svg", 20_000, || {
+        black_box(render());
+    })
+}
+
 fn main() {
     let json_mode = std::env::args().any(|arg| arg == "--json");
-    let mut results = Vec::with_capacity(12);
+    let mut results = Vec::with_capacity(17);
 
     results.push(bench_case("sanitize_filename", 50_000, || {
         let out = sanitize_filename(black_box("../../CON/ubuntu-24.04-desktop.iso"));
@@ -352,7 +573,9 @@ fn main() {
     let mut ui_service = AppService::new(InMemoryStore::new());
     for i in 0..10 {
         let url = format!("https://example.com/releases/package-{i}.tar.zst");
-        let _ = ui_service.add_http_download(&url, None);
+        ui_service
+            .add_http_download(&url, None)
+            .expect("queue download");
     }
     let snapshot = ui_service.list_downloads();
     results.push(bench_case("render_summary", 5_000, || {
@@ -425,6 +648,13 @@ fn main() {
         );
         black_box(ranges);
     }));
+
+    results.push(desktop_snapshot_case(rules));
+    results.push(ipc_command_case(ui_service));
+    let scratch = ScratchDirectory::new();
+    results.push(sqlite_persist_case(&scratch.0));
+    results.push(selective_storage_case(&scratch.0));
+    results.push(artwork_case());
 
     if json_mode {
         print_json(&results);
