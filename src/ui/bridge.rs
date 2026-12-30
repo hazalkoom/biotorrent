@@ -17,8 +17,8 @@ use crate::domain::media_title::{MediaCategory, parse_media_title};
 use crate::domain::network::redact_proxy_url;
 use crate::domain::quota::QuotaStatus;
 use crate::domain::{
-    Download, DownloadId, DownloadStatus, Priority, TorrentFileEntry, format_bytes, format_eta,
-    summarize_torrent_files,
+    Download, DownloadId, DownloadStatus, Priority, TorrentFileEntry, TorrentSizeSummary,
+    format_bytes, format_eta, summarize_torrent_files,
 };
 use crate::ui::reveal_source_url;
 use crate::ui::theme::ThemeMode;
@@ -607,30 +607,13 @@ pub(crate) fn build_download_card_dto(
     file_prog: Option<&[u64]>,
     artwork_url: String,
 ) -> DownloadCardDto {
-    let id = dl.id();
-    let (peers, upload_bps) = telemetry;
     let summary = entries.map(summarize_torrent_files);
-
-    let files: Vec<TorrentFileDto> = entries
+    let mut card = build_card_summary(dl, summary, telemetry, artwork_url);
+    card.files = entries
         .map(|list| {
             list.iter()
                 .map(|entry| {
-                    let done_bytes = file_prog
-                        .and_then(|v| v.get(entry.index).copied())
-                        .unwrap_or(0)
-                        .min(entry.length_bytes);
-                    let progress_percent = if entry.length_bytes > 0 {
-                        (done_bytes as f32 / entry.length_bytes as f32 * 100.0).clamp(0.0, 100.0)
-                    } else {
-                        0.0
-                    };
-                    let state = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
-                        "completed"
-                    } else if entry.selected {
-                        "selected"
-                    } else {
-                        "skipped"
-                    };
+                    let (done_bytes, progress_percent, state) = file_progress(entry, file_prog);
                     TorrentFileDto {
                         index: entry.index,
                         relative_path: entry.relative_path.clone(),
@@ -644,7 +627,42 @@ pub(crate) fn build_download_card_dto(
                 .collect()
         })
         .unwrap_or_default();
+    card
+}
 
+/// Returns bounded bytes, percentage and display state for a file indexed by torrent metadata.
+pub(crate) fn file_progress(
+    entry: &TorrentFileEntry,
+    file_prog: Option<&[u64]>,
+) -> (u64, f32, &'static str) {
+    let done_bytes = file_prog
+        .and_then(|v| v.get(entry.index).copied())
+        .unwrap_or(0)
+        .min(entry.length_bytes);
+    let progress_percent = if entry.length_bytes > 0 {
+        (done_bytes as f32 / entry.length_bytes as f32 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let state = if done_bytes >= entry.length_bytes && entry.length_bytes > 0 {
+        "completed"
+    } else if entry.selected {
+        "selected"
+    } else {
+        "skipped"
+    };
+    (done_bytes, progress_percent, state)
+}
+
+/// Builds a card from precomputed sizes without walking or copying the torrent file list.
+pub(crate) fn build_card_summary(
+    dl: &Download,
+    summary: Option<TorrentSizeSummary>,
+    telemetry: (usize, u64),
+    artwork_url: String,
+) -> DownloadCardDto {
+    let id = dl.id();
+    let (peers, upload_bps) = telemetry;
     let (selected_bytes, full_bytes) = match summary {
         Some(s) => (Some(s.selected_bytes), Some(s.full_bytes)),
         None => (None, dl.bytes_total()),
@@ -717,7 +735,7 @@ pub(crate) fn build_download_card_dto(
         has_source: dl.source_url().is_some(),
         artwork_url,
         category,
-        files,
+        files: Vec::new(),
     }
 }
 

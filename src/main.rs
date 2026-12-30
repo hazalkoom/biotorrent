@@ -1,10 +1,7 @@
-//! Binary entry point for Rustorrent.
+//! Binary entry point for BioTorrent.
 //!
-//! Supports three modes:
-//! - Default (no flags): opens the native `wry`/`tao` WebView desktop window.
-//! - `--summary`: prints a headless tracer-bullet summary (no network, no GUI).
-//! - `--download <URL> [SAVE_DIR]`: downloads one HTTP/HTTPS URL from the terminal with live
-//!   progress output.
+//! Explicit CLI modes and browser Native Messaging launches are handled before
+//! desktop startup. Ordinary URLs, magnets and torrent files go to the GUI.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -13,8 +10,8 @@ use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::browser::{
-    handle_request, read_frame, render_chromium_host_manifest, render_firefox_host_manifest,
-    write_frame,
+    handle_request, is_browser_host_launch, read_frame, render_chromium_host_manifest,
+    render_firefox_host_manifest, write_frame,
 };
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
 use rustorrent::adapters::os::{
@@ -44,7 +41,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--summary") {
         let store = InMemoryStore::new();
@@ -71,7 +68,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    if args.iter().any(|arg| arg == "--native-host") {
+    if args.iter().any(|arg| arg == "--native-host") || is_browser_host_launch(&args) {
         return run_native_host();
     }
 
@@ -86,9 +83,8 @@ fn run() -> Result<(), String> {
     {
         let ext_id = args
             .get(pos + 1)
-            .ok_or_else(|| String::from("usage: rustorrent --print-firefox-manifest <EXT_ID>"))?;
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
-        let json = render_firefox_host_manifest(&exe.to_string_lossy(), ext_id)?;
+            .ok_or_else(|| String::from("usage: biotorrent --print-firefox-manifest <EXT_ID>"))?;
+        let json = render_firefox_host_manifest(&native_host_path()?, ext_id)?;
         println!("{json}");
         return Ok(());
     }
@@ -99,9 +95,8 @@ fn run() -> Result<(), String> {
     {
         let origin = args
             .get(pos + 1)
-            .ok_or_else(|| String::from("usage: rustorrent --print-chromium-manifest <ORIGIN>"))?;
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
-        let json = render_chromium_host_manifest(&exe.to_string_lossy(), origin)?;
+            .ok_or_else(|| String::from("usage: biotorrent --print-chromium-manifest <ORIGIN>"))?;
+        let json = render_chromium_host_manifest(&native_host_path()?, origin)?;
         println!("{json}");
         return Ok(());
     }
@@ -146,7 +141,7 @@ fn run() -> Result<(), String> {
     let mut service = AppService::new(store);
 
     let mut initial_torrent: Option<PathBuf> = None;
-    for arg in args.iter().skip(1) {
+    for arg in &args {
         if let Some(intent) = parse_launch_intent(arg) {
             match intent {
                 LaunchIntent::OpenHttpUrl(url) => {
@@ -167,6 +162,15 @@ fn run() -> Result<(), String> {
     }
 
     ui::gui::launch_window_with_torrent(service, initial_torrent).map_err(|err| err.to_string())
+}
+
+// A relative fallback or lossy conversion can point the browser at a different binary.
+fn native_host_path() -> Result<String, String> {
+    std::env::current_exe()
+        .map_err(|err| format!("failed to locate native host executable: {err}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "native host executable path must be valid UTF-8".to_string())
 }
 
 fn run_cli_download(url: &str, save_dir: PathBuf) -> Result<(), String> {

@@ -4,6 +4,9 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+- Preserve desktop form drafts, focused controls, modal selections and file scrolling during transfer updates.
+- Send compact background progress and preserve saved proxy settings unless explicitly replaced or cleared.
+
 ## [v1.2.0] - 2026-12-24
 
 BioTorrent 1.2.0 brings cleaner torrent status controls, faster file verification, reliable saved settings and schedules, and stronger privacy and download safety.
