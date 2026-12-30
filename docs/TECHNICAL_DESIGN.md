@@ -179,6 +179,8 @@ The desktop signals cancellation before publishing a rate that blocks a running 
 
 An HTTP worker can pause after receiving response headers and before sending its first progress update. When the application accepts the pause, it records the expected size alongside the flushed byte count. A successful SQLite resume metadata write also updates the cached download so later checkpoints preserve the size across restarts. A missing length leaves the last known total unchanged.
 
+Segmented downloads preallocate the `.part` file, so its length can include unwritten gaps. An early pause counts only bytes recorded in a valid `.part.segs` checkpoint for a full-size partial. Temporary `.segs.tmp` files never supply offsets. Resume also requires the server’s size and validators to match the checkpoint. If the partial is missing or has the wrong length, the worker saves fresh offsets before preallocation and downloads every segment again. When falling back to one connection, it preserves the partial and checkpoint until it receives `200 OK` and opens the file to restart from byte zero.
+
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design
