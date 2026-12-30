@@ -98,6 +98,13 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 - Run formatter, Clippy, relevant tests and documentation checks before finishing.
 - Report tests not run and the reason. Never claim a test passed if it was not executed.
 
+### Required regression coverage
+
+- **DOM updates.** Changes to `assets/ui/*` or the snapshot or command DTOs in `src/ui/gui.rs` or `src/ui/bridge.rs` must extend the `node:test` suite in `tests/ui/` and pass it locally and in CI. Check rendering and disabled controls across all transfer statuses. Simulate successive 200 ms updates and verify that focus, drafts, unsaved selections and scroll positions survive.
+- **Cross-process lifecycle.** Changes to SQLite persistence, CLI launch intents, browser native messaging, the remote API or transfer engines must include integration tests for both coexistence and restart. Keep the app active while a second CLI or `--native-host` process uses the same profile. Check that existing work survives. Then test a full restart after moving or deleting the original external file, such as a synthetic `.torrent`, and verify recovery from saved state.
+- **Desktop snapshot budget.** Run `bash scripts/dev.sh budgets` or `all` locally. Every branch push and PR must pass the `desktop_snapshot_json` ceiling in `scripts/check-budgets.py` using 50 downloads including multi-file torrents in `benches/core_benchmarks.rs`.
+- **Redacted fields.** Every UI form or API endpoint displaying a masked token, `***` or a redacted proxy URL needs its own round-trip test. Store a synthetic secret, load the redacted view, save an unrelated setting and reload the stored value. Assert that the original secret survives unchanged.
+
 ## 7. Git and pull-request behavior
 
 - Branch from the current up-to-date `main`, using `scripts/start-branch.sh`.
@@ -120,6 +127,13 @@ Before opening any PR, verify these general invariants:
 - **Single source of truth for config:** When creating or rebuilding any client, worker, or adapter, construct it from a single config struct rather than passing ad-hoc subsets of settings.
 - **Test every fallback path:** Any retry, downgrade, recovery, or fallback branch must have its own dedicated automated test.
 - **Verify docs match behavior:** Whenever changing architecture, dependencies, UI, or user-facing behavior, update the relevant docs in the same PR.
+
+Reject the PR if any applicable check in Section 6 lacks evidence. For example, reject these cases even when other tests pass.
+
+- **DOM updates.** A snapshot or command change has only Rust tests, a stopped task enables Stop, or a 200 ms update resets an unsaved file selection or scroll position.
+- **Cross-process lifecycle.** Tests launch both processes sequentially, use separate profiles or leave the external torrent file in place for every restart.
+- **Desktop snapshot budget.** The 50-download `desktop_snapshot_json` result is missing, exceeds its ceiling or measures only serialization of an already-built snapshot.
+- **Redacted fields.** A test checks the mask alone, or saving a different preference replaces stored proxy credentials with `***`.
 
 ## 8. Required completion report
 
