@@ -350,6 +350,42 @@ fn missing_or_unsaved_http_totals_preserve_the_cached_size() {
 }
 
 #[test]
+fn resume_all_persists_overflow_and_rolls_back_a_rejected_requeue() {
+    let (dir, db_path) = temp_db_path("resume_all");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        assert!(service.set_max_concurrent(1));
+        let busy = service
+            .add_download("busy", DownloadKind::Http)
+            .expect("add");
+        service.start_download(busy).expect("start");
+        for name in ["overflow", "rejected"] {
+            let id = service.add_download(name, DownloadKind::Http).expect("add");
+            service.pause_download(id).expect("pause");
+        }
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_resume BEFORE UPDATE ON downloads
+             WHEN OLD.name = 'rejected' AND NEW.status = 'Queued'
+             BEGIN SELECT RAISE(ABORT, 'resume rejected'); END;",
+        )
+        .expect("create trigger");
+        let mut app = DesktopApp::new(service);
+        app.resume_all_paused();
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.counts.active, 1);
+        assert_eq!(snapshot.counts.queued, 1);
+        assert_eq!(snapshot.counts.paused, 1);
+        assert!(snapshot.last_error.is_some());
+    }
+    let service = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+    assert_eq!(service.list_downloads()[1].status(), DownloadStatus::Queued);
+    assert_eq!(service.list_downloads()[2].status(), DownloadStatus::Paused);
+    drop(service);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
 fn crash_recovery_transitions_interrupted_downloading_task_to_paused() {
     let (dir, db_path) = temp_db_path("crash_recovery");
 

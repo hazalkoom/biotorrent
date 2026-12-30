@@ -799,7 +799,9 @@ impl<S: DownloadStore> AppService<S> {
                 bytes_done,
                 resume_meta,
                 downloaded_delta,
-            } => self.apply_paused_event(*id, *bytes_done, resume_meta, *downloaded_delta),
+            } => {
+                self.apply_paused_event(*id, *bytes_done, resume_meta, *downloaded_delta, draining)
+            }
             TransferEvent::Failed {
                 id,
                 error,
@@ -909,12 +911,15 @@ impl<S: DownloadStore> AppService<S> {
         bytes_done: u64,
         resume_meta: &HttpResumeMeta,
         downloaded_delta: u64,
+        draining: bool,
     ) -> bool {
         let Some(dl) = self.store.get_mut(id) else {
             return false;
         };
         let kind = dl.kind();
-        if !dl.acknowledge_pause(bytes_done) {
+        if !(dl.acknowledge_pause(bytes_done)
+            || (draining && dl.acknowledge_requeued_pause(bytes_done)))
+        {
             return false;
         }
         dl.record_http_total(resume_meta.expected_total);
@@ -926,7 +931,9 @@ impl<S: DownloadStore> AppService<S> {
         let Some(dl) = self.store.get_mut(id) else {
             return false;
         };
-        if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
+        let queued_torrent = dl.kind() == DownloadKind::Torrent
+            && dl.status() == crate::domain::DownloadStatus::Queued;
+        if !dl.is_active() && !queued_torrent {
             return false;
         }
         let kind = dl.kind();
@@ -1227,6 +1234,11 @@ impl<S: DownloadStore> AppService<S> {
         self.mutate_and_persist(id, |dl| Ok(dl.start()?))
     }
 
+    /// Persists a paused transfer's return to the queue before a slot becomes available.
+    pub(crate) fn requeue_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        self.mutate_and_persist(id, |dl| Ok(dl.requeue()?))
+    }
+
     /// Persists the desktop worker's output identity in the same write as its start.
     /// A resumed HTTP task keeps its original directory even if preferences changed.
     pub(crate) fn start_download_in_dir(
@@ -1418,6 +1430,7 @@ mod tests {
     struct TestStore {
         counter: u64,
         items: Vec<Download>,
+        saved_http_bytes: u64,
     }
 
     impl DownloadStore for TestStore {
@@ -1437,6 +1450,11 @@ mod tests {
 
         fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
             self.items.iter_mut().find(|d| d.id() == id)
+        }
+
+        fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
+            self.saved_http_bytes = tracker.http_down_bytes;
+            Ok(())
         }
 
         fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
@@ -1691,6 +1709,39 @@ mod tests {
         assert!(service.take_storage_error().is_some());
         assert_eq!(service.schedules().len(), 1);
         assert_eq!(service.schedules()[0].id, u64::MAX);
+    }
+
+    #[test]
+    fn draining_http_failure_saves_in_flight_usage_without_advancing_the_checkpoint() {
+        use crate::domain::TransferProgress;
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("archive", DownloadKind::Http)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.pause_download(id).expect("pause");
+        service.requeue_download(id).expect("requeue");
+        let checkpoint = service.list_downloads()[0].clone();
+        let progress = TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 7,
+            bytes_total: Some(80),
+            speed_bytes_per_sec: 100,
+            downloaded_delta: 7,
+            is_checking: false,
+        });
+        assert!(!service.apply_worker_event(&progress, true));
+        assert_eq!(service.quota().http_down_bytes, 7);
+        assert_eq!(service.store.saved_http_bytes, 0);
+        let failure = TransferEvent::Failed {
+            id,
+            error: String::from("failed flush"),
+            downloaded_delta: 0,
+        };
+        assert!(!service.apply_worker_event(&failure, true));
+        assert_eq!(service.store.saved_http_bytes, 7);
+        assert_eq!(service.list_downloads()[0], checkpoint);
     }
 
     #[test]
