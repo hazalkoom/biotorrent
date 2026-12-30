@@ -9,7 +9,9 @@ use std::io::Cursor;
 use std::time::Instant;
 
 use rustorrent::adapters::InMemoryStore;
-use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, write_frame};
+use rustorrent::adapters::browser::{
+    NativeRequest, NativeResponse, handle_request, read_frame, write_frame,
+};
 use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
@@ -292,22 +294,53 @@ fn main() {
         black_box((status, queue_policy.max_concurrent()));
     }));
 
-    let mut service = AppService::new(InMemoryStore::new());
     let req = NativeRequest {
         version: 1,
         action: String::from("add"),
         url: String::from("https://example.com/archive.tar.gz"),
         filename: Some(String::from("archive.tar.gz")),
     };
+    let request_json = serde_json::to_vec(&req).expect("valid request JSON");
+    let request_len = u32::try_from(request_json.len()).expect("bounded request length");
+    let mut request_frame = request_len.to_le_bytes().to_vec();
+    request_frame.extend_from_slice(&request_json);
+    let mut cursor = Cursor::new(&request_frame);
+    assert_eq!(
+        read_frame(&mut cursor).expect("valid request frame"),
+        Some(req)
+    );
+    assert_eq!(read_frame(&mut cursor).expect("clean request EOF"), None);
+
+    let roundtrip = || {
+        // A fresh in-memory service keeps each sample at one queued download.
+        let mut service = AppService::new(InMemoryStore::new());
+        let request = read_frame(&mut Cursor::new(black_box(&request_frame)))
+            .expect("valid request frame")
+            .expect("one request");
+        let response = handle_request(&mut service, request);
+        assert!(response.ok, "benchmark request must succeed");
+        let mut wire = Vec::with_capacity(256);
+        write_frame(&mut wire, &response).expect("valid response frame");
+        let decoded: NativeResponse =
+            serde_json::from_slice(&wire[4..]).expect("valid response JSON");
+        (wire, decoded)
+    };
+    let (wire, decoded) = roundtrip();
+    let response_len = u32::from_le_bytes(wire[..4].try_into().expect("response length prefix"));
+    assert_eq!(response_len as usize, wire.len() - 4);
+    assert_eq!(
+        decoded,
+        NativeResponse {
+            ok: true,
+            id: Some(1),
+            message: String::from("queued http download"),
+        }
+    );
     results.push(bench_case(
         "native_messaging_frame_roundtrip",
         5_000,
         || {
-            let mut wire = Vec::with_capacity(256);
-            let resp = handle_request(&mut service, req.clone());
-            write_frame(&mut wire, &resp).expect("write");
-            let mut cursor = Cursor::new(wire);
-            let _ = black_box(read_frame(&mut cursor));
+            black_box(roundtrip());
         },
     ));
 
