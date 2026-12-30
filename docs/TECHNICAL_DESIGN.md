@@ -170,8 +170,8 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 4. Stream body chunks to a `.part` file; never buffer the full download in memory. Segment workers apply the speed limit to each full chunk they receive, even when only part of it fits in the assigned range.
 5. Persist URL, final URL, expected size, ETag/Last-Modified, current bytes and partial-file identity.
 6. Resume with `Range` and `If-Range` (or equivalent validator check). Confirm response status and `Content-Range` before appending. If server ignores range, validator changes or response is inconsistent, restart safely.
-7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
-8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
+7. Flush buffered payloads periodically and before pausing, retrying an interrupted stream or completing a transfer. Segment workers advance their checkpoint offsets only after a successful flush. If a flush fails, the adapter reports a failure even when another worker pauses or requests a single-stream fallback. On success, verify expected length where known, flush and atomically promote to final path when possible.
+8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states. A sibling worker can still trigger a single-stream fallback after a segment exhausts its network retries. Without a fallback or pause, the adapter reports the network error.
 
 An HTTP worker can pause after receiving response headers and before sending its first progress update. When the application accepts the pause, it records the expected size alongside the flushed byte count. A successful SQLite resume metadata write also updates the cached download so later checkpoints preserve the size across restarts. A missing length leaves the last known total unchanged.
 
