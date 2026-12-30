@@ -228,7 +228,9 @@ impl QueuePolicy {
 
         let mut queued: Vec<&Download> = downloads
             .iter()
-            .filter(|d| d.status() == DownloadStatus::Queued && ready(d))
+            .filter(|d| {
+                d.status() == DownloadStatus::Queued && !d.has_invalid_saved_partial() && ready(d)
+            })
             .collect();
 
         queued.sort_by(|a, b| {

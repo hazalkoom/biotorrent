@@ -20,6 +20,98 @@ fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn recovery_preserves_other_states_and_logs_each_interrupted_download_once() {
+    let (directory, db_path) = temp_db_path("recovery_status_matrix");
+    let mut expected = Vec::new();
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open fixture database");
+        for (index, status) in [
+            DownloadStatus::Queued,
+            DownloadStatus::Checking,
+            DownloadStatus::Downloading,
+            DownloadStatus::Paused,
+            DownloadStatus::Completed,
+            DownloadStatus::Stopped,
+            DownloadStatus::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = store.next_id().expect("allocate fixture ID");
+            let bytes_done = if status == DownloadStatus::Completed {
+                64
+            } else {
+                index as u64 + 1
+            };
+            store
+                .save(Download::from_persisted(
+                    id,
+                    format!("status-{index}.bin"),
+                    DownloadKind::Http,
+                    status,
+                    Priority::Normal,
+                    None,
+                    bytes_done,
+                    Some(64),
+                    None,
+                ))
+                .expect("save fixture download");
+            let recovered_status = match status {
+                DownloadStatus::Checking | DownloadStatus::Downloading => DownloadStatus::Paused,
+                other => other,
+            };
+            expected.push((id, recovered_status, bytes_done));
+        }
+    }
+
+    for reopen in 0..2 {
+        let store = SqliteStore::open(&db_path).expect("reopen fixture database");
+        assert_eq!(store.event_count("recovered").expect("recovery count"), 2);
+        assert_eq!(store.list().len(), expected.len());
+        for (download, &(id, status, bytes_done)) in store.list().iter().zip(&expected) {
+            assert_eq!(download.id(), id, "reopen {reopen}");
+            assert_eq!(download.status(), status, "ID {id:?}, reopen {reopen}");
+            assert_eq!(download.bytes_done(), bytes_done, "ID {id:?}");
+            assert_eq!(download.bytes_total(), Some(64), "ID {id:?}");
+        }
+    }
+    std::fs::remove_dir_all(directory).expect("remove fixture directory");
+}
+
+#[test]
+fn opening_database_rejects_unknown_download_enum_values() {
+    for (column, diagnostic) in [
+        ("kind", "unknown download kind in db"),
+        ("status", "unknown download status in db"),
+        ("priority", "unknown priority in db"),
+    ] {
+        let (directory, db_path) = temp_db_path(&format!("invalid_{column}"));
+        let id = {
+            let mut store = SqliteStore::open(&db_path).expect("open fixture database");
+            let id = store.next_id().expect("allocate fixture ID");
+            store
+                .save(Download::new(id, "fixture.bin", DownloadKind::Http).expect("download"))
+                .expect("save fixture download");
+            id
+        };
+        {
+            let raw = rusqlite::Connection::open(&db_path).expect("open raw database");
+            raw.execute(
+                &format!("UPDATE downloads SET {column} = 'UnknownFixtureValue' WHERE id = ?1"),
+                rusqlite::params![id.as_u64() as i64],
+            )
+            .expect("corrupt fixture enum");
+        }
+        let error = SqliteStore::open(&db_path)
+            .err()
+            .expect("invalid persisted enum must fail to open");
+        assert!(error.contains(diagnostic), "{column}: {error}");
+        assert!(error.contains("UnknownFixtureValue"), "{column}: {error}");
+        std::fs::remove_dir_all(directory).expect("remove fixture directory");
+    }
+}
+
+#[test]
 fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
     let (dir, db_path) = temp_db_path("persist");
 
@@ -42,6 +134,8 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
                 expected_total: Some(4096),
             },
         );
+        service.persist_all();
+        assert_eq!(service.last_storage_error(), None);
         id
     };
 
@@ -69,6 +163,190 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Read the live database because reopening the store would pause active downloads.
+fn persisted_status(raw: &rusqlite::Connection, name: &str) -> String {
+    raw.query_row(
+        "SELECT status FROM downloads WHERE name = ?1",
+        [name],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("persisted status")
+}
+
+fn persisted_http_output(raw: &rusqlite::Connection, name: &str) -> Option<PathBuf> {
+    raw.query_row(
+        "SELECT http_output FROM downloads WHERE name = ?1",
+        [name],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .expect("persisted HTTP output")
+    .map(PathBuf::from)
+}
+
+#[test]
+fn rejected_invalid_partial_pause_keeps_the_error_and_leaves_the_slot_available() {
+    let (dir, db) = temp_db_path("rejected_invalid_pause");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db).expect("create db"));
+        assert!(service.set_max_concurrent(1));
+        for name in ["rejected", "invalid", "valid"] {
+            service.add_download(name, DownloadKind::Http).expect("add");
+        }
+    }
+    {
+        let raw = rusqlite::Connection::open(&db).expect("raw open");
+        raw.execute_batch(
+            "UPDATE downloads SET http_output = 'relative.part' WHERE name != 'valid';
+             CREATE TRIGGER reject_one_pause BEFORE UPDATE ON downloads
+             WHEN OLD.name = 'rejected' AND NEW.status = 'Paused'
+             BEGIN SELECT RAISE(ABORT, 'pause rejected'); END;",
+        )
+        .expect("inject failure");
+        let mut app = DesktopApp::new(AppService::new(SqliteStore::open(&db).expect("reopen db")));
+        app.handle_ipc_json(r#"{"cmd":"set_max_concurrent","max":1}"#);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.counts.active, 1);
+        assert_eq!(persisted_status(&raw, "rejected"), "Queued");
+        assert_eq!(persisted_status(&raw, "invalid"), "Paused");
+        assert_eq!(persisted_status(&raw, "valid"), "Downloading");
+        let message = snapshot.last_error.expect("visible storage failure");
+        assert!(message.contains("pause rejected"), "{message}");
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn invalid_saved_partial_already_queued_does_not_block_a_legacy_download() {
+    let (dir, db_path) = temp_db_path("invalid_partial_queued");
+    let legacy = {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("create db"));
+        assert!(service.set_max_concurrent(1));
+        let invalid = service
+            .add_download("invalid", DownloadKind::Http)
+            .expect("add invalid");
+        service
+            .set_priority(invalid, Priority::High)
+            .expect("priority");
+        let legacy = service
+            .add_download("legacy", DownloadKind::Http)
+            .expect("add legacy");
+        service
+            .add_download("newer", DownloadKind::Http)
+            .expect("add newer task at the same priority");
+        legacy
+    };
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        assert_eq!(
+            raw.execute(
+                "UPDATE downloads SET http_output = 'relative.part' WHERE name = 'invalid'",
+                [],
+            )
+            .expect("save malformed path"),
+            1
+        );
+        let service = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        assert_eq!(persisted_http_output(&raw, "legacy"), None);
+        let next = service.next_queued_to_start();
+        let mut app = DesktopApp::new(service);
+        assert_eq!(app.snapshot().counts.queued, 3);
+        app.handle_ipc_json(r#"{"cmd":"set_max_concurrent","max":1}"#);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.counts.active, 1);
+        assert!(
+            snapshot
+                .last_error
+                .as_deref()
+                .is_some_and(|message| message.contains("Invalid saved HTTP partial path"))
+        );
+        assert_eq!(persisted_status(&raw, "legacy"), "Downloading");
+        assert!(matches!(
+            persisted_status(&raw, "invalid").as_str(),
+            "Paused" | "Queued"
+        ));
+        assert_eq!(next, vec![legacy]);
+        assert_eq!(persisted_status(&raw, "newer"), "Queued");
+        let output = persisted_http_output(&raw, "legacy").expect("new partial path");
+        assert!(output.is_absolute());
+        let name = output
+            .file_name()
+            .expect("file name")
+            .to_str()
+            .expect("utf8");
+        assert!(name.starts_with(&format!(".biotorrent-{}-", legacy.as_u64())));
+        assert!(name.ends_with(".part"));
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn early_http_pause_preserves_total_through_checkpoint_and_restart() {
+    let (dir, db_path) = temp_db_path("early_pause");
+    let meta = HttpResumeMeta {
+        etag: Some(String::from("\"early\"")),
+        expected_total: Some(4096),
+        ..HttpResumeMeta::default()
+    };
+    let id = {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.pause_download(id).expect("pause requested");
+        assert!(service.apply_transfer_event(&TransferEvent::Paused {
+            id,
+            bytes_done: 512,
+            resume_meta: meta.clone(),
+            downloaded_delta: 512,
+        }));
+        service.save_resume_meta(id, &meta);
+        service.persist_all();
+        assert_eq!(service.last_storage_error(), None);
+        id
+    };
+    {
+        let reopened = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        let dl = &reopened.list_downloads()[0];
+        assert_eq!(dl.status(), DownloadStatus::Paused);
+        assert_eq!(dl.bytes_done(), 512);
+        assert_eq!(dl.bytes_total(), Some(4096));
+        assert_eq!(reopened.load_resume_meta(id).expect("load"), Some(meta));
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
+}
+
+#[test]
+fn missing_or_unsaved_http_totals_preserve_the_cached_size() {
+    let (dir, db_path) = temp_db_path("resume_write");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add");
+        let mut meta = HttpResumeMeta {
+            expected_total: Some(1024),
+            ..HttpResumeMeta::default()
+        };
+        service.save_resume_meta(id, &meta);
+        service.save_resume_meta(id, &HttpResumeMeta::default());
+        assert_eq!(service.last_storage_error(), None);
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1024));
+
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TRIGGER skip_meta BEFORE UPDATE OF etag ON downloads
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .expect("create trigger");
+        meta.expected_total = Some(2048);
+        service.save_resume_meta(id, &meta);
+        assert!(service.take_storage_error().is_some());
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1024));
+    }
+    std::fs::remove_dir_all(dir).expect("clean up db");
 }
 
 #[test]
@@ -195,6 +473,7 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
         }));
         service.apply_transfer_event(&TransferEvent::Completed {
             id,
+            http_file_identity: None,
             final_path: PathBuf::from("downloads/file.bin"),
             bytes_total: 1000,
             downloaded_delta: 500,
@@ -219,6 +498,44 @@ fn persists_quota_usage_across_restarts_and_applies_migration_0002() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_http_quota_checkpoints_progress_and_failure_once_across_restart() {
+    let (dir, db_path) = temp_db_path("failed-http-quota");
+    {
+        let mut service = AppService::new(SqliteStore::open(&db_path).expect("open db"));
+        let id = service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("add");
+        service.start_download(id).expect("start");
+        assert!(
+            service.apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                id,
+                bytes_done: 1024,
+                bytes_total: Some(2048),
+                speed_bytes_per_sec: 32,
+                downloaded_delta: 32,
+                is_checking: false,
+            }))
+        );
+        let failure = TransferEvent::Failed {
+            id,
+            error: String::from("stream interrupted"),
+            downloaded_delta: 8,
+        };
+        assert!(service.apply_transfer_event(&failure));
+        assert!(!service.apply_transfer_event(&failure));
+        assert_eq!(service.quota().http_down_bytes, 40);
+        assert!(service.take_storage_error().is_none());
+    }
+    {
+        let service = AppService::new(SqliteStore::open(&db_path).expect("reopen db"));
+        assert_eq!(service.quota().http_down_bytes, 40);
+        assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Failed);
+        assert_eq!(service.list_downloads()[0].bytes_done(), 1024);
+    }
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }
 
 #[test]
@@ -506,6 +823,16 @@ fn sqlite_write_failures_are_surfaced_and_memory_stays_consistent() {
     assert!(matches!(err, AppError::Storage(_)), "got {err:?}");
     assert_eq!(service.list_downloads()[0].priority(), Priority::Normal);
 
+    service.save_resume_meta(
+        existing_id,
+        &HttpResumeMeta {
+            expected_total: Some(4096),
+            ..HttpResumeMeta::default()
+        },
+    );
+    assert!(service.take_storage_error().is_some());
+    assert_eq!(service.list_downloads()[0].bytes_total(), None);
+
     // Failed delete must return Storage error and retain the task in memory.
     let err = service
         .remove_download(existing_id, RemoveMode::KeepFiles)
@@ -619,7 +946,7 @@ fn concurrent_opens_apply_each_migration_exactly_once() {
         let rows = stmt.query_map([], |row| row.get(0)).expect("query");
         rows.map(|row| row.expect("row")).collect()
     };
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     let sequence_rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
             row.get(0)
@@ -1061,4 +1388,117 @@ fn app_service_persists_schedules_add_toggle_remove_across_restarts() {
     assert_eq!(service.schedules()[0].id, id1);
     assert!(!service.schedules()[0].enabled);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_output_cleanup_after_restart_preserves_collisions_and_changed_directory() {
+    let (dir, db) = temp_db_path("output");
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).expect("mkdir");
+    let original = dir.join("sample.bin");
+    let tracked = dir.join("sample (1).bin");
+    let unrelated = other.join("sample.bin");
+    for file in [&original, &tracked, &unrelated] {
+        std::fs::write(file, b"data").expect("fixture");
+    }
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        let id = app
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        app.start_download(id).expect("start");
+        assert!(
+            app.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                http_file_identity: rustorrent::application::LocalFileCleaner::file_identity(
+                    &tracked, 4
+                )
+                .expect("fixture identity"),
+                final_path: tracked.clone(),
+                bytes_total: 4,
+                downloaded_delta: 4,
+            })
+        );
+        id
+    };
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &other)
+        .expect("delete");
+    assert!(!tracked.exists());
+    for file in [original, unrelated] {
+        assert_eq!(std::fs::read(file).expect("original"), b"data");
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn http_output_cleanup_refuses_legacy_completion_without_a_verified_path() {
+    let (dir, db) = temp_db_path("output-legacy");
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        app.add_http_download("https://example.com/sample.bin", None)
+            .expect("add")
+    };
+    let original = dir.join("sample.bin");
+    std::fs::write(&original, b"keep").expect("fixture");
+    rusqlite::Connection::open(&db)
+        .expect("raw open")
+        .execute("UPDATE downloads SET status = 'Completed'", [])
+        .expect("legacy row");
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    assert!(matches!(
+        app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir),
+        Err(rustorrent::application::AppError::Cleanup(_))
+    ));
+    assert_eq!(std::fs::read(original).expect("read"), b"keep");
+    app.remove_download(id, RemoveMode::KeepFiles)
+        .expect("keep");
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn http_output_preserves_a_different_file_at_the_same_path_after_restart() {
+    let (dir, db) = temp_db_path("replacement");
+    let path = dir.join("sample.bin");
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        let id = app
+            .add_http_download("https://example.com/sample.bin", None)
+            .expect("add");
+        app.start_download(id).expect("start");
+        std::fs::write(&path, b"old").expect("original");
+        assert!(
+            app.apply_transfer_event(&TransferEvent::Completed {
+                id,
+                http_file_identity: rustorrent::application::LocalFileCleaner::file_identity(
+                    &path, 3
+                )
+                .expect("fixture identity"),
+                final_path: path.clone(),
+                bytes_total: 3,
+                downloaded_delta: 3,
+            })
+        );
+        id
+    };
+    std::fs::rename(&path, dir.join("moved")).expect("move");
+    std::fs::write(&path, b"new").expect("replacement");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))
+        .expect("fixed timestamp");
+    let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+    assert!(matches!(
+        app.remove_download_in_dir(id, RemoveMode::DeleteFiles, &dir),
+        Err(rustorrent::application::AppError::Cleanup(_))
+    ));
+    assert_eq!(std::fs::read(path).expect("replacement survives"), b"new");
+    app.remove_download(id, RemoveMode::KeepFiles)
+        .expect("keep");
+    drop(app);
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }

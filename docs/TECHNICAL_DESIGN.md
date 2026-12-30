@@ -64,6 +64,7 @@ Use cases and orchestration:
 - `persistence`: SQLite repository and migrations.
 - `filesystem`: safe path mapping, free-space checks, atomic metadata writes.
 - `os`: file associations, URI handler, tray, notifications, autostart.
+  On desktop launch, a native `.torrent` path or a local `file:` URI opens the file-selection preview. The OS adapter decodes the URI once and leaves literal percent signs in native paths unchanged. It ignores file URIs with malformed percent escapes, remote hosts, queries, fragments or paths the preview cannot represent as UTF-8.
 - `remote`: local/LAN API and authentication; later secure internet access.
 - `browser`: Native Messaging host protocol and local IPC bridge.
 
@@ -145,6 +146,10 @@ If the project grows, split into Cargo workspace crates by dependency boundary (
 - Backpressure is explicit: bounded queues, coalesced progress updates and drop/merge policy for replaceable telemetry.
 - Database writes are batched/throttled; do not persist every network chunk. Persist state transitions and periodic checkpoints.
 
+The desktop cover art picker owns one search worker. Starting another search, closing the picker, selecting a different download, removing the picker’s download or shutting down cancels that worker. Adding a download selects it and closes the previous picker. Reselecting the picker’s download, selecting a missing row or failing to add a download preserves the edited query.
+
+A completion may already be in the event queue, so the controller accepts results only once for the current request. Each search gets a fresh identity even when the download, query and category are unchanged. Local image dialog results use the same identity. The WebView receives only the picker’s display state.
+
 ## 6. Unified download model
 
 A `Download` is the user-facing task with common identity, display name, kind, state, priority, destination, progress, rate, timestamps and error summary. Protocol-specific metadata is stored in associated records and adapter state.
@@ -163,26 +168,43 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 
 `Allow` and the absence of a match leave the user's limits in effect. `Limited` takes the lower of the saved and scheduled caps for each direction, treating a missing cap as unlimited. Edits update the saved preference and recalculate the effective cap. Leaving the window restores the latest saved limits. `Pause` suspends active transfers and prevents starts. The user resumes paused downloads manually once the restriction ends.
 
+The torrent adapter defines a minimum positive rate of 16,384 bytes/s. The locked `librqbit` engine requests up to 16 KiB per block and limits bursts to one second of traffic. Zero and missing caps mean unlimited. The desktop checks effective rates before assigning queue slots, when limits change, and again after session initialization. It pauses affected torrents and reports which rate is too low. HTTP keeps its effective cap. An enabled upload cap also applies while downloading, and only that direction matters after completion. A blocked seeder stops with the download still marked `Completed`.
+
+The desktop signals cancellation before publishing a rate that blocks a running torrent. Workers recheck cancellation after session initialization so a pause during startup exits cleanly and preserves any subsequent resume request.
+
 ## 7. HTTP engine design
 
 1. Parse and validate only `http`/`https` URLs in MVP.
 2. Resolve name and metadata with bounded timeout and redirect policy.
 3. Derive a safe output name from Content-Disposition/URL, sanitize it and handle collisions.
-4. Stream body chunks to a `.part` file; never buffer the full download in memory.
+4. Stream body chunks to a `.part` file; never buffer the full download in memory. Segment workers apply the speed limit to each full chunk they receive, even when only part of it fits in the assigned range.
 5. Persist URL, final URL, expected size, ETag/Last-Modified, current bytes and partial-file identity.
 6. Resume with `Range` and `If-Range` (or equivalent validator check). Confirm response status and `Content-Range` before appending. If server ignores range, validator changes or response is inconsistent, restart safely.
-7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
-8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
+7. Flush buffered payloads periodically and before pausing, retrying an interrupted stream or completing a transfer. Segment workers advance their checkpoint offsets only after a successful flush. If a flush fails, the adapter reports a failure even when another worker pauses or requests a single-stream fallback. On success, verify expected length where known, flush and atomically promote to final path when possible.
+8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states. A sibling worker can still trigger a single-stream fallback after a segment exhausts its network retries. Without a fallback or pause, the adapter reports the network error.
+
+An HTTP worker can pause after receiving response headers and before sending its first progress update. When the application accepts the pause, it records the expected size alongside the flushed byte count. A successful SQLite resume metadata write also updates the cached download so later checkpoints preserve the size across restarts. A missing length leaves the last known total unchanged.
+
+Segmented downloads preallocate the `.part` file, so its length can include unwritten gaps. An early pause counts only bytes recorded in a valid `.part.segs` checkpoint for a full-size partial. Temporary `.segs.tmp` files never supply offsets. Resume also requires the server’s size and validators to match the checkpoint. If the partial is missing or has the wrong length, the worker saves fresh offsets before preallocation and downloads every segment again. When falling back to one connection, it preserves the partial and checkpoint until it receives `200 OK` and opens the file to restart from byte zero.
+
+The desktop saves an absolute, task-specific partial path before starting each HTTP worker. Resume uses that directory even if the default changes. The worker captures file metadata during promotion. Completion saves the actual destination, including any collision suffix, and the available file identity together with the completed status. A legacy task without a recorded path starts fresh on resume. CLI downloads retain their filename-based partial paths.
+
+The scheduler excludes malformed saved partial paths before assigning slots. The desktop tries to pause each affected queued task and shows the first storage error if a pause fails. Valid tasks can still start. If a cancelling HTTP worker reports a disk error, the desktop surfaces that failure and preserves the last saved progress. A requested restart waits for the previous worker to finish.
+
+**Delete Files** waits for a cancelling worker's terminal event. A pause updates the resume validators before cleanup so a failed deletion can be retried or the transfer resumed. If promotion won the race, the desktop must save the completed output before cleanup. It checks the current regular file against the recorded size, modification time and either device and inode on Unix or creation time on other platforms. Missing files count as already removed. Unverifiable files stay on disk. This is a best-effort check because timestamps can have limited resolution and file inspection and removal are separate operations. For unfinished transfers, cleanup targets only the recorded task-specific partial and its two segment sidecars. **Keep Files** cancels a pending deletion.
 
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
+
+Each HTTP download paces its own reads against the live download cap. Parallel range workers for the same file share one pacing window. When the cap changes, waiting workers account for elapsed time at the previous rate and pace any remaining bytes at the new rate. Removing the cap releases the wait. A repeated value leaves the original deadline intact. Closing the settings channel preserves its last value, and cancellation can still interrupt the wait.
 
 ## 8. Torrent adapter design
 
 - A single owned session per application process unless library constraints require isolation.
 - Adapter maps `librqbit` session/handle types into application-owned IDs, snapshots and commands.
-- Validate info hash uniqueness and duplicate-add semantics.
+- Each managed torrent has one task ID and one info hash per session. The adapter supplies the task ID as the engine's preferred ID so concurrent adds compete under the same lock for both identifiers. A conflicting add fails without resuming the owner or changing its files. Retrying the same pair resumes a paused torrent and keeps its existing storage selection. Removing the owner frees the hash for a new task.
 - Preserve engine-managed piece verification and storage semantics; do not reimplement them in the app.
 - File selections/priorities are translated at the adapter boundary.
+- The desktop blocks individual and bulk file edits once a starting worker captures the selection, even before the session registers a handle. If startup is canceled before registration, edits resume when the worker exits. Otherwise, the desktop preserves the displayed selection and SQLite record until initial verification finishes, even while paused. On resume during verification, the adapter accepts the saved selection without updating the engine only when it matches both the engine and selective storage. A changed selection is rejected before any skipped file can be opened.
 - Peer and tracker updates are sampled/throttled; never persist large high-frequency peer snapshots.
  Torrent uploading and seeding require explicit permission. With permission, `SeedUntilStopped` keeps a worker active after completion and `StopOnCompletion` pauses the torrent when the selected files finish. Only live seeders appear in the seeding count. Stop commands, Pause All, scheduled pauses, the VPN kill switch and quota auto-pause can end seeding while preserving the completed download.
 - Changes to session settings such as proxy, binding and upload permission take effect in the next session. The desktop waits for the old session's torrent workers to exit before retiring it. HTTP workers can continue independently.
@@ -191,7 +213,9 @@ At startup and after connection or proxy changes, the desktop builds the HTTP do
 
 ### Payload quota
 
-The desktop adds HTTP payload deltas and changes in the torrent session's cumulative fetched and uploaded byte counters. Those counters include uploads while seeding and survive individual torrent pauses, resumes and removals. A missed telemetry update does not lose bytes because the next sample includes the intervening traffic. Verifying existing files on disk adds no network usage. The total is an estimate because it excludes protocol overhead.
+HTTP workers count response body chunks as they read them, before writing to disk. Repeated bytes from retries and discarded ranges count toward the quota. Existing partial files, preallocated space and unread probe bodies contribute nothing. A worker carries any bytes it could not report in a progress update through retries and single-stream fallback. The desktop saves the remaining delta with each accepted completion, pause or failure. It ignores stale failures to avoid counting the same traffic twice.
+
+The desktop also adds changes in the torrent session's cumulative fetched and uploaded byte counters. Those counters include uploads while seeding and survive individual torrent pauses, resumes and removals. A missed telemetry update does not lose bytes because the next sample includes the intervening traffic. Verifying existing files on disk adds no network usage. The total is an estimate because it excludes protocol overhead.
 
 The desktop samples the session before a manual quota reset so it counts only new traffic afterward. Replacing a session resets its sampling baseline while preserving the accumulated quota. With auto-pause enabled, reaching the limit pauses active transfers and blocks both queued and manual starts.
 
@@ -220,8 +244,9 @@ See `DATABASE_DESIGN.md`.
 
 - Extension offers an explicit context-menu/toolbar action and submits the URL/title/referrer only when user requests it.
 - Native host accepts only a small versioned JSON schema with a maximum message size and strict URL validation.
-- Native host communicates with the running GUI via local IPC; if the app is not running, define a user-visible launch/queue behavior.
-- Browser extension IDs/origins are allowlisted in manifests. Do not accept arbitrary browser origins.
+- The generated manifests point to the BioTorrent executable. Firefox supplies the absolute `com.rustorrent.host.json` path and add-on ID. Chromium supplies the extension origin and an optional Windows parent window handle. These argument forms and `--native-host` select the same stdio loop before GUI startup.
+- The browser enforces the manifest's exact extension ID or origin. Command-line arguments select the process mode and cannot authenticate the caller.
+- The host queues accepted requests in SQLite. The desktop reads the queue on startup. Live updates would require a separate IPC mechanism.
 - Host protocol writes only protocol frames to stdout; diagnostics to stderr/log file.
 
 ## 12. Startup/shutdown and recovery
@@ -249,3 +274,17 @@ See `DATABASE_DESIGN.md`.
 - No remote request may bypass the application authorization and use-case layer.
 - Every background task has an owner, cancellation path, bounded resources and error reporting.
 - Any exception requires an ADR or a comment documenting the invariant and trade-off.
+
+### Desktop progress delivery
+
+Background transfer ticks send current totals, rate limits, listener status, changed card summaries and changed file progress. Full snapshots remain the command and structural-change path. A WebView baseline records visible IDs and ordering, the selection, scalar card progress and cached torrent sizes. It contains no copied filenames or file lists. Changing the visible list, order, search or selection falls back to a full snapshot.
+
+The controller retains the first replaced file-progress vector for each torrent during a drain and compares it with the final sample. This coalesces intermediate telemetry without copying paths. A nonempty shorter vector resets missing entries consistently with a full snapshot. An empty vector preserves the last sample. Old samples are released on the next drain, and the telemetry channel bounds how many replacements can be retained at once.
+
+The frontend indexes cards by download ID and files by metadata index. Compact updates retain each file's name, size and selection. They patch mounted controls, progress, metrics and graphs without rebuilding form or modal contents. Unchanged artwork URLs are not assigned again. Clean Settings and Quota controls synchronize saved changes while local drafts stay mounted. An unchanged proxy input is omitted from network-policy IPC, null or omission preserves the saved policy, and explicit clearing sends an empty string. Existing proxy validation continues to reject credentials.
+
+The baseline acknowledges only scalar values contained in the submitted snapshot or patch. Worker completion during injection remains visible to the next update. Unknown future status strings discard the baseline and require full delivery.
+
+A failed serialization or WebView injection invalidates the baseline. Delivery retries with a full snapshot, with at most three attempts while idle. Later user commands or transfer events can try again. Routine progress excludes the one-shot source URL. Native WebView evaluation acknowledges submission, so platform smoke tests remain necessary to detect JavaScript execution or layout failures.
+
+The serialization benchmark uses four torrents with 128 files each and 40 speed samples. Its provisional 2 ms ceiling reserves 1% of a 200 ms refresh interval. Membership and totals still scan the download collection. File comparisons scale with newly sampled file vectors and JSON excludes unchanged file metadata and static settings.

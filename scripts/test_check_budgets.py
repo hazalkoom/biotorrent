@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "check-budgets.py"
 SPEC = importlib.util.spec_from_file_location("check_budgets", SCRIPT_PATH)
@@ -26,6 +29,16 @@ class CheckBudgetsBenchTests(unittest.TestCase):
                 for name, ceiling in check_budgets.BENCH_CEILINGS_NS.items()
             }
         }
+
+    def _check_stdin_payload(self, payload: object, *extra_args: str) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(sys, "stdin", io.StringIO(json.dumps(payload))),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            rc = check_budgets.main(["bench", "--input", "-", *extra_args])
+        return rc, stdout.getvalue(), stderr.getvalue()
 
     def test_valid_payload_passes_and_writes_summary(self) -> None:
         with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
@@ -54,6 +67,80 @@ class CheckBudgetsBenchTests(unittest.TestCase):
             )
             self.assertEqual(rc, 1)
 
+    def test_each_benchmark_is_required_and_its_ceiling_is_inclusive(self) -> None:
+        for name, ceiling in check_budgets.BENCH_CEILINGS_NS.items():
+            for value, expected in ((None, 1), (ceiling, 0), (ceiling + 1, 1)):
+                with self.subTest(benchmark=name, avg_ns=value):
+                    payload = self._valid_payload()
+                    metrics = payload["benchmarks"]
+                    assert isinstance(metrics, dict)
+                    if value is None:
+                        del metrics[name]
+                    else:
+                        metrics[name] = {"avg_ns": value}
+                    rc, stdout, stderr = self._check_stdin_payload(payload)
+                    self.assertEqual(rc, expected)
+                    self.assertIn(f"`{name}`", stdout)
+                    if expected:
+                        self.assertIn(name, stderr)
+                    else:
+                        self.assertEqual(stderr, "")
+
+    def test_invalid_payload_shapes_fail_with_exit_2(self) -> None:
+        for payload in (
+            None,
+            [],
+            "scalar",
+            True,
+            {},
+            {"benchmarks": None},
+            {"benchmarks": []},
+            {"benchmarks": "metrics"},
+            {"benchmarks": 1},
+        ):
+            with self.subTest(payload=payload):
+                rc, stdout, stderr = self._check_stdin_payload(payload)
+                self.assertEqual(rc, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("missing top-level 'benchmarks' object", stderr)
+
+    def test_invalid_metric_shapes_fail_with_exit_1(self) -> None:
+        for entry in (None, [], 0, "12.5", {}, {"avg_ns": None}, {"avg_ns": []}):
+            with self.subTest(entry=entry):
+                payload = self._valid_payload()
+                payload["benchmarks"]["sanitize_filename"] = entry  # type: ignore[index]
+                rc, stdout, stderr = self._check_stdin_payload(payload)
+                self.assertEqual(rc, 1)
+                self.assertIn("| `sanitize_filename` | INVALID |", stdout)
+                self.assertIn("missing or invalid benchmark metric: sanitize_filename", stderr)
+
+    def test_input_outside_repository_is_rejected_with_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            in_file = Path(tmp) / "bench.json"
+            in_file.write_text(json.dumps(self._valid_payload()), encoding="utf-8")
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                rc = check_budgets.main(["bench", "--input", str(in_file)])
+            self.assertEqual(rc, 2)
+            self.assertIn("path escapes repository root", stderr.getvalue())
+
+    def test_summary_outside_repository_is_rejected_without_overwriting_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "summary.md"
+            out_file.write_text("existing summary\n", encoding="utf-8")
+            payload = self._valid_payload()
+            output_path = str(out_file)
+            with self.assertRaisesRegex(ValueError, "path escapes repository root"):
+                self._check_stdin_payload(payload, "--summary-out", output_path)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "existing summary\n")
+
+    def test_summary_write_failure_propagates(self) -> None:
+        with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
+            # A directory is always an invalid report file, regardless of OS permissions.
+            payload = self._valid_payload()
+            with self.assertRaises(OSError):
+                self._check_stdin_payload(payload, "--summary-out", tmp)
+
     def test_malformed_json_fails_with_exit_2(self) -> None:
         with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
             in_file = Path(tmp) / "bad.json"
@@ -64,7 +151,9 @@ class CheckBudgetsBenchTests(unittest.TestCase):
             self.assertEqual(rc, 2)
 
     def test_non_finite_and_negative_metrics_fail_with_exit_1(self) -> None:
-        for bad_val in ("NaN", "Infinity", -1.0, True):
+        for bad_val in (
+            "NaN", "Infinity", float("nan"), float("inf"), -float("inf"), -1.0, True, False,
+        ):
             payload = self._valid_payload()
             payload["benchmarks"]["sanitize_filename"] = {"avg_ns": bad_val}  # type: ignore[index]
             with tempfile.TemporaryDirectory(dir=check_budgets.repo_root()) as tmp:
