@@ -26,7 +26,7 @@ use crate::adapters::os::{
     AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
     register_linux_mime_defaults, set_linux_autostart,
 };
-use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
+use crate::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes, torrent_rate_too_low};
 use crate::application::{AppService, DownloadStore, RemoveMode, UiPreferences};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
 use crate::domain::network::{
@@ -47,6 +47,9 @@ use crate::ui::bridge::{
 };
 use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
+
+mod live_updates;
+use live_updates::{ProgressDelivery, push_state};
 
 const MAX_SPEED_SAMPLES: usize = 40;
 const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -85,16 +88,49 @@ enum UserEvent {
     FileDrop(PathBuf),
     BrowseResult(PathBuf),
     ArtworkReady(DownloadId),
-    ArtworkCandidatesReady {
-        id: DownloadId,
-        query: String,
-        category: String,
-        candidates: Vec<ArtworkCandidate>,
-    },
+    ArtworkCandidatesReady(ArtworkSearchResult),
     LocalArtworkPicked {
-        id: DownloadId,
+        request: Arc<DownloadId>,
         path: PathBuf,
     },
+}
+
+#[derive(Debug)]
+struct ArtworkSearchResult {
+    request: Arc<DownloadId>,
+    candidates: Vec<ArtworkCandidate>,
+}
+
+struct ArtworkPicker {
+    // An event can already be queued when its worker is aborted. A fresh allocation
+    // distinguishes even identical searches for the same download.
+    request: Arc<DownloadId>,
+    search: Option<tokio::task::JoinHandle<()>>,
+    state: ArtworkPickerStateDto,
+}
+
+impl ArtworkPicker {
+    fn new(id: DownloadId, query: String, category: String) -> Self {
+        Self {
+            request: Arc::new(id),
+            search: None,
+            state: ArtworkPickerStateDto {
+                download_id: id.as_u64(),
+                query,
+                category,
+                loading: true,
+                candidates: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Drop for ArtworkPicker {
+    fn drop(&mut self) {
+        if let Some(search) = &self.search {
+            search.abort();
+        }
+    }
 }
 
 /// Interactive cover art picker modal state sent to the WebView frontend.
@@ -304,7 +340,8 @@ enum DesktopCommand {
     SaveNetworkPolicy {
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        // Omitted or null preserves the saved proxy. An empty string explicitly clears it.
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     },
     SaveConnectionConfig {
@@ -362,8 +399,10 @@ pub struct DesktopApp<S: DownloadStore> {
     torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
+    // First replaced sample per ID, released at the beginning of the next drain.
+    changed_file_progress: HashMap<DownloadId, Option<Vec<u64>>>,
     artwork_revisions: HashMap<DownloadId, u64>,
-    artwork_picker: Option<ArtworkPickerStateDto>,
+    artwork_picker: Option<ArtworkPicker>,
     last_error: Option<String>,
     status_message: Option<String>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -453,6 +492,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             torrent_files,
             torrent_telemetry: HashMap::new(),
             torrent_file_progress: HashMap::new(),
+            changed_file_progress: HashMap::new(),
             artwork_revisions: HashMap::new(),
             artwork_picker: None,
             last_error,
@@ -521,6 +561,17 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn select_download(&mut self, id: Option<DownloadId>) {
+        if self
+            .artwork_picker
+            .as_ref()
+            .is_some_and(|picker| Some(*picker.request) != id)
+        {
+            self.artwork_picker = None;
+        }
+        self.selected_id = id;
+    }
+
     fn apply_command(&mut self, cmd: DesktopCommand) {
         match cmd {
             DesktopCommand::GetState => {}
@@ -542,7 +593,14 @@ impl<S: DownloadStore> DesktopApp<S> {
                     self.save_dir = trimmed.to_owned();
                 }
             }
-            DesktopCommand::Select { id } => self.selected_id = Some(DownloadId::new(id)),
+            DesktopCommand::Select { id } => {
+                let id = DownloadId::new(id);
+                if self.service.list_downloads().iter().any(|d| d.id() == id) {
+                    self.select_download(Some(id));
+                } else {
+                    self.last_error = Some(String::from("Download no longer available."));
+                }
+            }
             DesktopCommand::AddDownload { input, kind } => self.submit_download(&input, &kind),
             DesktopCommand::BrowseTorrent => self.spawn_browse_dialog(),
             DesktopCommand::Start { id } => self.start_task(DownloadId::new(id)),
@@ -725,7 +783,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         match res {
             Ok(id) => {
                 self.sync_artwork_title(id);
-                self.selected_id = Some(id);
+                self.select_download(Some(id));
                 self.last_error = None;
                 self.start_next_queued();
                 self.spawn_artwork_fetch(id, false);
@@ -765,7 +823,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                     .update_download_total(id, Some(summary.selected_bytes));
                 self.torrent_files.insert(id, entries);
                 self.sync_artwork_title(id);
-                self.selected_id = Some(id);
+                self.select_download(Some(id));
                 self.start_next_queued();
                 self.spawn_artwork_fetch(id, false);
             }
@@ -776,9 +834,27 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
+    fn editable_torrent_files(&mut self, id: DownloadId) -> Option<&mut [TorrentFileEntry]> {
+        // The worker snapshots the selection before registering a handle. Check
+        // registration first, then verification, which may continue while paused.
+        let adapter = self.torrent_adapter.get();
+        let starting = self
+            .torrent_workers
+            .get(&id)
+            .is_some_and(|worker| worker.action == TorrentAction::Transfer)
+            && !adapter.is_some_and(|adapter| adapter.is_managed(id));
+        if starting || adapter.is_some_and(|adapter| adapter.is_checking(id)) {
+            self.last_error = Some(String::from(
+                "Wait for file verification to finish before changing the selection. Resume the torrent if paused.",
+            ));
+            return None;
+        }
+        self.torrent_files.get_mut(&id).map(Vec::as_mut_slice)
+    }
+
     /// Toggles selection (`Download` vs `Skip`) for one file inside a `.torrent` task.
     pub fn toggle_torrent_file(&mut self, id: DownloadId, file_index: usize, download: bool) {
-        let Some(entries) = self.torrent_files.get_mut(&id) else {
+        let Some(entries) = self.editable_torrent_files(id) else {
             return;
         };
         if let Some(entry) = entries.iter_mut().find(|e| e.index == file_index) {
@@ -789,7 +865,7 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Selects or skips every file in a `.torrent` task.
     pub fn set_all_torrent_files(&mut self, id: DownloadId, download: bool) {
-        let Some(entries) = self.torrent_files.get_mut(&id) else {
+        let Some(entries) = self.editable_torrent_files(id) else {
             return;
         };
         for entry in entries {
@@ -941,13 +1017,72 @@ impl<S: DownloadStore> DesktopApp<S> {
             return;
         }
         self.rate_limit_tx.send_replace(down);
+        // A worker finishing initialization must see its cancellation by the
+        // time it reads a blocked rate, or its failure can discard a later resume.
+        self.pause_limited_torrents(down, up);
         self.torrent_controls.send_replace(TorrentControls {
             down,
             up,
             seeding: self.service.seeding_policy(),
         });
         if let Some(adapter) = self.torrent_adapter.get() {
-            adapter.set_rate_limits(down, up);
+            // An existing seeder still needs its upload cap during a download restriction.
+            if !torrent_rate_too_low(down) {
+                adapter.set_download_limit(down);
+            }
+            if !adapter.is_upload_disabled() && !torrent_rate_too_low(up) {
+                adapter.set_upload_limit(up);
+            }
+        }
+    }
+
+    fn pause_limited_torrents(&mut self, down: Option<u64>, up: Option<u64>) {
+        let saved_uploads = self.service.connection_config().allow_upload_and_seeding;
+        let live_uploads = self
+            .torrent_adapter
+            .get()
+            .map_or(saved_uploads, |a| !a.is_upload_disabled());
+        let live_error = torrent_rate_error(down, up, live_uploads);
+        let queued_error = torrent_rate_error(down, up, saved_uploads);
+        if live_error.is_none() && queued_error.is_none() {
+            return;
+        }
+        // A resume waiting for an old worker to exit is also a future start.
+        if let Some(reason) = queued_error
+            && !self.pending_torrent_starts.is_empty()
+        {
+            self.pending_torrent_starts.clear();
+            self.last_error = Some(reason.to_owned());
+        }
+        let mut affected = Vec::new();
+        for dl in self.service.list_downloads() {
+            if dl.kind() != DownloadKind::Torrent {
+                continue;
+            }
+            let error = match dl.status() {
+                DownloadStatus::Queued => queued_error,
+                DownloadStatus::Completed if self.is_seeding(dl) => {
+                    torrent_rate_error(None, up, live_uploads)
+                }
+                _ if dl.is_active() => live_error,
+                _ => None,
+            };
+            if let Some(error) = error {
+                affected.push((dl.id(), dl.status(), error));
+            }
+        }
+        let mut pause_error = None;
+        for (id, status, reason) in affected {
+            self.cancel_task(id);
+            self.last_error = Some(reason.to_owned());
+            if status != DownloadStatus::Completed
+                && let Err(err) = self.service.pause_download(id)
+            {
+                pause_error = Some(err.to_string());
+            }
+        }
+        if let Some(err) = pause_error {
+            self.last_error = Some(err);
         }
     }
 
@@ -1035,6 +1170,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// Cancels workers and persists all application state before shutdown.
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
+        self.artwork_picker = None;
         self.pending_torrent_starts.clear();
         for (_, tx) in self.active_cancels.drain() {
             let _ = tx.send(true);
@@ -1062,51 +1198,14 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Builds the complete immutable [`DesktopSnapshot`] sent to the frontend.
     pub fn snapshot(&self) -> DesktopSnapshot {
-        let all = self.service.list_downloads();
-        let mut counts = compute_counts(all);
-        counts.seeding = all.iter().filter(|dl| self.is_seeding(dl)).count();
-        let query_lower = self.search_query.trim().to_ascii_lowercase();
-        let downloads: Vec<DesktopDownloadCardDto> = all
-            .iter()
-            .filter(|dl| {
-                if self.active_section == "seeding" {
-                    self.is_seeding(dl)
-                } else {
-                    section_matches(&self.active_section, dl.status())
-                }
-            })
-            .filter(|dl| {
-                query_lower.is_empty() || dl.name().to_ascii_lowercase().contains(&query_lower)
-            })
+        let metrics = self.live_metrics();
+        let downloads = self
+            .visible_downloads()
             .map(|dl| DesktopDownloadCardDto {
                 card: self.build_card_dto(dl),
                 is_seeding: self.is_seeding(dl),
             })
             .collect();
-
-        let total_download_bps: u64 = all.iter().map(Download::speed_bytes_per_sec).sum();
-        let (total_upload_bps, total_peers) = all
-            .iter()
-            .filter(|dl| dl.is_active() || self.is_seeding(dl))
-            .filter_map(|dl| self.torrent_telemetry.get(&dl.id()))
-            .fold((0u64, 0usize), |(up_acc, peers_acc), &(peers, up)| {
-                (up_acc.saturating_add(up), peers_acc.saturating_add(peers))
-            });
-        let quota_warning = match self.service.quota_status() {
-            QuotaStatus::Warning {
-                used_bytes,
-                limit_bytes,
-            }
-            | QuotaStatus::Exceeded {
-                used_bytes,
-                limit_bytes,
-            } => Some(format!(
-                "{} / {}",
-                format_bytes(used_bytes),
-                format_bytes(limit_bytes)
-            )),
-            QuotaStatus::Ok => None,
-        };
         let policy = self.service.network_policy();
         let qpolicy = self.service.quota_policy();
         let schedules = self
@@ -1132,13 +1231,13 @@ impl<S: DownloadStore> DesktopApp<S> {
             search_query: self.search_query.clone(),
             save_dir: self.save_dir.clone(),
             auto_fetch_artwork: self.auto_fetch_artwork,
-            counts,
-            total_download_bps,
-            total_upload_bps,
-            total_peers,
-            month_downloaded_bytes: self.service.quota().total_bytes(),
-            quota_warning,
-            speed_history: self.speed_history.iter().copied().collect(),
+            counts: metrics.counts,
+            total_download_bps: metrics.total_download_bps,
+            total_upload_bps: metrics.total_upload_bps,
+            total_peers: metrics.total_peers,
+            month_downloaded_bytes: metrics.month_downloaded_bytes,
+            quota_warning: metrics.quota_warning,
+            speed_history: metrics.speed_history,
             selected_id: self.selected_id.map(DownloadId::as_u64),
             last_error: self.last_error.clone(),
             status_message: self.status_message.clone(),
@@ -1151,7 +1250,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .map(|(k, v)| (k.as_u64(), *v))
                 .collect(),
             tmdb_configured: self.service.tmdb_token().is_some(),
-            artwork_picker: self.artwork_picker.clone(),
+            artwork_picker: self.artwork_picker.as_ref().map(|p| p.state.clone()),
             rate_limit_bps: *self.rate_limit_tx.borrow(),
             upload_limit_bps: self.torrent_controls.borrow().up,
             max_concurrent: self.service.queue_policy().max_concurrent(),
@@ -1292,47 +1391,59 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn spawn_artwork_search(&mut self, id: DownloadId, query: String, category: String) {
         let parsed_cat = parse_category_param(&category);
-        let raw_title = self
+        let Some(raw_title) = self
             .service
             .list_downloads()
             .iter()
             .find(|d| d.id() == id)
-            .map(|d| d.name().to_owned())
-            .unwrap_or_default();
+            .map(Download::name)
+        else {
+            self.last_error = Some(String::from("Download no longer available."));
+            return;
+        };
         let year = crate::domain::media_title::extract_release_year(&query.to_ascii_lowercase())
             .or_else(|| {
                 crate::domain::media_title::extract_release_year(&raw_title.to_ascii_lowercase())
             });
         let q = if query.trim().is_empty() {
-            parse_media_title(&raw_title).query
+            parse_media_title(raw_title).query
         } else {
             query.trim().to_owned()
         };
-        self.artwork_picker = Some(ArtworkPickerStateDto {
-            download_id: id.as_u64(),
-            query: q.clone(),
-            category: category.clone(),
-            loading: true,
-            candidates: Vec::new(),
-        });
-        let Some(resolver) = self.artwork_resolver.clone() else {
+        let picker = self
+            .artwork_picker
+            .insert(ArtworkPicker::new(id, q, category));
+        let (Some(resolver), Some(runtime), Some(proxy)) = (
+            self.artwork_resolver.clone(),
+            &self.runtime,
+            self.event_proxy.clone(),
+        ) else {
+            picker.state.loading = false;
+            self.last_error = Some(String::from("Artwork search is unavailable."));
             return;
         };
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        let proxy = self.event_proxy.clone();
-        runtime.spawn(async move {
+        let request = Arc::clone(&picker.request);
+        let q = picker.state.query.clone();
+        picker.search = Some(runtime.spawn(async move {
             let candidates = resolver.search_candidates(&q, parsed_cat, year).await;
-            if let Some(p) = proxy {
-                let _ = p.send_event(UserEvent::ArtworkCandidatesReady {
-                    id,
-                    query: q,
-                    category,
-                    candidates,
-                });
-            }
-        });
+            let _ = proxy.send_event(UserEvent::ArtworkCandidatesReady(ArtworkSearchResult {
+                request,
+                candidates,
+            }));
+        }));
+    }
+
+    fn apply_artwork_candidates(&mut self, result: ArtworkSearchResult) -> bool {
+        let Some(picker) = self.artwork_picker.as_mut() else {
+            return false;
+        };
+        if !picker.state.loading || !Arc::ptr_eq(&picker.request, &result.request) {
+            return false;
+        }
+        picker.search = None;
+        picker.state.loading = false;
+        picker.state.candidates = result.candidates;
+        true
     }
 
     fn spawn_apply_artwork_url(&mut self, id: DownloadId, image_url: String) {
@@ -1357,19 +1468,30 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn spawn_local_artwork_picker(&self, id: DownloadId) {
+        let Some(picker) = self.artwork_picker.as_ref().filter(|p| *p.request == id) else {
+            return;
+        };
+        let request = Arc::clone(&picker.request);
         let Some(proxy) = self.event_proxy.clone() else {
             return;
         };
         std::thread::spawn(move || {
             if let Some(path) = pick_image_file_dialog() {
-                let _ = proxy.send_event(UserEvent::LocalArtworkPicked { id, path });
+                let _ = proxy.send_event(UserEvent::LocalArtworkPicked { request, path });
             }
         });
     }
 
-    fn apply_local_artwork(&mut self, id: DownloadId, path: &Path) {
+    fn apply_local_artwork(&mut self, request: &Arc<DownloadId>, path: &Path) -> bool {
+        let Some(picker) = self.artwork_picker.as_ref() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&picker.request, request) {
+            return false;
+        }
+        let id = *picker.request;
         let Some(resolver) = &self.artwork_resolver else {
-            return;
+            return false;
         };
         match std::fs::read(path) {
             Ok(bytes) => match resolver.save_custom_artwork(id, &bytes) {
@@ -1382,6 +1504,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             },
             Err(err) => self.last_error = Some(format!("Failed to read image: {err}")),
         }
+        true
     }
 
     fn spawn_browse_dialog(&self) {
@@ -1535,11 +1658,20 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.torrent_files.remove(&id);
                 self.torrent_telemetry.remove(&id);
                 self.torrent_file_progress.remove(&id);
+                self.changed_file_progress.remove(&id);
+                if self
+                    .artwork_picker
+                    .as_ref()
+                    .is_some_and(|p| *p.request == id)
+                {
+                    self.artwork_picker = None;
+                }
                 if let Ok(mut guard) = self.artwork_shared.lock() {
                     guard.titles.remove(&id);
                 }
                 if self.selected_id == Some(id) {
-                    self.selected_id = self.service.list_downloads().first().map(Download::id);
+                    let next = self.service.list_downloads().first().map(Download::id);
+                    self.select_download(next);
                 }
             }
             Err(err) => self.last_error = Some(err.to_string()),
@@ -1598,6 +1730,20 @@ impl<S: DownloadStore> DesktopApp<S> {
     fn start_next_queued(&mut self) {
         if self.shutting_down || self.quota_blocks_start() {
             return;
+        }
+        // Check the current window before assigning a slot to a torrent.
+        // A restored cap may already be in the channel without a change event.
+        if self
+            .service
+            .list_downloads()
+            .iter()
+            .any(|dl| dl.kind() == DownloadKind::Torrent && dl.status() == DownloadStatus::Queued)
+        {
+            if !self.schedule_allows_start() {
+                return;
+            }
+            let current = *self.torrent_controls.borrow();
+            self.pause_limited_torrents(current.down, current.up);
         }
         for id in self.service.next_queued_to_start() {
             self.start_task(id);
@@ -1662,12 +1808,13 @@ impl<S: DownloadStore> DesktopApp<S> {
             ));
             return;
         }
-        if self
+        if let Some(torrent) = self
             .service
             .list_downloads()
             .iter()
-            .any(|d| d.id() == id && d.kind() == DownloadKind::Torrent)
+            .find(|d| d.id() == id && d.kind() == DownloadKind::Torrent)
         {
+            let queued = torrent.status() == DownloadStatus::Queued;
             self.maybe_reset_stale_torrent_adapter();
             if self
                 .torrent_workers
@@ -1675,6 +1822,19 @@ impl<S: DownloadStore> DesktopApp<S> {
                 .is_some_and(|w| w.action != TorrentAction::Transfer)
             {
                 self.last_error = Some(String::from("Torrent removal in progress."));
+                return;
+            }
+            let limits = *self.torrent_controls.borrow();
+            if let Some(error) = torrent_rate_error(
+                limits.down,
+                limits.up,
+                self.service.connection_config().allow_upload_and_seeding,
+            ) {
+                self.pending_torrent_starts.remove(&id);
+                self.last_error = Some(error.to_owned());
+                if queued && let Err(err) = self.service.pause_download(id) {
+                    self.last_error = Some(err.to_string());
+                }
                 return;
             }
             if self.torrent_adapter_stale || self.torrent_workers.contains_key(&id) {
@@ -1851,7 +2011,18 @@ impl<S: DownloadStore> DesktopApp<S> {
                 // Initialization can span a settings edit. Serialize this initial
                 // application with changes to the effective limits on the UI thread.
                 let limits = controls.borrow();
-                adapter.set_rate_limits(limits.down, limits.up);
+                if *cancel_rx.borrow() {
+                    return Ok(());
+                }
+                if let Some(error) =
+                    torrent_rate_error(limits.down, limits.up, !adapter.is_upload_disabled())
+                {
+                    return Err(error.to_owned());
+                }
+                adapter.set_download_limit(limits.down);
+                if !adapter.is_upload_disabled() {
+                    adapter.set_upload_limit(limits.up);
+                }
             }
             let start = async {
                 if adapter.is_managed(id) {
@@ -1932,6 +2103,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn drain_transfer_events(&mut self) -> bool {
+        self.changed_file_progress.clear();
         // A worker finishing during this drain is reaped on the next tick. This
         // keeps events from its last run out of any subsequent run of the same ID.
         let finished: Vec<_> = self
@@ -1947,6 +2119,9 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             self.torrent_telemetry.insert(id, (peers, up_bps));
             if !file_progress.is_empty() {
+                self.changed_file_progress
+                    .entry(id)
+                    .or_insert_with(|| self.torrent_file_progress.remove(&id));
                 self.torrent_file_progress.insert(id, file_progress);
             }
             saw_event = true;
@@ -2091,13 +2266,13 @@ impl<S: DownloadStore> DesktopApp<S> {
         &mut self,
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     ) {
         let policy = NetworkPolicy {
             kill_switch_enabled,
             required_interface: Some(required_interface),
-            proxy_url: Some(proxy_url),
+            proxy_url: proxy_url.or_else(|| self.service.network_policy().proxy_url.clone()),
             disable_dht_on_proxy,
         };
         if let Err(err) = self.service.set_network_policy(policy) {
@@ -2551,51 +2726,38 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
         .build(&window)
         .map_err(|err| format!("failed to build WebView: {err}"))?;
 
-    let push_state = |app: &DesktopApp<S>, webview: &wry::WebView| {
-        let json = app.snapshot_json();
-        let script = format!("if(window.__biotorrentUpdate){{window.__biotorrentUpdate({json});}}");
-        let _ = webview.evaluate_script(&script);
-    };
+    let mut delivery = ProgressDelivery::default();
 
     let _web_context = web_context;
     event_loop.run(move |event, _, control_flow| {
         match event {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 app.handle_ipc_json(&msg);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
                 // Consume the one-shot source reveal so it is never re-sent on later ticks.
                 app.clear_revealed_source();
             }
             Event::UserEvent(UserEvent::FileDrop(path))
             | Event::UserEvent(UserEvent::BrowseResult(path)) => {
                 app.open_torrent_preview(&path);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
             }
             Event::UserEvent(UserEvent::ArtworkReady(id)) => {
                 app.bump_artwork_revision(id);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
             }
-            Event::UserEvent(UserEvent::ArtworkCandidatesReady {
-                id,
-                query,
-                category,
-                candidates,
-            }) => {
-                app.artwork_picker = Some(ArtworkPickerStateDto {
-                    download_id: id.as_u64(),
-                    query,
-                    category,
-                    loading: false,
-                    candidates,
-                });
-                push_state(&app, &webview);
+            Event::UserEvent(UserEvent::ArtworkCandidatesReady(result)) => {
+                if app.apply_artwork_candidates(result) {
+                    push_state(&mut app, &webview, &mut delivery, true);
+                }
             }
-            Event::UserEvent(UserEvent::LocalArtworkPicked { id, path }) => {
-                app.apply_local_artwork(id, &path);
-                push_state(&app, &webview);
+            Event::UserEvent(UserEvent::LocalArtworkPicked { request, path })
+                if app.apply_local_artwork(&request, &path) =>
+            {
+                push_state(&mut app, &webview, &mut delivery, true);
             }
-            Event::MainEventsCleared if app.tick_background() => {
-                push_state(&app, &webview);
+            Event::MainEventsCleared if app.tick_background() || delivery.retry => {
+                push_state(&mut app, &webview, &mut delivery, false);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -2608,12 +2770,37 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             }
             _ => {}
         }
-        *control_flow = app.event_loop_control_flow();
+        *control_flow = if delivery.retry {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
+        } else {
+            app.event_loop_control_flow()
+        };
     });
 }
 
+fn torrent_rate_error(
+    down: Option<u64>,
+    up: Option<u64>,
+    uploads_enabled: bool,
+) -> Option<&'static str> {
+    if uploads_enabled && torrent_rate_too_low(up) {
+        Some(
+            "Torrent upload requires at least 16 KiB/s. Raise the limit or change the schedule before resuming.",
+        )
+    } else if torrent_rate_too_low(down) {
+        Some(
+            "Torrent download requires at least 16 KiB/s. Raise the limit or change the schedule before resuming.",
+        )
+    } else {
+        None
+    }
+}
+
 fn min_optional_limit(user: Option<u64>, schedule: Option<u64>) -> Option<u64> {
-    match (user, schedule) {
+    match (
+        user.filter(|&rate| rate > 0),
+        schedule.filter(|&rate| rate > 0),
+    ) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (Some(a), None) => Some(a),
         (None, Some(b)) => Some(b),
@@ -2813,6 +3000,201 @@ mod schedule_tests {
         }));
         service.add_schedule(rule(9, 12, LIMITED));
         service
+    }
+
+    #[test]
+    fn torrent_rate_floor_blocks_queued_and_manual_starts_after_restart() {
+        let dir = std::env::temp_dir().join(format!("biotorrent-rates-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("isolated directory");
+        let path = dir.join("settings.db");
+        let id = {
+            let mut service = AppService::new(SqliteStore::open(&path).expect("open"));
+            assert!(service.set_ui_preferences(UiPreferences {
+                download_limit_bps: Some(1),
+                ..UiPreferences::default()
+            }));
+            service
+                .add_torrent_file_download(Path::new("fixture.torrent"))
+                .expect("torrent")
+        };
+        let mut app = DesktopApp::new(AppService::new(SqliteStore::open(&path).expect("reopen")));
+        app.runtime = None;
+        app.start_next_queued();
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("download") && e.contains("16 KiB/s"))
+        );
+        app.last_error = None;
+        app.start_task(id);
+        assert!(app.last_error.is_some());
+        app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert_eq!(app.snapshot().rate_limit_bps, Some(1));
+        assert!(!app.has_active_transfers());
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s"))
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_rate_floor_cancels_a_deferred_resume_when_a_limit_drops() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_torrent_file_download(Path::new("fixture.torrent"))
+            .expect("torrent");
+        app.service.pause_download(id).expect("paused");
+        app.pending_torrent_starts.insert(id);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1));
+        assert!(app.pending_torrent_starts.is_empty());
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s"))
+        );
+        app.set_global_rate_limit(RateLimit::unlimited());
+        assert_eq!(app.snapshot().counts.paused, 1);
+    }
+
+    #[test]
+    fn torrent_rate_floor_refreshes_the_schedule_before_filling_the_last_slot() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        // Keep the worker unpolled so the test never opens a socket or a file.
+        app.runtime = Some(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime"),
+        );
+        assert!(app.service.set_max_concurrent(1));
+        let torrent = app
+            .service
+            .add_torrent_file_download(Path::new("fixture.torrent"))
+            .expect("torrent");
+        let http = app
+            .service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("http");
+        let cap = ScheduleAction::Limited {
+            download_bps: Some(12_288),
+            upload_bps: None,
+        };
+        app.service.add_schedule(rule(0, 12, cap));
+        app.service.add_schedule(rule(12, 0, cap));
+
+        app.start_next_queued();
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(!app.active_cancels.contains_key(&torrent));
+        assert!(app.active_cancels.contains_key(&http));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(12_288));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s"))
+        );
+    }
+
+    #[test]
+    fn torrent_rate_floor_does_not_let_an_unlimited_schedule_mask_a_saved_cap() {
+        let mut app = DesktopApp::new(all_day_service(ScheduleAction::Limited {
+            download_bps: Some(0),
+            upload_bps: Some(0),
+        }));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(12_288));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(12_288));
+        app.set_global_rate_limit(RateLimit::unlimited());
+        assert_eq!(app.snapshot().rate_limit_bps, None);
+        assert_eq!(app.snapshot().upload_limit_bps, None);
+    }
+
+    #[test]
+    fn torrent_rate_floor_cancels_before_publishing_blocked_controls() {
+        use std::task::{Context, Wake, Waker};
+
+        // Observe the cancellation flag at the instant the worker is notified.
+        struct CheckCancellation(watch::Receiver<bool>);
+        impl Wake for CheckCancellation {
+            fn wake(self: Arc<Self>) {
+                assert!(
+                    *self.0.borrow(),
+                    "blocked limits arrived before cancellation"
+                );
+            }
+        }
+
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let id = app
+            .service
+            .add_torrent_file_download(Path::new("fixture.torrent"))
+            .expect("torrent");
+        app.service.start_download(id).expect("start");
+        let (tx, cancel) = watch::channel(false);
+        app.active_cancels.insert(id, tx);
+        let mut controls = app.torrent_controls.subscribe();
+        let mut changed = std::pin::pin!(controls.changed());
+        let waker = Waker::from(Arc::new(CheckCancellation(cancel)));
+        let mut cx = Context::from_waker(&waker);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1));
+        assert!(changed.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(app.torrent_controls.borrow().down, Some(1));
+    }
+
+    #[test]
+    fn torrent_rate_floor_pauses_checking_on_schedule_and_preserves_http() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let torrent = app
+            .service
+            .add_torrent_file_download(Path::new("fixture.torrent"))
+            .expect("torrent");
+        let http = app
+            .service
+            .add_http_download("http://127.0.0.1/file", None)
+            .expect("http");
+        app.service.start_download(torrent).expect("start");
+        app.service.start_download(http).expect("start");
+        assert!(
+            app.service
+                .apply_transfer_event(&TransferEvent::Progress(TransferProgress {
+                    id: torrent,
+                    bytes_done: 0,
+                    bytes_total: Some(16_384),
+                    speed_bytes_per_sec: 0,
+                    downloaded_delta: 0,
+                    is_checking: true,
+                }))
+        );
+        let (tx, torrent_cancel) = watch::channel(false);
+        app.active_cancels.insert(torrent, tx);
+        let (tx, http_cancel) = watch::channel(false);
+        app.active_cancels.insert(http, tx);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(65_536));
+        app.service.add_schedule(rule(
+            9,
+            12,
+            ScheduleAction::Limited {
+                download_bps: Some(16_383),
+                upload_bps: None,
+            },
+        ));
+        app.enforce_schedule_at(Weekday::Mon, hour(10));
+        assert!(*torrent_cancel.borrow());
+        assert!(!*http_cancel.borrow());
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(16_383));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("16 KiB/s"))
+        );
+        app.enforce_schedule_at(Weekday::Mon, hour(12));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(65_536));
+        assert_eq!(app.snapshot().counts.paused, 1);
     }
 
     #[test]
@@ -3069,6 +3451,15 @@ mod tests {
         app.shutdown();
     }
 
+    // Drive spawned torrent work explicitly so tiny fixtures cannot finish checking
+    // between UI commands on a background thread.
+    fn manual_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
     #[test]
     fn torrent_preview_and_per_file_selection_work_end_to_end() {
         let path =
@@ -3084,12 +3475,14 @@ mod tests {
 
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.auto_fetch_artwork = false;
+        app.runtime = Some(manual_runtime());
         app.open_torrent_preview(&path);
         assert!(app.pending_torrent.is_some());
 
         app.confirm_pending_torrent(&[0]);
         let id = app.service.list_downloads()[0].id();
-        app.cancel_task(id);
+        app.pause_one(id);
+        app.finish_torrent_worker(id);
         assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(2048));
         assert_eq!(app.snapshot().downloads[0].full_bytes, Some(6144));
 
@@ -3103,12 +3496,150 @@ mod tests {
     }
 
     #[test]
+    fn torrent_file_edits_wait_for_a_starting_worker_to_register_its_handle() {
+        use crate::adapters::persistence::SqliteStore;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-start-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture directory");
+        let path = dir.join("season.torrent");
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent("Season", &[("one", 8), ("two", 8)]),
+        )
+        .expect("fixture");
+        let store = SqliteStore::open(&dir.join("downloads.db")).expect("database");
+        let mut app = DesktopApp::new(AppService::new(store));
+        app.auto_fetch_artwork = false;
+        let runtime = manual_runtime();
+        let adapter = runtime
+            .block_on(TorrentAdapter::new(dir.clone(), true))
+            .expect("offline session");
+        app.runtime = Some(runtime);
+        app.open_torrent_preview(&path);
+        app.confirm_pending_torrent(&[0]);
+        let id = app.service.list_downloads()[0].id();
+        assert!(app.torrent_workers.contains_key(&id));
+
+        // The worker has captured [0] but has not run yet.
+        app.toggle_torrent_file(id, 1, true);
+        assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(8));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("verification"))
+        );
+        assert!(app.torrent_adapter.set(adapter).is_ok());
+        app.set_all_torrent_files(id, false);
+        assert_eq!(app.service.list_downloads()[0].bytes_total(), Some(8));
+        assert_eq!(
+            app.service.load_torrent_selection(id).expect("selection"),
+            Some(vec![0])
+        );
+
+        app.pause_one(id);
+        app.finish_torrent_worker(id);
+        app.toggle_torrent_file(id, 1, true);
+        assert_eq!(
+            app.service.load_torrent_selection(id).expect("selection"),
+            Some(vec![0, 1])
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_file_edits_during_verification_preserve_the_desktop_and_saved_selection() {
+        use crate::adapters::persistence::SqliteStore;
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-check-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture directory");
+        let path = dir.join("season.torrent");
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent("Season", &[("one", 8), ("two", 8)]),
+        )
+        .expect("fixture");
+        let store = SqliteStore::open(&dir.join("downloads.db")).expect("database");
+        let mut service = AppService::new(store);
+        let id = service.add_torrent_file_download(&path).expect("add");
+        service.save_torrent_selection(id, &[0]);
+        service.update_download_total(id, Some(8));
+        service.start_download(id).expect("start");
+        let mut app = DesktopApp::new(service);
+        let runtime = manual_runtime();
+        let adapter = runtime.block_on(async {
+            let adapter = TorrentAdapter::new(dir.clone(), true)
+                .await
+                .expect("offline session");
+            adapter
+                .add_torrent_file(id, &path, Some(vec![0]))
+                .await
+                .expect("torrent");
+            adapter
+        });
+        assert!(app.torrent_adapter.set(adapter.clone()).is_ok());
+        assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+        let check_selection = |app: &DesktopApp<SqliteStore>| {
+            let snap = app.snapshot();
+            assert_eq!(snap.downloads[0].selected_bytes, Some(8));
+            assert_eq!(app.service.list_downloads()[0].bytes_total(), Some(8));
+            assert_eq!(
+                app.service.load_torrent_selection(id).expect("selection"),
+                Some(vec![0])
+            );
+            assert!(
+                snap.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("verification"))
+            );
+        };
+        app.toggle_torrent_file(id, 1, true);
+        check_selection(&app);
+        runtime.block_on(adapter.pause(id)).expect("pause check");
+        app.pause_one(id);
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Paused
+        );
+        assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+        app.set_all_torrent_files(id, false);
+        check_selection(&app);
+        app.last_error = None;
+        app.toggle_torrent_file(id, 1, true);
+        check_selection(&app);
+
+        app.runtime = Some(runtime);
+        app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+        let runtime = app.runtime.take().expect("runtime");
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while adapter.stats_snapshot(id).expect("managed").is_checking {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("desktop worker resumed verification");
+        });
+        assert!(!dir.join("two").exists());
+        app.pause_one(id);
+        let worker = app.torrent_workers.remove(&id).expect("resumed worker");
+        runtime
+            .block_on(worker.task)
+            .expect("worker joined")
+            .expect("paused");
+        runtime.block_on(adapter.remove(id, false)).expect("remove");
+        drop(app);
+        drop(runtime);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
     fn network_policy_and_speed_history_enforce_invariants() {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.apply_network_policy(
             true,
             String::from("wg0"),
-            String::from("http://127.0.0.1:8080"),
+            Some(String::from("http://127.0.0.1:8080")),
             true,
         );
         assert!(app.service.network_policy().kill_switch_enabled);
@@ -3273,6 +3804,290 @@ mod tests {
         assert_eq!(dir.parent(), Some(paths.data_dir.as_path()));
     }
 
+    fn artwork_app() -> DesktopApp<InMemoryStore> {
+        let mut service = AppService::new(InMemoryStore::new());
+        for name in ["one", "two"] {
+            service
+                .add_download(name, DownloadKind::Http)
+                .expect("download");
+        }
+        DesktopApp::new(service)
+    }
+
+    fn artwork_search(
+        app: &mut DesktopApp<InMemoryStore>,
+        id: u64,
+        query: &str,
+        title: &str,
+    ) -> ArtworkSearchResult {
+        let picker = app.artwork_picker.insert(ArtworkPicker::new(
+            DownloadId::new(id),
+            query.into(),
+            "movie".into(),
+        ));
+        ArtworkSearchResult {
+            request: Arc::clone(&picker.request),
+            candidates: vec![ArtworkCandidate {
+                title: title.into(),
+                year: None,
+                source: "fixture".into(),
+                image_url: "https://example.invalid/cover.png".into(),
+            }],
+        }
+    }
+
+    fn app_with_proxy() -> DesktopApp<InMemoryStore> {
+        let mut service = AppService::new(InMemoryStore::new());
+        service
+            .set_network_policy(NetworkPolicy {
+                proxy_url: Some(String::from("http://127.0.0.1:8080")),
+                ..NetworkPolicy::default()
+            })
+            .expect("valid proxy");
+        DesktopApp::new(service)
+    }
+
+    #[test]
+    fn save_network_policy_preserves_proxy_when_omitted_or_null() {
+        let mut app = app_with_proxy();
+        for (command, interface) in [
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg0","disable_dht_on_proxy":true}"#,
+                "wg0",
+            ),
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg1","proxy_url":null,"disable_dht_on_proxy":true}"#,
+                "wg1",
+            ),
+        ] {
+            app.handle_ipc_json(command);
+            assert_eq!(app.last_error, None);
+            let policy = app.service.network_policy();
+            assert_eq!(policy.required_interface.as_deref(), Some(interface));
+            assert_eq!(policy.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+        }
+    }
+
+    #[test]
+    fn artwork_search_stays_closed_after_late_results() {
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.handle_ipc_json(r#"{"cmd":"close_artwork_picker"}"#);
+        assert!(!app.apply_artwork_candidates(late));
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_rejects_an_earlier_identical_request_while_loading() {
+        let mut app = artwork_app();
+        let first = artwork_search(&mut app, 1, "one", "old");
+        let second = artwork_search(&mut app, 1, "one", "new");
+        assert!(!app.apply_artwork_candidates(first));
+        assert!(app.snapshot().artwork_picker.unwrap().loading);
+        assert!(app.apply_artwork_candidates(second));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert!(!picker.loading);
+        assert_eq!(picker.candidates[0].title, "new");
+    }
+
+    #[test]
+    fn artwork_search_preserves_newer_results_for_another_download() {
+        let mut app = artwork_app();
+        let first = artwork_search(&mut app, 1, "one", "old");
+        let second = artwork_search(&mut app, 2, "two", "new");
+        assert!(app.apply_artwork_candidates(second));
+        assert!(!app.apply_artwork_candidates(first));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert_eq!(picker.download_id, 2);
+        assert_eq!(picker.query, "two");
+        assert_eq!(picker.candidates[0].title, "new");
+    }
+
+    #[test]
+    fn artwork_search_expires_on_selection_change_even_if_the_user_switches_back() {
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.handle_ipc_json(r#"{"cmd":"select","id":2}"#);
+        assert_eq!(app.snapshot().selected_id, Some(2));
+        assert!(app.snapshot().artwork_picker.is_none());
+
+        app.handle_ipc_json(r#"{"cmd":"select","id":1}"#);
+        assert!(!app.apply_local_artwork(&late.request, Path::new("")));
+        assert!(!app.apply_artwork_candidates(late));
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_keeps_input_when_selection_does_not_change() {
+        let mut app = artwork_app();
+        let current = artwork_search(&mut app, 1, "edited title", "match");
+        app.handle_ipc_json(r#"{"cmd":"select","id":1}"#);
+        app.handle_ipc_json(r#"{"cmd":"select","id":99}"#);
+        assert!(app.last_error.is_some());
+        app.submit_download("invalid URL", "http");
+        assert_eq!(app.snapshot().selected_id, Some(1));
+        assert!(app.apply_artwork_candidates(current));
+        assert_eq!(app.snapshot().artwork_picker.unwrap().query, "edited title");
+    }
+
+    fn artwork_app_with_full_queue() -> DesktopApp<InMemoryStore> {
+        let mut app = artwork_app();
+        app.auto_fetch_artwork = false;
+        // Occupy the only slot without a worker so newly added downloads stay offline.
+        assert!(app.service.set_max_concurrent(1));
+        let active = DownloadId::new(1);
+        app.service.start_download(active).expect("start");
+        app
+    }
+
+    #[test]
+    fn artwork_search_closes_when_an_added_download_becomes_selected() {
+        let mut app = artwork_app_with_full_queue();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        app.submit_download("https://example.invalid/three", "http");
+        assert_eq!(app.snapshot().selected_id, Some(3));
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(late));
+    }
+
+    #[test]
+    fn artwork_search_survives_rejected_torrent_selection_until_confirmation() {
+        let mut app = artwork_app_with_full_queue();
+        let late = artwork_search(&mut app, 1, "edited title", "late");
+        app.pending_torrent = Some(PendingTorrentDto {
+            path: "three.torrent".into(),
+            name: "three".into(),
+            info_hash: "11".repeat(20),
+            total_bytes: 1,
+            files: vec![TorrentFileDto {
+                index: 0,
+                relative_path: "sample".into(),
+                length_bytes: 1,
+                done_bytes: 0,
+                selected: true,
+                progress_percent: 0.0,
+                state: "selected".into(),
+            }],
+        });
+        app.confirm_pending_torrent(&[]);
+        assert_eq!(app.snapshot().selected_id, Some(1));
+        assert_eq!(app.snapshot().artwork_picker.unwrap().query, "edited title");
+
+        app.confirm_pending_torrent(&[0]);
+        assert_eq!(app.snapshot().selected_id, Some(3));
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(late));
+    }
+
+    #[test]
+    fn artwork_search_closes_only_when_its_download_is_removed() {
+        let mut app = artwork_app();
+        let result = artwork_search(&mut app, 1, "one", "late");
+        app.remove_download(DownloadId::new(2), false);
+        assert!(app.snapshot().artwork_picker.unwrap().loading);
+        app.remove_download(DownloadId::new(1), false);
+        assert!(app.snapshot().artwork_picker.is_none());
+        assert!(!app.apply_artwork_candidates(result));
+        app.handle_ipc_json(r#"{"cmd":"search_artwork","id":1,"query":"one","category":"movie"}"#);
+        assert!(app.last_error.is_some());
+        assert!(app.snapshot().artwork_picker.is_none());
+    }
+
+    #[test]
+    fn artwork_search_aborts_superseded_worker_even_if_new_search_is_unavailable() {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+        let mut app = artwork_app();
+        let late = artwork_search(&mut app, 1, "one", "late");
+        let (tx, rx) = sync_channel::<()>(1);
+        let task = app.runtime.as_ref().unwrap().spawn(async move {
+            let _guard = tx;
+            std::future::pending().await
+        });
+        app.artwork_picker.as_mut().unwrap().search = Some(task);
+
+        // No event loop is installed in a headless controller.
+        app.handle_ipc_json(
+            r#"{"cmd":"search_artwork","id":2,"query":"  two  ","category":"game"}"#,
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(!app.apply_artwork_candidates(late));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert_eq!(picker.download_id, 2);
+        assert_eq!(picker.query, "two");
+        assert_eq!(picker.category, "game");
+        assert!(!picker.loading);
+        assert!(app.last_error.is_some());
+    }
+
+    #[test]
+    fn artwork_search_ignores_local_selection_from_a_closed_picker() {
+        let mut app = artwork_app();
+        let old = artwork_search(&mut app, 1, "one", "old");
+        app.handle_ipc_json(r#"{"cmd":"close_artwork_picker"}"#);
+        let new = artwork_search(&mut app, 1, "one", "new");
+        assert!(!app.apply_local_artwork(&old.request, Path::new("")));
+        assert!(app.last_error.is_none());
+        assert!(app.apply_artwork_candidates(new));
+    }
+
+    #[test]
+    fn artwork_search_accepts_empty_results_only_once() {
+        let mut app = artwork_app();
+        let duplicate = artwork_search(&mut app, 1, "one", "late");
+        let empty = ArtworkSearchResult {
+            request: Arc::clone(&duplicate.request),
+            candidates: Vec::new(),
+        };
+        assert!(app.apply_artwork_candidates(empty));
+        assert!(!app.apply_artwork_candidates(duplicate));
+        let picker = app.snapshot().artwork_picker.unwrap();
+        assert!(!picker.loading);
+        assert!(picker.candidates.is_empty());
+    }
+
+    #[test]
+    fn save_network_policy_replaces_and_explicitly_clears_proxy() {
+        let mut app = app_with_proxy();
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"  http://127.0.0.1:9090  ","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(
+            app.service.network_policy().proxy_url.as_deref(),
+            Some("http://127.0.0.1:9090")
+        );
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(app.service.network_policy().proxy_url, None);
+    }
+
+    #[test]
+    fn save_network_policy_rejects_invalid_proxy_replacements_atomically() {
+        let mut app = app_with_proxy();
+        let original = app.service.network_policy().clone();
+        for proxy in [
+            "ftp://127.0.0.1:21",
+            "http://user:pass@127.0.0.1:8080",
+            "socks5://***:***@127.0.0.1:1080",
+        ] {
+            app.handle_ipc_json(&format!(
+                r#"{{"cmd":"save_network_policy","kill_switch_enabled":true,"required_interface":"wg0","proxy_url":"{proxy}","disable_dht_on_proxy":true}}"#
+            ));
+            assert!(
+                app.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("proxy"))
+            );
+            assert_eq!(app.service.network_policy(), &original);
+        }
+    }
+
     #[test]
     fn save_network_policy_preserves_live_tmdb_token_on_artwork_resolver() {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
@@ -3358,7 +4173,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn offline_torrent(
+    fn offline_torrent_session(
         label: &str,
         complete: bool,
         uploads: bool,
@@ -3407,6 +4222,15 @@ mod tests {
             ))
             .expect("offline adapter");
         assert!(app.torrent_adapter.set(adapter).is_ok());
+        (app, id, dir)
+    }
+
+    fn offline_torrent(
+        label: &str,
+        complete: bool,
+        uploads: bool,
+    ) -> (DesktopApp<InMemoryStore>, DownloadId, PathBuf) {
+        let (mut app, id, dir) = offline_torrent_session(label, complete, uploads);
         app.start_task(id);
         tick_until(&mut app, |app| {
             app.torrent_adapter.get().is_some_and(|a| a.is_managed(id))
@@ -3434,6 +4258,104 @@ mod tests {
     }
 
     #[test]
+    fn torrent_rate_floor_cancelled_during_init_exits_without_failing_a_resume() {
+        let (mut app, id, dir) = offline_torrent_session("rate-init", false, false);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1));
+        assert_eq!(app.snapshot().counts.paused, 1);
+        // An already-seen cancellation lets initialization win the first select,
+        // just as if the edit landed between polling cancellation and startup.
+        let (_tx, cancel) = watch::channel(true);
+        let handle = app.runtime.as_ref().expect("runtime").handle().clone();
+        app.spawn_torrent_worker(
+            id,
+            String::from("fixture.torrent"),
+            String::from("fixture"),
+            dir.clone(),
+            cancel,
+            app.event_tx.clone(),
+            &handle,
+        );
+        app.pending_torrent_starts.insert(id);
+        app.last_error = None;
+        app.finish_torrent_worker(id);
+        assert!(app.pending_torrent_starts.contains(&id));
+        assert!(app.last_error.is_none());
+        assert!(!app.torrent_adapter.get().expect("adapter").is_managed(id));
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_rate_floor_pauses_live_and_accepts_exact_download_boundary_with_uploads_off() {
+        let (mut app, id, dir) = offline_torrent("rate-download", false, false);
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(1));
+        assert!(app.active_cancels.contains_key(&id));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(16_383));
+        assert!(!app.active_cancels.contains_key(&id));
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        assert_eq!(app.snapshot().counts.paused, 1);
+        app.handle_ipc_json(r#"{"cmd":"set_rate_limit","bytes_per_sec":16384}"#);
+        app.start_task(id);
+        assert!(app.active_cancels.contains_key(&id));
+        assert!(app.last_error.is_none());
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_rate_floor_blocks_live_uploads_only_below_the_boundary() {
+        let (mut app, id, dir) = offline_torrent("rate-upload", false, true);
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(16_384));
+        assert!(app.active_cancels.contains_key(&id));
+        assert_eq!(app.snapshot().upload_limit_bps, Some(16_384));
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(16_383));
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("upload"))
+        );
+        app.handle_ipc_json(r#"{"cmd":"set_upload_limit","bytes_per_sec":16384}"#);
+        app.start_task(id);
+        assert!(app.active_cancels.contains_key(&id));
+        assert!(app.last_error.is_none());
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_rate_floor_blocks_enabled_uploads_and_stops_seeding_without_changing_completion() {
+        let (mut app, _, dir) = offline_torrent("rate-seed", true, true);
+        tick_until(&mut app, |app| app.snapshot().counts.seeding == 1);
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1));
+        assert_eq!(app.snapshot().counts.seeding, 1);
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(16_383));
+        assert_eq!(app.snapshot().counts.seeding, 0);
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        assert_eq!(app.snapshot().counts.completed, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("upload") && e.contains("16 KiB/s"))
+        );
+        app.set_global_rate_limit(RateLimit::unlimited());
+        let id = app
+            .service
+            .add_torrent_file_download(&dir.join("new.torrent"))
+            .expect("torrent");
+        app.start_task(id);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(!app.has_active_transfers());
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
     fn torrent_policy_change_retires_session_after_pause_even_during_http() {
         let (mut app, id, dir) = offline_torrent("mixed", false, false);
         let http = app
@@ -3447,7 +4369,7 @@ mod tests {
         app.apply_network_policy(
             false,
             String::new(),
-            String::from("socks5h://127.0.0.1:1080"),
+            Some(String::from("socks5h://127.0.0.1:1080")),
             true,
         );
         assert!(app.torrent_adapter_stale);

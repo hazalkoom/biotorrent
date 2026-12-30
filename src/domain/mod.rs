@@ -581,6 +581,14 @@ impl Download {
         self.speed_bytes_per_sec = speed_bytes_per_sec;
     }
 
+    /// Records a known HTTP response length in bytes without changing progress or status.
+    /// Missing lengths preserve the last known total. Torrent sizes come from file selection.
+    pub(crate) fn record_http_total(&mut self, expected_total: Option<u64>) {
+        if self.kind == DownloadKind::Http && expected_total.is_some() {
+            self.bytes_total = expected_total;
+        }
+    }
+
     /// Records flushed bytes when a worker transitions to or confirms [`DownloadStatus::Paused`].
     ///
     /// Returns `false` and leaves the task untouched if it is `Queued`, `Stopped`, `Completed`,
