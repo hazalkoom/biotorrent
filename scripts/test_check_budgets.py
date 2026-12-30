@@ -86,6 +86,18 @@ class CheckBudgetsBenchTests(unittest.TestCase):
                     else:
                         self.assertEqual(stderr, "")
 
+    def test_runtime_benchmarks_keep_their_calibrated_ceilings(self) -> None:
+        # The parametrized checks above cannot detect a deleted registry entry.
+        for name, ceiling in {
+            "desktop_snapshot_json": 5_000_000,
+            "ipc_command_roundtrip": 150_000,
+            "sqlite_persist_batch": 10_000_000,
+            "selective_storage_io": 25_000,
+            "artwork_match_and_fallback_svg": 10_000,
+        }.items():
+            with self.subTest(benchmark=name):
+                self.assertEqual(check_budgets.BENCH_CEILINGS_NS.get(name), ceiling)
+
     def test_invalid_payload_shapes_fail_with_exit_2(self) -> None:
         for payload in (
             None,

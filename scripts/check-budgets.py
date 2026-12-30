@@ -20,6 +20,12 @@ BENCH_CEILINGS_NS: dict[str, float] = {
     "render_summary": 4500.0,
     # Four active torrents with 128 files each. Allow 1% of a 200 ms refresh until CI calibration.
     "serialize_desktop_snapshot": 2_000_000.0,
+    # Full controller snapshot including 50 cards and 1,280 torrent files.
+    "desktop_snapshot_json": 5_000_000.0,
+    "ipc_command_roundtrip": 150_000.0,
+    "sqlite_persist_batch": 10_000_000.0,
+    "selective_storage_io": 25_000.0,
+    "artwork_match_and_fallback_svg": 10_000.0,
     "evaluate_kill_switch": 150.0,
     "summarize_torrent_files": 150.0,
     "parse_media_title": 2500.0,

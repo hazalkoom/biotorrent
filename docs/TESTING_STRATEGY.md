@@ -150,4 +150,29 @@ Install the locked development-only DOM packages with `npm --prefix tests/ui ci 
 
 Rust tests in `ui::gui::live_updates` compare compact metrics with full snapshots, coalesce sparse file samples, exercise terminal and visibility changes, and force delivery failure and recovery. The baseline retains scalar metadata and a single replaced progress vector per sampled torrent during a drain. Local checks run one build job with 4 GiB RAM, 256 MiB swap and 96 tasks. The DOM and script checks run with 1 GiB RAM, no swap and 64 tasks. These are local investigation limits, not application requirements.
 
-Run `cargo bench --locked --bench core_benchmarks -- --json` and feed its JSON into `python3 scripts/check-budgets.py bench --input <file>`. The full desktop snapshot workload covers 512 file entries. The provisional 2 ms ceiling needs continued CI calibration. Linux and Windows native smoke tests must still check focus, menus, file scrolling, clipboard handling and graphics during a local synthetic transfer.
+Linux and Windows native smoke tests must still check focus, menus, file scrolling, clipboard handling and graphics during a local synthetic transfer.
+
+### Runtime benchmark budgets
+
+Run `bash scripts/dev.sh budgets` for the local gate. To keep the raw measurements and reproduce the CI benchmark check, run the following commands from the repository root.
+
+```bash
+cargo bench --locked --bench core_benchmarks -- --json > bench-results.json
+python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md
+python3 -m unittest scripts.test_check_budgets
+```
+
+The local, pull request and weekly checks use the same registry in `scripts/check-budgets.py`. Each required average must be finite, nonnegative and at or below its ceiling. The harness warms up each case before timing. These workloads use synthetic data without network transfers or a native window.
+
+| Benchmark | Work per operation | Local average | Ceiling |
+| --- | --- | ---: | ---: |
+| `serialize_desktop_snapshot` | Serialize four prebuilt torrent cards with 512 files | 390 µs | 2 ms |
+| `desktop_snapshot_json` | Build and serialize 10 active torrents with 128 files each, 40 queued HTTP tasks, two schedules, 40 speed samples and file, peer and upload telemetry | 1.38 ms | 5 ms |
+| `ipc_command_roundtrip` | Parse a priority command, alternate high and low priority and serialize the updated ten-task bridge state | 62.2 µs | 150 µs |
+| `sqlite_persist_batch` | Apply four HTTP progress events and persist all four records and aggregate quota in a temporary WAL database | 195 µs | 10 ms |
+| `selective_storage_io` | Write and read 16 KiB at offset 16 KiB, cache two adjacent skipped chunks and check covered and one-byte-overrun reads | 5.29 µs | 25 µs |
+| `artwork_match_and_fallback_svg` | Score a normalized title match and render an escaped SVG | 1.59 µs | 10 µs |
+
+The December 30, 2026 reference run used an optimized build on Linux with a Ryzen 5 3400G and a memory-backed `/tmp`. The 5 ms snapshot ceiling represents 2.5% of a 200 ms interval. This measures full snapshot construction and serialization, excluding WebView delivery and compact progress ticks. The SQLite case includes the application's individual writes per checkpoint. Setup and reopen verification are outside the timer.
+
+Record the temporary filesystem when comparing results. With `TMPDIR` on an external NTFS volume, two runs took 213–234 ms per SQLite batch and 120–177 µs per storage operation, exceeding both limits. Compare like filesystems and review repeated CI measurements before adjusting these ceilings.

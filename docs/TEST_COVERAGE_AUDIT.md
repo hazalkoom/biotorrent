@@ -13,7 +13,7 @@ This audit compares the open GitHub issues with main commit `caab36ff` on Decemb
 | SQLite | Every persisted status and byte count survives the appropriate recovery rule | Only interrupted states recover to paused, a second reopen adds no recovery events, invalid kind/status/priority values fail explicitly |
 | Browser extension | Both API names, installation/startup menu registration, exact versioned native payloads | Unsupported input and unrelated clicks send nothing, callback and promise failures and synchronous throws are contained |
 | Frontend DOM | Download names, torrent paths and artwork strings remain exact literal text/attribute values | Markup cannot inject tested elements/attributes, unknown compact updates request a fresh snapshot and later valid updates preserve controls |
-| Performance gate | Every one of the 12 benchmark ceilings accepts its exact boundary | Missing/over-budget metrics, malformed schema, non-finite/negative values and escaping paths fail |
+| Performance gate | Every registered benchmark ceiling accepts its exact boundary | Missing/over-budget metrics, malformed schema, non-finite/negative values and escaping paths fail |
 | Coverage gate | Multiple LCOV records and platform path separators, inclusive percentage floor | Empty/missing/incomplete reports, invalid counters, counters preceding a source and absent/unexecuted required sources fail |
 
 HTTP fixtures listen only on loopback, bound requests and header sizes, and stop their tasks on cleanup. Payloads are synthetic. Binary fixtures set HOME, USERPROFILE, XDG_DATA_HOME, XDG_CONFIG_HOME, APPDATA and LOCALAPPDATA on the child command only. They leave the real user profile unchanged.
@@ -22,7 +22,7 @@ HTTP fixtures listen only on loopback, bound requests and header sizes, and stop
 
 The native messaging benchmark previously encoded a response and passed it to the request decoder. That decode failed, and its Result was ignored. The corrected workload validates a request frame and decoded response before timing, checks successful dispatch during timing, and uses a fresh one-task in-memory store per sample. The existing ceiling remains subject to the same benchmark gate. Measurements from the two implementations describe different workloads.
 
-The snapshot benchmark measures serialization of four prebuilt torrent DTOs containing 512 file entries. It does not measure DesktopApp snapshot construction or establish asymptotic scaling behavior.
+The original snapshot benchmark measures serialization of four prebuilt torrent DTOs containing 512 file entries. The [#64 follow-up](TESTING_STRATEGY.md#runtime-benchmark-budgets) adds controller snapshot construction, UI IPC, SQLite WAL writes, selective storage I/O and artwork processing. A fixed workload can expose timing regressions but cannot establish asymptotic scaling behavior.
 
 ## Remaining issue-linked gaps
 
@@ -30,7 +30,6 @@ The snapshot benchmark measures serialization of four prebuilt torrent DTOs cont
 | --- | --- |
 | #61 and #66 | Concurrent live desktop/secondary CLI/native-host ownership, handoff and state visibility, crash recovery while another process remains active, full native-window lifecycle gates |
 | #63 and #66 | Managed torrent metadata after source deletion, resolved magnet file lists and verified-piece restart behavior |
-| #64 | Real desktop snapshot construction at scale, UI IPC command round trips, SQLite WAL batches, selective storage positional I/O and artwork hot-path benchmarks |
 | #65 | Full cross-process lifecycle enforcement and the remaining governance/template requirements |
 | #68 through #91 with open fix PRs | Their issue-specific regressions remain on the corresponding branches and require independent integration and verification |
 
