@@ -226,15 +226,15 @@ fn browser_manifest_modes_print_exact_allowlists_without_profile_writes() {
 
 #[test]
 fn missing_required_cli_arguments_fail_cleanly() {
-    for flag in [
-        "--download",
-        "--inspect-torrent",
-        "--print-firefox-manifest",
-        "--print-chromium-manifest",
+    for (binary_name, flag) in [
+        ("rustorrent", "--download"),
+        ("rustorrent", "--inspect-torrent"),
+        ("biotorrent", "--print-firefox-manifest"),
+        ("biotorrent", "--print-chromium-manifest"),
     ] {
         let profile = IsolatedProfile::new();
         let output = profile.run(&[flag], &[]);
-        assert_cli_error(&output, &format!("usage: rustorrent {flag}"));
+        assert_cli_error(&output, &format!("usage: {binary_name} {flag}"));
         assert!(!profile.db_path().exists(), "usage failure opened SQLite");
     }
 }

@@ -2,18 +2,21 @@
 
 use std::io::{self, Cursor, Read, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustorrent::adapters::browser::{
-    MAX_FRAME_BYTES, NativeRequest, NativeResponse, handle_request, read_frame,
-    render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
+    MAX_FRAME_BYTES, NativeRequest, NativeResponse, handle_request, is_browser_host_launch,
+    read_frame, render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
 };
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::{AppService, DownloadStore};
 use rustorrent::domain::DownloadKind;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+const BINARY: &str = env!("CARGO_BIN_EXE_biotorrent");
 
 struct TempDir(PathBuf);
 
@@ -47,6 +50,176 @@ fn encode_frame(payload: &[u8]) -> Vec<u8> {
     let mut out = (payload.len() as u32).to_le_bytes().to_vec();
     out.extend_from_slice(payload);
     out
+}
+
+fn generate_manifest(dir: &TempDir, flag: &str, id: &str) -> serde_json::Value {
+    let output = Command::new(BINARY)
+        .args([flag, id])
+        .env("XDG_DATA_HOME", dir.path())
+        .env("LOCALAPPDATA", dir.path())
+        .output()
+        .expect("generate host manifest");
+    assert!(output.status.success());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("manifest JSON");
+    assert_eq!(manifest["name"], "com.rustorrent.host");
+    assert_eq!(manifest["type"], "stdio");
+    std::fs::write(dir.path().join("com.rustorrent.host.json"), output.stdout)
+        .expect("save manifest");
+    manifest
+}
+
+fn assert_host_launch(executable: &str, args: &[&str]) {
+    let dir = TempDir::new().expect("tempdir");
+    let mut child = Command::new(executable)
+        .args(args)
+        .current_dir(dir.path())
+        .env("XDG_DATA_HOME", dir.path())
+        .env("LOCALAPPDATA", dir.path())
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start native host");
+    let request = br#"{"version":1,"action":"add","url":"https://example.com/fixture.iso"}"#;
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(&encode_frame(request))
+        .expect("send frame");
+
+    // A regression could open the desktop window and wait indefinitely for user input.
+    let start = Instant::now();
+    while child.try_wait().expect("check host exit").is_none() {
+        if start.elapsed() > Duration::from_secs(15) {
+            child.kill().expect("stop unresponsive process");
+            child.wait().expect("reap child");
+            panic!("host did not exit on EOF for {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("collect host output");
+    assert!(output.status.success(), "{args:?} exited {}", output.status);
+    let (prefix, payload) = output.stdout.split_at(4);
+    assert_eq!(prefix, (payload.len() as u32).to_le_bytes());
+    let response: NativeResponse = serde_json::from_slice(payload).expect("one response frame");
+    assert!(response.ok);
+    assert_eq!(response.id, Some(1));
+    let db =
+        SqliteStore::open(&dir.path().join("rustorrent/rustorrent.db")).expect("reopen sqlite");
+    assert_eq!(db.list().len(), 1);
+    assert_eq!(db.list()[0].name(), "fixture.iso");
+}
+
+#[test]
+fn firefox_launch_reads_frames_without_a_cli_flag() {
+    let dir = TempDir::new().expect("tempdir");
+    let manifest = generate_manifest(&dir, "--print-firefox-manifest", "rustorrent@example.org");
+    assert_eq!(manifest["allowed_extensions"][0], "rustorrent@example.org");
+    let path = dir.path().join("com.rustorrent.host.json");
+    assert_host_launch(
+        manifest["path"].as_str().expect("executable path"),
+        &[
+            path.to_str().expect("manifest path"),
+            "rustorrent@example.org",
+        ],
+    );
+}
+
+#[test]
+fn chromium_launch_reads_frames_without_a_cli_flag() {
+    let dir = TempDir::new().expect("tempdir");
+    let manifest = generate_manifest(&dir, "--print-chromium-manifest", ORIGIN);
+    assert_eq!(manifest["allowed_origins"][0], ORIGIN);
+    let executable = manifest["path"].as_str().expect("executable path");
+    assert_host_launch(executable, &[ORIGIN]);
+    assert_host_launch(executable, &[ORIGIN, "--parent-window=0"]);
+}
+
+#[test]
+fn explicit_native_host_launch_still_reads_frames() {
+    assert_host_launch(BINARY, &["--native-host"]);
+}
+
+#[test]
+fn ordinary_desktop_and_cli_arguments_do_not_select_browser_stdio() {
+    assert!(!is_browser_host_launch(&[]));
+    for arg in [
+        "--summary",
+        "https://example.com",
+        "magnet:?xt=urn:btih:123",
+        "file.torrent",
+    ] {
+        assert!(!is_browser_host_launch(&[arg.into()]));
+    }
+    assert!(!is_browser_host_launch(&[
+        "--print-chromium-manifest".into(),
+        ORIGIN.into()
+    ]));
+    assert!(!is_browser_host_launch(&[
+        "--print-firefox-manifest".into(),
+        "rustorrent@example.org".into()
+    ]));
+}
+
+#[test]
+fn chromium_requires_an_exact_origin_and_optional_decimal_parent_window() {
+    for origin in [
+        "chrome-extension://abcdefghijklmnop/",
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnoq/",
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop/extra/",
+    ] {
+        assert!(!is_browser_host_launch(&[origin.into()]));
+        assert!(render_chromium_host_manifest("biotorrent", origin).is_err());
+    }
+    assert!(is_browser_host_launch(&[
+        ORIGIN.into(),
+        "--parent-window=12345".into()
+    ]));
+    for extra in ["--parent-window=", "--parent-window=0xA", "other.torrent"] {
+        assert!(!is_browser_host_launch(&[ORIGIN.into(), extra.into()]));
+    }
+    assert!(!is_browser_host_launch(&[
+        ORIGIN.into(),
+        "--parent-window=0".into(),
+        "extra".into()
+    ]));
+}
+
+#[test]
+fn firefox_requires_an_absolute_host_manifest_and_valid_add_on_id() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir
+        .path()
+        .join("com.rustorrent.host.json")
+        .display()
+        .to_string();
+    for id in ["@extension", "{12345678-1234-ABCD-1234-123456789abc}"] {
+        assert!(is_browser_host_launch(&[path.clone(), id.into()]));
+        assert!(render_firefox_host_manifest("biotorrent", id).is_ok());
+    }
+    for id in [
+        "",
+        "guest@",
+        "a@@b",
+        "*.torrent",
+        "{12345678-1234-ABCD-1234-123456789abz}",
+    ] {
+        assert!(!is_browser_host_launch(&[path.clone(), id.into()]));
+        assert!(render_firefox_host_manifest("biotorrent", id).is_err());
+    }
+    assert!(!is_browser_host_launch(&[path]));
+    assert!(!is_browser_host_launch(&[
+        "com.rustorrent.host.json".into(),
+        "rustorrent@example.org".into()
+    ]));
+    assert!(!is_browser_host_launch(&[
+        dir.path().join("other.json").display().to_string(),
+        "rustorrent@example.org".into()
+    ]));
 }
 
 struct FragmentedReader {
@@ -340,16 +513,10 @@ fn browser_manifests_allowlist_exact_extension_ids_only() {
         serde_json::json!("rustorrent@example.org")
     );
 
-    let cr = render_chromium_host_manifest(
-        "/usr/local/bin/rustorrent",
-        "chrome-extension://abcdefghijklmnop/",
-    )
-    .expect("chromium manifest");
+    let cr = render_chromium_host_manifest("/usr/local/bin/rustorrent", ORIGIN)
+        .expect("chromium manifest");
     let cr_json: serde_json::Value = serde_json::from_str(&cr).expect("valid chromium json");
     assert_eq!(cr_json["name"], "com.rustorrent.host");
     assert_eq!(cr_json["type"], "stdio");
-    assert_eq!(
-        cr_json["allowed_origins"][0],
-        serde_json::json!("chrome-extension://abcdefghijklmnop/")
-    );
+    assert_eq!(cr_json["allowed_origins"][0], serde_json::json!(ORIGIN));
 }
