@@ -1,12 +1,13 @@
 //! Browser Native Messaging adapter and host manifest generators.
 //!
-//! Browsers launch `--native-host` as a child process and exchange 4-byte
+//! Browsers launch the registered executable with browser-specific arguments and exchange 4-byte
 //! little-endian length-prefixed JSON frames over `stdin` and `stdout`.
 //! Every frame is treated as untrusted input: we bound allocations before
 //! reading, enforce `version == 1`, and allow only `http://`, `https://`,
 //! and `magnet:?` targets before handing off to [`AppService`].
 
 use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +25,56 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Registered Native Messaging host identifier shared by Firefox and Chromium.
 pub const NATIVE_HOST_NAME: &str = "com.rustorrent.host";
 
-/// Request payload sent by the WebExtension to `rustorrent --native-host`.
+/// Recognizes the arguments browsers supply to the registered executable, excluding `argv[0]`.
+///
+/// The browser enforces the manifest allowlist. Argument checks only select
+/// stdio mode, so they must never be used to authenticate a caller.
+pub fn is_browser_host_launch(args: &[String]) -> bool {
+    match args {
+        [origin] => is_chromium_origin(origin),
+        [origin, window] if is_chromium_origin(origin) => window
+            .strip_prefix("--parent-window=")
+            .is_some_and(|handle| !handle.starts_with('+') && handle.parse::<isize>().is_ok()),
+        [manifest, extension_id] => {
+            let path = Path::new(manifest);
+            path.is_absolute()
+                && path
+                    .file_stem()
+                    .is_some_and(|name| name == NATIVE_HOST_NAME)
+                && path.extension().is_some_and(|ext| ext == "json")
+                && is_firefox_extension_id(extension_id)
+        }
+        _ => false,
+    }
+}
+
+fn is_chromium_origin(origin: &str) -> bool {
+    origin
+        .strip_prefix("chrome-extension://")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+}
+
+// Firefox's ExtensionID schema allows email-style IDs (including @name) and braced GUIDs.
+fn is_firefox_extension_id(id: &str) -> bool {
+    if let Some((name, domain)) = id.split_once('@') {
+        return !domain.is_empty()
+            && name
+                .bytes()
+                .chain(domain.bytes())
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+    }
+    let Some(guid) = id.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) else {
+        return false;
+    };
+    guid.len() == 36
+        && guid.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// Request payload sent by the WebExtension to the BioTorrent native host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeRequest {
     pub version: u32,
@@ -167,8 +217,7 @@ pub fn handle_request<S: DownloadStore>(
 
 /// Renders the Firefox Native Messaging host manifest JSON.
 ///
-/// `extension_id` must be an exact add-on ID (e.g. `rustorrent@example.org`);
-/// wildcards are rejected so arbitrary extensions cannot invoke the local host.
+/// Accepts a single email-style add-on ID (e.g. `rustorrent@example.org`) or braced GUID.
 pub fn render_firefox_host_manifest(
     executable_path: &str,
     extension_id: &str,
@@ -178,8 +227,10 @@ pub fn render_firefox_host_manifest(
     if exe.is_empty() {
         return Err("executable path must not be empty".to_string());
     }
-    if ext.is_empty() || ext.contains('*') {
-        return Err("firefox extension_id must be non-empty and must not contain '*'".to_string());
+    if !is_firefox_extension_id(ext) {
+        return Err(
+            "firefox extension_id must be an email-style add-on ID or braced GUID".to_string(),
+        );
     }
 
     let manifest = serde_json::json!({
@@ -195,8 +246,8 @@ pub fn render_firefox_host_manifest(
 
 /// Renders the Chromium/Chrome Native Messaging host manifest JSON.
 ///
-/// `extension_origin` must be an exact `chrome-extension://<id>/` origin;
-/// wildcards are rejected to enforce least-privilege extension binding.
+/// `extension_origin` must be an exact `chrome-extension://<id>/` origin
+/// with a 32-character ID made of lowercase letters a through p.
 pub fn render_chromium_host_manifest(
     executable_path: &str,
     extension_origin: &str,
@@ -206,11 +257,7 @@ pub fn render_chromium_host_manifest(
     if exe.is_empty() {
         return Err("executable path must not be empty".to_string());
     }
-    if origin.contains('*')
-        || !origin.starts_with("chrome-extension://")
-        || !origin.ends_with('/')
-        || origin.len() <= "chrome-extension:///".len()
-    {
+    if !is_chromium_origin(origin) {
         return Err(
             "chromium extension_origin must be an exact chrome-extension://<id>/ origin"
                 .to_string(),
@@ -332,10 +379,10 @@ mod tests {
 
         let cr = render_chromium_host_manifest(
             "/usr/bin/rustorrent",
-            "chrome-extension://abcdefghijklmnop/",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
         )
         .expect("chromium manifest");
         assert!(cr.contains("\"allowed_origins\""));
-        assert!(cr.contains("chrome-extension://abcdefghijklmnop/"));
+        assert!(cr.contains("chrome-extension://abcdefghijklmnopabcdefghijklmnop/"));
     }
 }

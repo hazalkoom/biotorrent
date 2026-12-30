@@ -49,11 +49,18 @@ fn synthetic_zero_torrent_bytes(length: u64) -> Vec<u8> {
 }
 
 fn temp_torrent_dir(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    std::env::temp_dir().join(format!("rustorrent_torrent_{label}_{nanos}"))
+    std::env::temp_dir().join(format!(
+        "rustorrent_torrent_{label}_{}_{nanos}_{seq}",
+        std::process::id()
+    ))
 }
 
 #[test]
@@ -143,6 +150,128 @@ fn synthetic_two_file_torrent_bytes() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn duplicate_torrent_cannot_control_or_delete_the_original() {
+    let dir = temp_torrent_dir("duplicate");
+    let out = dir.join("out");
+    let adapter = TorrentAdapter::new(out.clone(), true)
+        .await
+        .expect("session");
+    let path = dir.join("season.torrent");
+    let copy = dir.join("copy.torrent");
+    std::fs::write(&path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+    std::fs::copy(&path, &copy).expect("copy torrent");
+    let owner = DownloadId::new(10);
+    let duplicate = DownloadId::new(11);
+    let meta = adapter
+        .add_torrent_file(owner, &path, Some(vec![0]))
+        .await
+        .expect("add owner");
+    adapter.pause(owner).await.expect("pause owner");
+
+    let err = adapter
+        .clone()
+        .add_torrent_file(duplicate, &copy, Some(vec![1]))
+        .await
+        .expect_err("same info hash");
+    assert!(err.contains("already managed"), "{err}");
+    assert!(!adapter.has_handle(duplicate));
+    assert!(
+        adapter
+            .update_selected_files(duplicate, &[1])
+            .await
+            .is_err()
+    );
+    adapter
+        .remove(duplicate, true)
+        .await
+        .expect("remove rejected task");
+    assert!(out.join("episode1.mkv").exists());
+    assert!(!out.join("episode2.mkv").exists());
+    let files = adapter.file_entries(owner).expect("owner still registered");
+    assert!(files[0].selected && !files[1].selected);
+
+    let magnet = format!("magnet:?xt=urn:btih:{}", meta.info_hash);
+    let err = adapter
+        .add_magnet(duplicate, &magnet, None)
+        .await
+        .expect_err("magnet duplicate");
+    assert!(err.contains("already managed"), "{err}");
+    assert!(!adapter.is_managed(duplicate));
+    adapter.resume(owner).await.expect("owner remained paused");
+    let retry = adapter
+        .add_magnet(owner, &magnet, None)
+        .await
+        .expect("reuse local metadata");
+    assert_eq!(retry.info_hash, meta.info_hash);
+    assert_eq!(adapter.file_entries(owner).expect("same selection"), files);
+    adapter.remove(owner, false).await.expect("remove owner");
+    adapter
+        .add_torrent_file(duplicate, &copy, Some(vec![1]))
+        .await
+        .expect("hash released");
+    adapter
+        .remove(duplicate, false)
+        .await
+        .expect("remove new owner");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn duplicate_task_id_cannot_replace_an_existing_torrent() {
+    let dir = temp_torrent_dir("duplicate-id");
+    let out = dir.join("out");
+    let adapter = TorrentAdapter::new(out.clone(), true)
+        .await
+        .expect("session");
+    let path = dir.join("original.torrent");
+    std::fs::write(&path, synthetic_two_file_torrent_bytes()).expect("write original");
+    let id = DownloadId::new(12);
+    adapter
+        .add_torrent_file(id, &path, Some(vec![0]))
+        .await
+        .expect("add original");
+    std::fs::write(&path, synthetic_torrent_bytes()).expect("replace metadata");
+    adapter
+        .add_torrent_file(id, &path, None)
+        .await
+        .expect_err("different info hash");
+    assert!(!out.join("hello.txt").exists());
+    assert_eq!(adapter.file_entries(id).expect("original").len(), 2);
+    adapter.remove(id, false).await.expect("remove original");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_concurrent_adds_have_one_owner_across_clones() {
+    let dir = temp_torrent_dir("duplicate-race");
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("session");
+    let path = dir.join("season.torrent");
+    std::fs::write(&path, synthetic_two_file_torrent_bytes()).expect("write torrent");
+    let first = DownloadId::new(13);
+    let second = DownloadId::new(14);
+    let other = adapter.clone();
+    let other_path = path.clone();
+    let competing = tokio::spawn(async move {
+        other
+            .add_torrent_file(second, &other_path, Some(vec![1]))
+            .await
+    });
+    let a = adapter.add_torrent_file(first, &path, Some(vec![0])).await;
+    let b = competing.await.expect("join");
+    let (owner, loser, selected) = match (a, b) {
+        (Ok(_), Err(_)) => (first, second, 0),
+        (Err(_), Ok(_)) => (second, first, 1),
+        _ => panic!("exactly one add must succeed"),
+    };
+    assert!(!adapter.is_managed(loser));
+    assert!(adapter.file_entries(owner).expect("owner")[selected].selected);
+    adapter.remove(owner, false).await.expect("remove owner");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
 async fn only_files_does_not_create_unselected_files_on_disk() {
     let dir = temp_torrent_dir("selective");
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -226,6 +355,82 @@ async fn pause_and_resume_keeps_torrent_managed_without_creating_unselected_file
 
     adapter.remove(id, false).await.expect("remove");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// These tests use the current-thread runtime so the initial check cannot finish
+// between adding the torrent and requesting a pause in the same poll.
+async fn paused_check(selection: Option<Vec<usize>>) -> (TorrentAdapter, DownloadId, PathBuf) {
+    let dir = temp_torrent_dir("paused-check");
+    let adapter = TorrentAdapter::new(dir.clone(), true)
+        .await
+        .expect("offline session");
+    let source = dir.join("show.torrent");
+    std::fs::write(&source, synthetic_two_file_torrent_bytes()).expect("write fixture");
+    let id = DownloadId::new(1);
+    adapter
+        .add_torrent_file(id, &source, selection)
+        .await
+        .expect("add torrent");
+    adapter.pause(id).await.expect("pause check");
+    assert!(adapter.stats_snapshot(id).expect("managed").is_checking);
+    (adapter, id, dir)
+}
+
+async fn resume_check(adapter: &TorrentAdapter, id: DownloadId) {
+    adapter.resume(id).await.expect("resume check");
+    for _ in 0..100 {
+        if !adapter.stats_snapshot(id).expect("managed").is_checking {
+            assert_eq!(adapter.session_payload_bytes(), (0, 0));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("verification did not finish after resume");
+}
+
+#[tokio::test]
+async fn paused_check_accepts_reapplying_the_same_selection_before_resume() {
+    let (adapter, id, dir) = paused_check(Some(vec![0])).await;
+    adapter
+        .update_selected_files(id, &[0])
+        .await
+        .expect("reapply selection");
+    resume_check(&adapter, id).await;
+    assert!(!dir.join("episode2.mkv").exists());
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn paused_check_treats_all_indices_as_the_implicit_all_selection() {
+    let (adapter, id, dir) = paused_check(None).await;
+    assert!(adapter.update_selected_files(id, &[0, 2]).await.is_err());
+    adapter
+        .update_selected_files(id, &[1, 0, 1])
+        .await
+        .expect("reapply all files");
+    resume_check(&adapter, id).await;
+    assert!(
+        adapter
+            .file_entries(id)
+            .expect("files")
+            .iter()
+            .all(|file| file.selected)
+    );
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn paused_check_rejects_changes_without_promoting_skipped_files_on_resume() {
+    let (adapter, id, dir) = paused_check(Some(vec![0])).await;
+    assert!(adapter.update_selected_files(id, &[0, 1]).await.is_err());
+    // Resume directly so another selection update cannot mask a storage mutation.
+    resume_check(&adapter, id).await;
+    assert!(!adapter.file_entries(id).expect("files")[1].selected);
+    assert!(!dir.join("episode2.mkv").exists());
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }
 
 #[tokio::test]
