@@ -1448,7 +1448,7 @@ impl HttpDownloader {
                 }
                 last_flush = Instant::now();
             }
-            if pace_segment(n, pacer, rate_limit_rx, cancel_rx).await {
+            if pace_segment(chunk_bytes.len() as u64, pacer, rate_limit_rx, cancel_rx).await {
                 return pause_segment(&mut writer, offset_atom, cursor).await;
             }
         }
@@ -1799,6 +1799,50 @@ mod tests {
         ] {
             assert!(matches!(outcome, NetworkFailed(error) if error == "timeout"));
         }
+    }
+
+    #[tokio::test]
+    async fn pacing_counts_the_full_received_chunk_when_segment_writes_are_clipped() {
+        // An accepted response can deliver bytes beyond this worker's range in one chunk.
+        let response = axum::http::Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_RANGE, "bytes 0-3/8")
+            .body("abcdefgh")
+            .expect("response");
+        let dir = std::env::temp_dir().join(format!("http-pace-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("mkdir");
+        let part = dir.join("test.part");
+        std::fs::write(&part, b"....WXYZ").expect("seed neighboring segment");
+        let offset = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicU64::new(0));
+        let fetched = Arc::new(AtomicU64::new(0));
+        let pacer = Arc::new(Mutex::new(SharedPacer::new()));
+        let (_rate_tx, rate_rx) = watch::channel(Some(8_000));
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let outcome = HttpDownloader::new()
+            .expect("client")
+            .stream_segment_body(
+                response.into(),
+                &part,
+                3,
+                &offset,
+                &done,
+                &fetched,
+                &pacer,
+                &mut cancel_rx,
+                Some(&rate_rx),
+            )
+            .await;
+        let contents = std::fs::read(&part).expect("read part");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Terminal(TransferEvent::Completed { .. })
+        ));
+        assert_eq!(contents, b"abcdWXYZ");
+        assert_eq!(offset.load(Ordering::Relaxed), 4);
+        assert_eq!(done.load(Ordering::Relaxed), 4);
+        assert_eq!(pacer.lock().await.bytes_in_window, 8);
     }
 
     #[test]

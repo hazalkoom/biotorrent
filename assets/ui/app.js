@@ -37,7 +37,7 @@
     return val.toFixed(1) + " " + units[i];
   }
 
-  function sparklineSvg(samples, gradId) {
+  function renderSparkline(el, samples, gradId) {
     const w = 240;
     const h = 58;
     const data = Array.isArray(samples) && samples.length >= 2 ? samples : [0, 0, 0, 0];
@@ -55,7 +55,15 @@
       lineD += ` C ${mx} ${prev[1].toFixed(1)}, ${mx} ${cur[1].toFixed(1)}, ${cur[0].toFixed(1)} ${cur[1].toFixed(1)}`;
     }
     const areaD = `${lineD} L ${w} ${h} L 0 ${h} Z`;
-    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    const paths = el.querySelectorAll("path");
+    if (paths.length === 2) {
+      if (paths[1].getAttribute("d") !== lineD) {
+        paths[0].setAttribute("d", areaD);
+        paths[1].setAttribute("d", lineD);
+      }
+      return;
+    }
+    el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
       <defs>
         <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#f97316" stop-opacity="0.45"/>
@@ -85,41 +93,46 @@
     return statusClass(dl.status);
   }
 
-  function renderCardMetrics(dl) {
-    const parts = [`<span class="size-hl">${esc(dl.size_label)}</span>`];
-    if (dl.status === "Completed" && dl.is_seeding === true) {
-      const upStr = formatBytes(dl.upload_bps) + "/s";
-      parts.push(
-        `<span class="status-tag seeding">Seeding</span>`,
-        `<span class="up-hl">↑ ${esc(upStr)}</span>`
-      );
-      return parts.join("<span>·</span>");
-    }
-    if (dl.status === "Completed") {
-      parts.push(`<span class="status-tag finished">Finished</span>`);
-      return parts.join("<span>·</span>");
-    }
-    if (dl.status === "Checking") {
-      parts.push(
-        `<span class="status-tag checking">Checking</span>`,
-        `<span>Verifying pieces...</span>`
-      );
-      return parts.join("<span>·</span>");
-    }
+  function setText(node, value) {
+    const text = String(value ?? "");
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function cardMetrics(dl) {
+    const parts = [["size-hl", dl.size_label]];
     if (dl.status === "Downloading") {
-      const speedStr = formatBytes(dl.speed_bps) + "/s";
-      parts.push(`<span class="speed-hl">↓ ${esc(speedStr)}</span>`);
-      if (dl.kind === "Torrent" || (Number(dl.upload_bps) || 0) > 0) {
-        const upStr = formatBytes(dl.upload_bps) + "/s";
-        parts.push(`<span class="up-hl">↑ ${esc(upStr)}</span>`);
+      parts.push(["speed-hl", `↓ ${formatBytes(dl.speed_bps)}/s`]);
+      if (dl.kind === "Torrent" || dl.upload_bps > 0) {
+        parts.push(["up-hl", `↑ ${formatBytes(dl.upload_bps)}/s`]);
       }
-      parts.push(`<span>${esc(dl.eta_label)} left</span>`);
-      return parts.join("<span>·</span>");
+      parts.push(["", `${dl.eta_label} left`]);
+    } else {
+      const label = displayStatusLabel(dl);
+      const cls = label === "Finished" ? "finished" : label.toLowerCase();
+      parts.push([`status-tag ${cls}`, label]);
+      if (label === "Seeding") parts.push(["up-hl", `↑ ${formatBytes(dl.upload_bps)}/s`]);
+      if (label === "Checking") parts.push(["", "Verifying pieces..."]);
     }
-    const cls = displayStatusClass(dl);
-    const label = displayStatusLabel(dl);
-    parts.push(`<span class="status-tag ${cls}">${esc(label)}</span>`);
-    return parts.join("<span>·</span>");
+    return parts;
+  }
+
+  function renderCardMetrics(el, dl) {
+    const parts = cardMetrics(dl);
+    if (el.childElementCount !== parts.length * 2 - 1) {
+      el.replaceChildren();
+      for (let i = 0; i < parts.length; i++) {
+        if (i) {
+          el.append(document.createElement("span"));
+          el.lastChild.textContent = "·";
+        }
+        el.append(document.createElement("span"));
+      }
+    }
+    parts.forEach(([cls, value], i) => {
+      const span = el.children[i * 2];
+      if (span.className !== cls) span.className = cls;
+      setText(span, value);
+    });
   }
 
   function canStopDownload(dl) {
@@ -129,42 +142,40 @@
     return dl.status !== "Completed" || dl.is_seeding === true;
   }
 
-  function renderInspectorMetrics(dl) {
+  function inspectorMetrics(dl) {
+    const done = formatBytes(dl.bytes_done);
+    const downloaded = ["▤", "Downloaded", done];
+    const status = ["●", "Status", displayStatusLabel(dl)];
+    const upload = ["↑", "Upload", formatBytes(dl.upload_bps) + "/s"];
     if (dl.status === "Checking") {
-      const checkTotal = dl.full_bytes || dl.bytes_total || 0;
-      const checkedText =
-        checkTotal > 0
-          ? `${formatBytes(dl.bytes_done)} / ${formatBytes(checkTotal)}`
-          : formatBytes(dl.bytes_done);
-      return `
-        <div class="insp-grid">
-          <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">Checking</div><div class="metric-lbl">Status</div></div></div>
-          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${esc(checkedText)}</div><div class="metric-lbl">Checksum</div></div></div>
-        </div>`;
+      const total = dl.full_bytes || dl.bytes_total;
+      return [status, ["▤", "Checksum", total ? `${done} / ${formatBytes(total)}` : done]];
     }
     if (dl.status === "Downloading") {
-      return `
-        <div class="insp-grid">
-          <div class="metric-item"><span class="metric-icon">↓</span><div><div class="metric-val">${formatBytes(dl.speed_bps)}/s</div><div class="metric-lbl">Download</div></div></div>
-          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
-          <div class="metric-item"><span class="metric-icon">◷</span><div><div class="metric-val">${esc(dl.eta_label)}</div><div class="metric-lbl">Left</div></div></div>
-          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
-        </div>
-        <div class="insp-spark">${sparklineSvg(state.speed_history, "inspSparkGrad")}</div>`;
+      return [["↓", "Download", formatBytes(dl.speed_bps) + "/s"], upload, ["◷", "Left", dl.eta_label], downloaded];
     }
-    if (dl.status === "Completed" && dl.is_seeding === true) {
-      return `
-        <div class="insp-grid">
-          <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">Seeding</div><div class="metric-lbl">Status</div></div></div>
-          <div class="metric-item"><span class="metric-icon">↑</span><div><div class="metric-val">${formatBytes(dl.upload_bps)}/s</div><div class="metric-lbl">Upload</div></div></div>
-          <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
-        </div>`;
-    }
-    return `
-      <div class="insp-grid">
-        <div class="metric-item"><span class="metric-icon">●</span><div><div class="metric-val">${esc(displayStatusLabel(dl))}</div><div class="metric-lbl">Status</div></div></div>
-        <div class="metric-item"><span class="metric-icon">▤</span><div><div class="metric-val">${formatBytes(dl.bytes_done)}</div><div class="metric-lbl">Downloaded</div></div></div>
-      </div>`;
+    return dl.is_seeding ? [status, upload, downloaded] : [status, downloaded];
+  }
+
+  function renderInspectorMetrics(body, dl) {
+    const grid = body.querySelector(".insp-grid");
+    const parts = inspectorMetrics(dl);
+    while (grid.childElementCount > parts.length) grid.lastChild.remove();
+    parts.forEach(([icon, label, value], i) => {
+      let item = grid.children[i];
+      if (!item) {
+        item = document.createElement("div");
+        item.className = "metric-item";
+        item.innerHTML = '<span class="metric-icon"></span><div><div class="metric-val"></div><div class="metric-lbl"></div></div>';
+        grid.append(item);
+      }
+      setText(item.querySelector(".metric-icon"), icon);
+      setText(item.querySelector(".metric-lbl"), label);
+      setText(item.querySelector(".metric-val"), value);
+    });
+    const spark = body.querySelector(".insp-spark");
+    spark.classList.toggle("hidden", dl.status !== "Downloading");
+    if (dl.status === "Downloading") renderSparkline(spark, state.speed_history, "inspSparkGrad");
   }
 
   function updateBulkActionButtons() {
@@ -206,7 +217,7 @@
     setBadge("badge-seeding", state.counts.seeding, sec === "seeding");
     setBadge("badge-completed", state.counts.completed, sec === "completed");
 
-    document.getElementById("sidebar-sparkline").innerHTML = sparklineSvg(
+    renderSparkline(document.getElementById("sidebar-sparkline"),
       state.speed_history,
       "sideSparkGrad"
     );
@@ -217,7 +228,7 @@
       : "Usage: " + formatBytes(state.month_downloaded_bytes);
   }
 
-  function renderViews() {
+  function renderViews(previous) {
     const sec = state.active_section || "all";
     const isDownloads = ["all", "active", "queued", "paused", "completed", "seeding"].includes(sec);
     document.getElementById("view-downloads").classList.toggle("hidden", !isDownloads);
@@ -229,228 +240,333 @@
     if (hero) hero.classList.toggle("hidden", heroHidden || sec !== "all");
 
     if (isDownloads) renderDownloadsList(sec);
-    if (sec === "quota") renderQuotaView();
-    if (sec === "settings") renderSettingsView();
+    if (sec === "quota") renderQuotaView(previous);
+    if (sec === "settings") renderSettingsView(previous);
+  }
+
+  // These maps contain only mounted nodes. Reordering is reserved for full snapshots.
+  const cards = new Map();
+  const fileRows = new Map();
+  const downloadsById = new Map();
+  const filesByDownload = new Map();
+  let inspected = null;
+
+  function reconcile(parent, nodes, items, key, create, patch) {
+    const keep = new Set(items.map((item) => item[key]));
+    for (const [id, node] of nodes) {
+      if (!keep.has(id)) {
+        node.remove();
+        nodes.delete(id);
+      }
+    }
+    let next = parent.firstElementChild;
+    for (const item of items) {
+      const id = item[key];
+      let node = nodes.get(id);
+      if (!node) {
+        node = create(item);
+        nodes.set(id, node);
+        parent.insertBefore(node, next);
+      } else if (node !== next) {
+        if (parent.moveBefore) parent.moveBefore(node, next);
+        else parent.insertBefore(node, next);
+      }
+      patch(node, item);
+      next = node.nextElementSibling;
+    }
+  }
+
+  function patchProgress(root, dl, checking) {
+    const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
+    setText(root.querySelector(".dl-pct"), `${checking ? "Checking " : ""}${pct}%`);
+    root.querySelector(".progress-fill").style.width = pct + "%";
+    const image = root.querySelector("img");
+    if (image.getAttribute("src") !== dl.artwork_url) image.setAttribute("src", dl.artwork_url);
+  }
+
+  function createCard({ id }) {
+    const card = document.createElement("div");
+    card.className = "dl-card";
+    card.dataset.selectId = id;
+    card.innerHTML = `
+      <img class="dl-thumb" alt="" />
+      <div class="dl-main">
+        <div class="dl-title"></div>
+        <div class="dl-progress-row">
+          <div class="progress-track"><div class="progress-fill"></div></div>
+          <div class="dl-pct"></div>
+        </div>
+        <div class="dl-metrics"></div>
+      </div>
+      <div class="dl-controls">
+        <button class="chevron-btn" title="Toggle details">⌄</button>
+      </div>`;
+    card.querySelector(".chevron-btn").dataset.expandId = id;
+    card.onclick = (ev) => {
+      if (ev.target.closest("[data-stop-id]")) return send({ cmd: "stop", id });
+      const toggle = ev.target.closest("[data-toggle-id]");
+      if (toggle) return send({ cmd: toggle.dataset.active === "true" ? "pause" : "start", id });
+      if (ev.target.closest("[data-expand-id]")) detailsExpanded = true;
+      send({ cmd: "select", id });
+    };
+    card.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      send({ cmd: "select", id });
+      const dl = state.downloads.find((item) => item.id === id);
+      if (dl) openContextMenu(dl, ev.clientX, ev.clientY);
+    };
+    return card;
+  }
+
+  function patchCard(card, dl) {
+    card.classList.toggle("selected", state.selected_id === dl.id);
+    setText(card.querySelector(".dl-title"), dl.name);
+    patchProgress(card, dl, dl.status === "Checking");
+    renderCardMetrics(card.querySelector(".dl-metrics"), dl);
+    const controls = card.querySelector(".dl-controls");
+    let action = controls.querySelector(".circle-btn");
+    if (dl.status === "Completed" && !dl.is_seeding) {
+      action?.remove();
+      return;
+    }
+    if (!action) {
+      action = document.createElement("button");
+      action.className = "circle-btn";
+      controls.prepend(action);
+    }
+    if (dl.is_seeding) {
+      delete action.dataset.toggleId;
+      action.dataset.stopId = dl.id;
+      action.title = "Stop seeding";
+      setText(action, "⏹");
+    } else {
+      const active = isActiveStatus(dl.status);
+      delete action.dataset.stopId;
+      action.dataset.toggleId = dl.id;
+      action.dataset.active = active;
+      action.title = active ? "Pause" : "Resume";
+      setText(action, active ? "⏸" : "▶");
+    }
   }
 
   function renderDownloadsList(sec) {
     const titles = {
-      all: "Active Downloads",
-      active: "Active Downloads",
-      queued: "Queued Downloads",
-      paused: "Paused Downloads",
-      completed: "Completed",
-      seeding: "Seeding",
+      all: "Active Downloads", active: "Active Downloads", queued: "Queued Downloads",
+      paused: "Paused Downloads", completed: "Completed", seeding: "Seeding",
     };
-    document.getElementById("section-heading").textContent =
-      `${titles[sec] || "Downloads"} (${state.downloads.length})`;
+    setText(document.getElementById("section-heading"), `${titles[sec]} (${state.downloads.length})`);
     updateBulkActionButtons();
-
     const list = document.getElementById("downloads-list");
+    const empty = list.querySelector(".empty-state");
     if (!state.downloads.length) {
+      if (empty) return;
+      cards.clear();
       list.innerHTML = `<div class="empty-state">
         <p>No downloads here yet. Paste an HTTP/HTTPS URL, magnet link, or drop a <strong>.torrent</strong> file anywhere in this window.</p>
         <button class="accent-pill" id="btn-empty-add">Add Download</button>
       </div>`;
-      const btn = document.getElementById("btn-empty-add");
-      if (btn) btn.onclick = openAddModal;
+      document.getElementById("btn-empty-add").onclick = openAddModal;
       return;
     }
+    empty?.remove();
+    reconcile(list, cards, state.downloads, "id", createCard, patchCard);
+  }
 
-    list.innerHTML = state.downloads
-      .map((dl) => {
-        const selected = state.selected_id === dl.id ? "selected" : "";
-        const active = isActiveStatus(dl.status);
-        const isSeeding = dl.is_seeding === true;
-        const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
-        const pctLabel = dl.status === "Checking" ? `Checking ${pct}%` : `${pct}%`;
-        const metricsHtml = renderCardMetrics(dl);
-        const actionSym = active ? "⏸" : "▶";
-        const actionTitle = active ? "Pause" : "Resume";
-        const completedActionBtn = isSeeding
-          ? `<button class="circle-btn" data-stop-id="${dl.id}" title="Stop seeding">⏹</button>`
-          : "";
-        const actionBtn =
-          dl.status === "Completed"
-            ? completedActionBtn
-            : `<button class="circle-btn" data-toggle-id="${dl.id}" data-active="${active}" title="${actionTitle}">${actionSym}</button>`;
-        return `<div class="dl-card ${selected}" data-select-id="${dl.id}">
-          <img class="dl-thumb" src="${esc(dl.artwork_url)}" alt="" />
-          <div class="dl-main">
-            <div class="dl-title">${esc(dl.name)}</div>
-            <div class="dl-progress-row">
-              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-              <div class="dl-pct">${pctLabel}</div>
-            </div>
-            <div class="dl-metrics">
-              ${metricsHtml}
+  function createFileRow({ index }) {
+    const row = document.createElement("div");
+    row.className = "file-row";
+    row.innerHTML = `<div class="file-row-info">
+      <div class="file-row-name"></div><div class="file-row-meta"></div>
+      <div class="mini-bar"><div class="mini-bar-fill"></div></div>
+    </div><button class="file-action"></button>`;
+    const button = row.querySelector("button");
+    button.dataset.fileIdx = index;
+    button.onclick = () => send({
+      cmd: "toggle_torrent_file", id: inspected.id, file_index: index, download: button.dataset.dlNext === "true",
+    });
+    return row;
+  }
+
+  function patchFileRow(row, file) {
+    const pct = Math.min(100, Math.max(0, Number(file.progress_percent) || 0)).toFixed(0);
+    setText(row.querySelector(".file-row-name"), file.relative_path);
+    setText(row.querySelector(".file-row-meta"),
+      `${formatBytes(file.done_bytes)} / ${formatBytes(file.length_bytes)} (${pct}%) · ${file.state}`);
+    row.querySelector(".mini-bar-fill").style.width = pct + "%";
+    const button = row.querySelector("button");
+    button.dataset.dlNext = !file.selected;
+    button.classList.toggle("dl", !file.selected);
+    setText(button, file.selected ? "Skip" : "Download");
+  }
+
+  function mountInspector(body) {
+    fileRows.clear();
+    body.scrollTop = 0;
+    body.innerHTML = `
+      <div class="insp-hero">
+        <img alt="" />
+        <div class="insp-hero-fade"></div>
+        <div class="status-pill"><span class="dot"></span><span class="status-label"></span></div>
+      </div>
+      <div class="insp-content">
+        <div class="insp-title"></div>
+        <div class="insp-progress-row">
+          <div class="progress-track"><div class="progress-fill"></div></div>
+          <div class="dl-pct"></div>
+        </div>
+        <div class="insp-grid"></div><div class="insp-spark"></div>
+        <div class="insp-stats">
+          <div class="insp-stat-row"><span>Peers</span><strong id="insp-peers"></strong></div>
+          <div class="insp-stat-row"><span>Priority</span><strong id="insp-priority"></strong></div>
+        </div>
+        <button class="insp-details-btn" id="btn-toggle-details"></button>
+        <div class="insp-expanded">
+          <div class="ctrl-row">
+            ${["Low", "Normal", "High"].map((p) => `<button class="glass-pill" data-prio="${p}">${p}</button>`).join("")}
+          </div>
+          <div class="ctrl-row">
+            <button class="glass-pill" id="btn-insp-stop">Stop</button>
+            <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
+            <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
+            <button class="danger-pill" id="btn-insp-remove">Remove</button>
+          </div>
+          <div class="file-summary-box">
+            <div id="file-total"></div>
+            <div class="accent-text" id="file-selected"></div>
+            <div class="ctrl-row" style="margin-top:8px">
+              <button class="accent-pill" id="btn-files-all">Download All</button>
+              <button class="glass-pill" id="btn-files-none">Skip All</button>
             </div>
           </div>
-          <div class="dl-controls">
-            ${actionBtn}
-            <button class="chevron-btn" data-expand-id="${dl.id}" title="Toggle details">⌄</button>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    list.querySelectorAll("[data-select-id]").forEach((card) => {
-      card.addEventListener("click", (ev) => {
-        if (ev.target.closest("[data-toggle-id]") || ev.target.closest("[data-stop-id]")) return;
-        const id = Number(card.dataset.selectId);
-        if (ev.target.closest("[data-expand-id]")) {
-          detailsExpanded = true;
-        }
-        send({ cmd: "select", id });
-      });
-      card.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        const id = Number(card.dataset.selectId);
-        send({ cmd: "select", id });
-        const dl = state.downloads.find((d) => d.id === id);
-        if (dl) openContextMenu(dl, ev.clientX, ev.clientY);
-      });
+          <div id="inspector-files"></div>
+        </div>
+      </div>`;
+    document.getElementById("btn-toggle-details").onclick = () => {
+      detailsExpanded = !detailsExpanded;
+      updateDetails(body);
+    };
+    document.getElementById("btn-insp-stop").onclick = () => send({ cmd: "stop", id: inspected.id });
+    document.getElementById("btn-insp-pick-art").onclick = () =>
+      send({ cmd: "search_artwork", id: inspected.id, query: inspected.name, category: "auto" });
+    document.getElementById("btn-insp-art").onclick = () => send({ cmd: "refresh_artwork", id: inspected.id });
+    document.getElementById("btn-insp-remove").onclick = () => openRemoveModal(inspected.id, inspected.name);
+    body.querySelectorAll("[data-prio]").forEach((btn) => {
+      btn.onclick = () => send({ cmd: "set_priority", id: inspected.id, priority: btn.dataset.prio });
     });
+    document.getElementById("btn-files-all").onclick = () => send({ cmd: "set_all_torrent_files", id: inspected.id, download: true });
+    document.getElementById("btn-files-none").onclick = () => send({ cmd: "set_all_torrent_files", id: inspected.id, download: false });
+  }
 
-    list.querySelectorAll("[data-toggle-id]").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const id = Number(btn.dataset.toggleId);
-        const active = btn.dataset.active === "true";
-        send({ cmd: active ? "pause" : "start", id });
-      });
-    });
+  function updateDetails(body) {
+    setText(document.getElementById("btn-toggle-details"), detailsExpanded ? "Hide Details ⌃" : "Show Details ⌄");
+    body.querySelector(".insp-expanded").classList.toggle("hidden", !detailsExpanded);
+  }
 
-    list.querySelectorAll("[data-stop-id]").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        send({ cmd: "stop", id: Number(btn.dataset.stopId) });
-      });
+  function patchInspector(body, dl) {
+    patchProgress(body, dl, false);
+    setText(body.querySelector(".insp-title"), dl.name);
+    body.querySelector(".status-pill").className = `status-pill ${displayStatusClass(dl)}`;
+    setText(body.querySelector(".status-label"), displayStatusLabel(dl));
+    renderInspectorMetrics(body, dl);
+    setText(document.getElementById("insp-peers"), dl.peers);
+    setText(document.getElementById("insp-priority"), dl.priority);
+    body.querySelectorAll("[data-prio]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.prio === dl.priority);
     });
+    const stop = document.getElementById("btn-insp-stop");
+    stop.disabled = !canStopDownload(dl);
+    let toggle = document.getElementById("btn-insp-toggle");
+    if (dl.status === "Completed") {
+      toggle?.remove();
+    } else {
+      if (!toggle) {
+        toggle = document.createElement("button");
+        toggle.id = "btn-insp-toggle";
+        toggle.className = "accent-pill";
+        toggle.onclick = () => send({ cmd: isActiveStatus(inspected.status) ? "pause" : "start", id: inspected.id });
+        stop.before(toggle);
+      }
+      setText(toggle, isActiveStatus(dl.status) ? "Pause" : "Resume");
+    }
   }
 
   function renderInspector() {
     const empty = document.getElementById("inspector-empty");
     const body = document.getElementById("inspector-body");
     const dl = state.downloads.find((d) => d.id === state.selected_id) || state.downloads[0];
+    empty.classList.toggle("hidden", !!dl);
+    body.classList.toggle("hidden", !dl);
     if (!dl) {
-      empty.classList.remove("hidden");
-      body.classList.add("hidden");
+      inspected = null;
+      fileRows.clear();
+      body.replaceChildren();
       return;
     }
-    empty.classList.add("hidden");
-    body.classList.remove("hidden");
+    if (inspected?.id !== dl.id) mountInspector(body);
+    inspected = dl;
+    patchInspector(body, dl);
+    updateDetails(body);
+    const files = dl.files || [];
+    body.querySelector(".file-summary-box").classList.toggle("hidden", !files.length);
+    setText(document.getElementById("file-total"), `Full Torrent: ${formatBytes(dl.full_bytes)} (${files.length} files)`);
+    setText(document.getElementById("file-selected"),
+      `Selected to Download: ${formatBytes(dl.selected_bytes)} (${files.filter((f) => f.selected).length} files)`);
+    reconcile(document.getElementById("inspector-files"), fileRows, files, "index", createFileRow, patchFileRow);
+  }
 
-    const pct = Math.min(100, Math.max(0, Number(dl.progress_percent) || 0)).toFixed(1);
-    const active = isActiveStatus(dl.status);
-    const toggleLabel = active ? "Pause" : "Resume";
-    const toggleBtnHtml =
-      dl.status !== "Completed"
-        ? `<button class="accent-pill" id="btn-insp-toggle">${toggleLabel}</button>`
-        : "";
-    const filesHtml = dl.files?.length
-        ? `<div class="file-summary-box">
-             <div>Full Torrent: ${formatBytes(dl.full_bytes || 0)} (${dl.files.length} files)</div>
-             <div class="accent-text">Selected to Download: ${formatBytes(dl.selected_bytes || 0)} (${dl.files.filter((f) => f.selected).length} files)</div>
-             <div class="ctrl-row" style="margin-top:8px">
-               <button class="accent-pill" id="btn-files-all">Download All</button>
-               <button class="glass-pill" id="btn-files-none">Skip All</button>
-             </div>
-           </div>
-           <div>${dl.files
-             .map((f) => {
-               const fp = Math.min(100, Math.max(0, Number(f.progress_percent) || 0)).toFixed(0);
-               return `<div class="file-row">
-                 <div class="file-row-info">
-                   <div class="file-row-name">${esc(f.relative_path)}</div>
-                   <div class="file-row-meta">${formatBytes(f.done_bytes)} / ${formatBytes(f.length_bytes)} (${fp}%) · ${esc(f.state)}</div>
-                   <div class="mini-bar"><div class="mini-bar-fill" style="width:${fp}%"></div></div>
-                 </div>
-                 <button class="file-action ${f.selected ? "" : "dl"}" data-file-idx="${f.index}" data-dl-next="${!f.selected}">
-                   ${f.selected ? "Skip" : "Download"}
-                 </button>
-               </div>`;
-             })
-             .join("")}</div>`
-        : "";
+  function renderQuotaView(previous) {
+    const prev = previous?.active_section === "quota" ? previous : null;
+    if (!prev) mountQuotaView(document.getElementById("view-quota"));
+    if (prev?.month_downloaded_bytes !== state.month_downloaded_bytes) {
+      document.getElementById("quota-usage").textContent = formatBytes(state.month_downloaded_bytes);
+    }
+    const limitMb = (bytes) => (bytes ? Math.round(bytes / (1024 * 1024)) : "");
+    syncField("quota-mb", prev && limitMb(prev.monthly_limit_bytes), limitMb(state.monthly_limit_bytes));
+    syncField("quota-autopause", prev?.auto_pause_on_limit, state.auto_pause_on_limit);
+    syncPills("data-rate", prev?.rate_limit_bps, state.rate_limit_bps);
+    syncPills("data-uprate", prev?.upload_limit_bps, state.upload_limit_bps);
+    syncPills("data-conc", prev?.max_concurrent, state.max_concurrent);
+    if (prev?.seeding_policy !== state.seeding_policy) {
+      document.getElementById("btn-seed-always").classList.toggle("active", state.seeding_policy === "seed_until_stopped");
+      document.getElementById("btn-seed-stop").classList.toggle("active", state.seeding_policy === "stop_on_completion");
+    }
+    if (!sameRows(prev?.schedules, state.schedules, ["id", "name", "enabled", "start", "end", "action"])) {
+      renderSchedules();
+    }
+  }
 
-    body.innerHTML = `
-      <div class="insp-hero">
-        <img src="${esc(dl.artwork_url)}" alt="" />
-        <div class="insp-hero-fade"></div>
-        <div class="status-pill ${displayStatusClass(dl)}"><span class="dot"></span>${esc(displayStatusLabel(dl))}</div>
-      </div>
-      <div class="insp-content">
-        <div class="insp-title">${esc(dl.name)}</div>
-        <div class="insp-progress-row">
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <div class="dl-pct">${pct}%</div>
-        </div>
-        ${renderInspectorMetrics(dl)}
-        <div class="insp-stats">
-          <div class="insp-stat-row"><span>Peers</span><strong>${dl.peers}</strong></div>
-          <div class="insp-stat-row"><span>Priority</span><strong>${esc(dl.priority)}</strong></div>
-        </div>
-        <button class="insp-details-btn" id="btn-toggle-details">${detailsExpanded ? "Hide Details ⌃" : "Show Details ⌄"}</button>
-        <div class="insp-expanded ${detailsExpanded ? "" : "hidden"}">
-          <div class="ctrl-row">
-            ${["Low", "Normal", "High"]
-              .map(
-                (p) =>
-                  `<button class="glass-pill ${dl.priority === p ? "active" : ""}" data-prio="${p}">${p}</button>`
-              )
-              .join("")}
-          </div>
-          <div class="ctrl-row">
-            ${toggleBtnHtml}
-            <button class="glass-pill" id="btn-insp-stop" ${canStopDownload(dl) ? "" : "disabled"}>Stop</button>
-            <button class="glass-pill" id="btn-insp-pick-art">Change Cover...</button>
-            <button class="glass-pill" id="btn-insp-art">Refresh Cover</button>
-            <button class="danger-pill" id="btn-insp-remove">Remove</button>
-          </div>
-          ${filesHtml}
-        </div>
-      </div>`;
+  // A control that diverged from its last saved value holds a local draft.
+  // Once the desktop echoes that draft, later changes can sync normally.
+  function syncField(id, previous, next) {
+    if (previous === next) return;
+    const input = document.getElementById(id);
+    if (input.type === "checkbox") {
+      if (previous == null || input.checked === previous) input.checked = next;
+    } else if (previous == null || input.value === String(previous)) {
+      input.value = next;
+    }
+  }
 
-    document.getElementById("btn-toggle-details").onclick = () => {
-      detailsExpanded = !detailsExpanded;
-      renderInspector();
-    };
-    const tBtn = document.getElementById("btn-insp-toggle");
-    if (tBtn) tBtn.onclick = () => send({ cmd: active ? "pause" : "start", id: dl.id });
-    document.getElementById("btn-insp-stop").onclick = () => send({ cmd: "stop", id: dl.id });
-    document.getElementById("btn-insp-pick-art").onclick = () =>
-      send({ cmd: "search_artwork", id: dl.id, query: dl.name, category: "auto" });
-    document.getElementById("btn-insp-art").onclick = () => send({ cmd: "refresh_artwork", id: dl.id });
-    document.getElementById("btn-insp-remove").onclick = () => openRemoveModal(dl.id, dl.name);
-
-    body.querySelectorAll("[data-prio]").forEach((btn) => {
-      btn.onclick = () => send({ cmd: "set_priority", id: dl.id, priority: btn.dataset.prio });
-    });
-    const allBtn = document.getElementById("btn-files-all");
-    if (allBtn) allBtn.onclick = () => send({ cmd: "set_all_torrent_files", id: dl.id, download: true });
-    const noneBtn = document.getElementById("btn-files-none");
-    if (noneBtn) noneBtn.onclick = () => send({ cmd: "set_all_torrent_files", id: dl.id, download: false });
-    body.querySelectorAll("[data-file-idx]").forEach((btn) => {
-      btn.onclick = () =>
-        send({
-          cmd: "toggle_torrent_file",
-          id: dl.id,
-          file_index: Number(btn.dataset.fileIdx),
-          download: btn.dataset.dlNext === "true",
-        });
+  function syncPills(attribute, previous, next) {
+    if (previous === next) return;
+    const selected = document.querySelector(`[${attribute}].active`);
+    if (previous !== undefined && selected && selected.getAttribute(attribute) !== String(previous ?? "")) return;
+    document.querySelectorAll(`[${attribute}]`).forEach((button) => {
+      button.classList.toggle("active", button.getAttribute(attribute) === String(next ?? ""));
     });
   }
 
-  function renderQuotaView() {
-    const el = document.getElementById("view-quota");
-    const limitMb = state.monthly_limit_bytes ? Math.round(state.monthly_limit_bytes / (1024 * 1024)) : "";
-    const curRate = state.rate_limit_bps;
-    const curUp = state.upload_limit_bps;
+  function sameRows(previous, next, fields) {
+    if (previous === next) return true;
+    if (previous?.length !== next.length) return false;
+    return next.every((row, i) => fields.every((field) => row[field] === previous[i][field]));
+  }
+
+  function mountQuotaView(el) {
     el.innerHTML = `
       <div class="panel-card">
         <h3>Bandwidth &amp; Monthly Quota</h3>
-        <div class="muted small">Monthly Usage: <strong>${formatBytes(state.month_downloaded_bytes)}</strong></div>
+        <div class="muted small">Monthly Usage: <strong id="quota-usage"></strong></div>
         <label class="field-label">Global Download Speed Limit</label>
         <div class="ctrl-row">
           ${[
@@ -461,7 +577,7 @@
           ]
             .map(
               ([lbl, val]) =>
-                `<button class="glass-pill ${curRate === val ? "active" : ""}" data-rate="${val === null ? "" : val}">${lbl}</button>`
+                `<button class="glass-pill" data-rate="${val ?? ""}">${lbl}</button>`
             )
             .join("")}
         </div>
@@ -475,7 +591,7 @@
           ]
             .map(
               ([lbl, val]) =>
-                `<button class="glass-pill ${curUp === val ? "active" : ""}" data-uprate="${val === null ? "" : val}">${lbl}</button>`
+                `<button class="glass-pill" data-uprate="${val ?? ""}">${lbl}</button>`
             )
             .join("")}
         </div>
@@ -484,13 +600,13 @@
           ${[1, 2, 3, 5, 8]
             .map(
               (n) =>
-                `<button class="glass-pill ${state.max_concurrent === n ? "active" : ""}" data-conc="${n}">${n}</button>`
+                `<button class="glass-pill" data-conc="${n}">${n}</button>`
             )
             .join("")}
         </div>
         <label class="field-label" for="quota-mb">Monthly Limit (MB, empty = unlimited)</label>
-        <input id="quota-mb" class="text-input" type="number" min="0" value="${limitMb}" />
-        <label class="checkbox-row"><input type="checkbox" id="quota-autopause" ${state.auto_pause_on_limit ? "checked" : ""} /> Auto-pause active transfers when quota is exceeded</label>
+        <input id="quota-mb" class="text-input" type="number" min="0" />
+        <label class="checkbox-row"><input type="checkbox" id="quota-autopause" /> Auto-pause active transfers when quota is exceeded</label>
         <div class="ctrl-row">
           <button class="accent-pill" id="btn-save-quota">Apply Quota</button>
           <button class="glass-pill" id="btn-reset-quota">Reset Counters</button>
@@ -499,27 +615,15 @@
       <div class="panel-card">
         <h3>Schedules &amp; Seeding Policy</h3>
         <div class="ctrl-row" style="margin-bottom:10px">
-          <button class="glass-pill ${state.seeding_policy === "seed_until_stopped" ? "active" : ""}" id="btn-seed-always">Seed Until Stopped</button>
-          <button class="glass-pill ${state.seeding_policy === "stop_on_completion" ? "active" : ""}" id="btn-seed-stop">Stop On Completion</button>
+          <button class="glass-pill" id="btn-seed-always">Seed Until Stopped</button>
+          <button class="glass-pill" id="btn-seed-stop">Stop On Completion</button>
         </div>
         <div class="ctrl-row" style="margin-bottom:10px">
           <button class="glass-pill" data-preset="night_owl">+ Night Owl (23:00–06:00)</button>
           <button class="glass-pill" data-preset="work_hours">+ Work Hours (500 KB/s)</button>
           <button class="glass-pill" data-preset="evening_peak">+ Evening Peak (Pause)</button>
         </div>
-        ${
-          state.schedules.length
-            ? state.schedules
-                .map(
-                  (r) => `<div class="file-row">
-                    <div class="file-row-info"><div class="file-row-name">${esc(r.name)} [${esc(r.start)}–${esc(r.end)}]</div><div class="file-row-meta">${r.enabled ? "Enabled" : "Disabled"} · ${esc(r.action)}</div></div>
-                    <button class="file-action" data-sched-toggle="${r.id}">Toggle</button>
-                    <button class="file-action" data-sched-rm="${r.id}">Remove</button>
-                  </div>`
-                )
-                .join("")
-            : `<div class="muted small">No schedules configured.</div>`
-        }
+        <div id="quota-schedules"></div>
       </div>`;
 
     el.querySelectorAll("[data-rate]").forEach((b) => {
@@ -551,6 +655,21 @@
     el.querySelectorAll("[data-preset]").forEach((b) => {
       b.onclick = () => send({ cmd: "add_schedule_preset", preset: b.dataset.preset });
     });
+  }
+
+  function renderSchedules() {
+    const el = document.getElementById("quota-schedules");
+    el.innerHTML = state.schedules.length
+      ? state.schedules
+          .map(
+            (r) => `<div class="file-row">
+              <div class="file-row-info"><div class="file-row-name">${esc(r.name)} [${esc(r.start)}–${esc(r.end)}]</div><div class="file-row-meta">${r.enabled ? "Enabled" : "Disabled"} · ${esc(r.action)}</div></div>
+              <button class="file-action" data-sched-toggle="${esc(r.id)}">Toggle</button>
+              <button class="file-action" data-sched-rm="${esc(r.id)}">Remove</button>
+            </div>`
+          )
+          .join("")
+      : `<div class="muted small">No schedules configured.</div>`;
     el.querySelectorAll("[data-sched-toggle]").forEach((b) => {
       b.onclick = () => send({ cmd: "toggle_schedule", id: Number(b.dataset.schedToggle) });
     });
@@ -559,10 +678,8 @@
     });
   }
 
-  function renderSettingsView() {
-    const el = document.getElementById("view-settings");
-    const np = state.network_policy;
-    const cc = state.connection_config || {
+  function connectionConfig(snapshot) {
+    return snapshot.connection_config || {
       http_connections: 4,
       listen_port: 51413,
       enable_upnp: false,
@@ -571,6 +688,91 @@
       allow_upload_and_seeding: false,
       active_listen_port: null,
     };
+  }
+
+  function renderSettingsView(previous) {
+    const prev = previous?.active_section === "settings" ? previous : null;
+    if (!prev) mountSettingsView(document.getElementById("view-settings"));
+    const cc = connectionConfig(state);
+    const old = prev && connectionConfig(prev);
+    syncPills("data-http-conn", old?.http_connections, cc.http_connections);
+    syncPills("data-peer-limit", old?.peer_limit, cc.peer_limit);
+    syncField("listen-port-input", old?.listen_port, cc.listen_port);
+    syncField("chk-upnp", old?.enable_upnp, cc.enable_upnp);
+    syncField("chk-utp", old?.enable_utp, cc.enable_utp);
+    syncField("chk-allow-upload", old?.allow_upload_and_seeding, cc.allow_upload_and_seeding);
+    if (old?.active_listen_port !== cc.active_listen_port) {
+      const listener = document.getElementById("listen-status");
+      listener.className = cc.active_listen_port ? "configured-pill" : "muted small";
+      listener.textContent = cc.active_listen_port ? `● Listening on ${cc.active_listen_port}` : "(Listener idle)";
+    }
+    syncField("save-dir-input", prev?.save_dir, state.save_dir);
+    syncField("chk-autofetch", prev?.auto_fetch_artwork, state.auto_fetch_artwork);
+    if (prev?.tmdb_configured !== state.tmdb_configured) {
+      document.getElementById("tmdb-status").classList.toggle("hidden", !state.tmdb_configured);
+      document.getElementById("btn-clear-tmdb").classList.toggle("hidden", !state.tmdb_configured);
+      document.getElementById("tmdb-token-input").placeholder = state.tmdb_configured
+        ? "Saved locally — paste to replace" : "Paste TMDB Read Access Token or v3 API Key...";
+    }
+    if (prev?.os_paths.db_path !== state.os_paths.db_path) {
+      document.getElementById("db-path").textContent = state.os_paths.db_path;
+    }
+    const np = state.network_policy;
+    const prior = prev?.network_policy;
+    syncField("chk-ks", prior?.kill_switch_enabled, np.kill_switch_enabled);
+    syncField("ks-iface", prior && (prior.required_interface ?? ""), np.required_interface ?? "");
+    syncField("chk-dht", prior?.disable_dht_on_proxy, np.disable_dht_on_proxy);
+    if (!sameRows(prev?.detected_interfaces, state.detected_interfaces, ["name", "is_up", "is_vpn_like"])) {
+      renderInterfaces();
+    }
+    syncProxy(prior?.proxy_url_redacted, np.proxy_url_redacted);
+  }
+
+  function renderInterfaces() {
+    const row = document.getElementById("interface-row");
+    row.innerHTML = state.detected_interfaces
+      .map(
+        (i) =>
+          `<button class="glass-pill" data-iface="${esc(i.name)}">${esc(i.name)} (${i.is_up ? "UP" : "DOWN"}${i.is_vpn_like ? " VPN" : ""})</button>`
+      )
+      .join("");
+    row.querySelectorAll("[data-iface]").forEach((button) => {
+      button.onclick = () => {
+        document.getElementById("ks-iface").value = button.dataset.iface;
+      };
+    });
+  }
+
+  function proxyUrl(value) {
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:", "socks5:", "socks5h:"].includes(url.protocol)) return null;
+      return url.hostname && !url.username && !url.password ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function syncProxy(previous, saved) {
+    const proxy = document.getElementById("ks-proxy");
+    if (previous !== saved) proxy.placeholder = saved || "http://127.0.0.1:8080";
+    if (!proxy.dataset.submitted) return;
+    const clear = document.getElementById("ks-clear-proxy");
+    // A snapshot can arrive before Save is applied. Compare normalized URLs
+    // because the desktop may add a trailing slash to the displayed address.
+    if (clear.checked) {
+      if (saved) return;
+    } else {
+      const submitted = proxyUrl(proxy.value.trim());
+      if (!submitted || submitted !== proxyUrl(saved)) return;
+    }
+    delete proxy.dataset.submitted;
+    clear.checked = false;
+    proxy.disabled = false;
+    proxy.value = "";
+  }
+
+  function mountSettingsView(el) {
     el.innerHTML = `
       <div class="panel-card">
         <h3>Speed &amp; Connection</h3>
@@ -579,24 +781,24 @@
           ${[1, 2, 4, 6, 8]
             .map(
               (n) =>
-                `<button class="glass-pill ${cc.http_connections === n ? "active" : ""}" data-http-conn="${n}">${n}</button>`
+                `<button class="glass-pill" data-http-conn="${n}">${n}</button>`
             )
             .join("")}
         </div>
-        <label class="checkbox-row" style="margin-top:10px"><input type="checkbox" id="chk-allow-upload" ${cc.allow_upload_and_seeding ? "checked" : ""} /> Allow torrent uploading &amp; seeding</label>
+        <label class="checkbox-row" style="margin-top:10px"><input type="checkbox" id="chk-allow-upload" /> Allow torrent uploading &amp; seeding</label>
         <div class="muted small" style="margin-bottom:10px">Off by default to save metered internet quota. Turn on if you have unlimited internet.</div>
-        <label class="field-label" for="listen-port-input">Torrent Listening Port ${cc.active_listen_port ? `<span class="configured-pill">● Listening on ${cc.active_listen_port}</span>` : '<span class="muted small">(Listener idle)</span>'}</label>
+        <label class="field-label" for="listen-port-input">Torrent Listening Port <span id="listen-status"></span></label>
         <div class="ctrl-row" style="flex-wrap:nowrap">
-          <input id="listen-port-input" class="text-input" type="number" min="0" max="65535" value="${cc.listen_port}" />
+          <input id="listen-port-input" class="text-input" type="number" min="0" max="65535" />
         </div>
-        <label class="checkbox-row"><input type="checkbox" id="chk-upnp" ${cc.enable_upnp ? "checked" : ""} /> Enable UPnP port forwarding (opt-in — helps find more peers)</label>
-        <label class="checkbox-row"><input type="checkbox" id="chk-utp" ${cc.enable_utp ? "checked" : ""} /> Enable uTP congestion control (TCP + uTP)</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-upnp" /> Enable UPnP port forwarding (opt-in — helps find more peers)</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-utp" /> Enable uTP congestion control (TCP + uTP)</label>
         <label class="field-label">Max Peers per Torrent</label>
         <div class="ctrl-row" id="peer-limit-row">
           ${[50, 100, 200]
             .map(
               (n) =>
-                `<button class="glass-pill ${cc.peer_limit === n ? "active" : ""}" data-peer-limit="${n}">${n}</button>`
+                `<button class="glass-pill" data-peer-limit="${n}">${n}</button>`
             )
             .join("")}
         </div>
@@ -609,38 +811,32 @@
         <h3>Storage &amp; Cover Art</h3>
         <label class="field-label" for="save-dir-input">Default Downloads Folder</label>
         <div class="ctrl-row" style="flex-wrap:nowrap">
-          <input id="save-dir-input" class="text-input" type="text" value="${esc(state.save_dir)}" />
+          <input id="save-dir-input" class="text-input" type="text" />
           <button class="accent-pill" id="btn-save-dir">Save</button>
         </div>
-        <label class="checkbox-row"><input type="checkbox" id="chk-autofetch" ${state.auto_fetch_artwork ? "checked" : ""} /> Auto-fetch cover artwork for games, shows, anime &amp; movies</label>
-        <label class="field-label" for="tmdb-token-input">TMDB API Key or Read Access Token ${state.tmdb_configured ? '<span class="configured-pill">● Configured</span>' : ""}</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-autofetch" /> Auto-fetch cover artwork for games, shows, anime &amp; movies</label>
+        <label class="field-label" for="tmdb-token-input">TMDB API Key or Read Access Token <span id="tmdb-status" class="configured-pill hidden">● Configured</span></label>
         <div class="ctrl-row" style="flex-wrap:nowrap">
-          <input id="tmdb-token-input" class="text-input" type="password" autocomplete="off" placeholder="${state.tmdb_configured ? "Saved locally — paste to replace" : "Paste TMDB Read Access Token or v3 API Key..."}" />
+          <input id="tmdb-token-input" class="text-input" type="password" autocomplete="off" />
           <button class="accent-pill" id="btn-save-tmdb">Save</button>
-          ${state.tmdb_configured ? '<button class="glass-pill" id="btn-clear-tmdb">Clear</button>' : ""}
+          <button class="glass-pill hidden" id="btn-clear-tmdb">Clear</button>
         </div>
         <div class="muted small" style="margin-top:6px">Stored locally in SQLite only — never logged or uploaded anywhere except api.themoviedb.org.</div>
-        <div class="muted small" style="margin-top:6px">Database: ${esc(state.os_paths.db_path)}</div>
+        <div class="muted small" style="margin-top:6px">Database: <span id="db-path"></span></div>
       </div>
       <div class="panel-card">
         <h3>VPN Kill-Switch &amp; Proxy Privacy</h3>
-        <label class="checkbox-row"><input type="checkbox" id="chk-ks" ${np.kill_switch_enabled ? "checked" : ""} /> Enable VPN Kill-Switch (pause/block transfers if VPN drops)</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-ks" /> Enable VPN Kill-Switch (pause/block transfers if VPN drops)</label>
         <label class="field-label" for="ks-iface">Required Interface (empty = any VPN)</label>
         <div class="ctrl-row" style="flex-wrap:nowrap">
-          <input id="ks-iface" class="text-input" type="text" value="${esc(np.required_interface || "")}" />
+          <input id="ks-iface" class="text-input" type="text" />
           <button class="glass-pill" id="btn-refresh-ifaces">Refresh</button>
         </div>
-        <div class="ctrl-row" style="margin-top:8px">
-          ${state.detected_interfaces
-            .map(
-              (i) =>
-                `<button class="glass-pill" data-iface="${esc(i.name)}">${esc(i.name)} (${i.is_up ? "UP" : "DOWN"}${i.is_vpn_like ? " VPN" : ""})</button>`
-            )
-            .join("")}
-        </div>
-        <label class="field-label" for="ks-proxy">Proxy URL (http://, https://, socks5://)</label>
-        <input id="ks-proxy" class="text-input" type="text" placeholder="http://127.0.0.1:8080" value="${esc(np.proxy_url_redacted || "")}" />
-        <label class="checkbox-row"><input type="checkbox" id="chk-dht" ${np.disable_dht_on_proxy ? "checked" : ""} /> Disable BitTorrent DHT when proxy is configured</label>
+        <div id="interface-row" class="ctrl-row" style="margin-top:8px"></div>
+        <label class="field-label" for="ks-proxy">Proxy URL (leave blank to keep the saved proxy)</label>
+        <input id="ks-proxy" class="text-input" type="text" autocomplete="off" />
+        <label class="checkbox-row"><input type="checkbox" id="ks-clear-proxy" /> Clear saved proxy</label>
+        <label class="checkbox-row"><input type="checkbox" id="chk-dht" /> Disable BitTorrent DHT when proxy is configured</label>
         <button class="accent-pill" id="btn-save-net">Save Network Policy</button>
       </div>
       <div class="panel-card">
@@ -652,30 +848,24 @@
         </div>
       </div>`;
 
-    let pendingHttpConns = cc.http_connections;
-    let pendingPeerLimit = cc.peer_limit;
-    el.querySelectorAll("[data-http-conn]").forEach((b) => {
-      b.onclick = () => {
-        pendingHttpConns = Number(b.dataset.httpConn);
-        el.querySelectorAll("[data-http-conn]").forEach((x) => x.classList.toggle("active", x === b));
-      };
-    });
-    el.querySelectorAll("[data-peer-limit]").forEach((b) => {
-      b.onclick = () => {
-        pendingPeerLimit = Number(b.dataset.peerLimit);
-        el.querySelectorAll("[data-peer-limit]").forEach((x) => x.classList.toggle("active", x === b));
-      };
-    });
-    document.getElementById("btn-save-conn").onclick = () =>
+    for (const attribute of ["data-http-conn", "data-peer-limit"]) {
+      el.querySelectorAll(`[${attribute}]`).forEach((button) => {
+        button.onclick = () => syncPills(attribute, undefined, button.getAttribute(attribute));
+      });
+    }
+    document.getElementById("btn-save-conn").onclick = () => {
+      // Keep saved values outside the presets unless the user picked a pill.
+      const cc = connectionConfig(state);
       send({
         cmd: "save_connection_config",
-        http_connections: pendingHttpConns,
+        http_connections: Number(el.querySelector("[data-http-conn].active")?.dataset.httpConn ?? cc.http_connections),
         listen_port: Math.max(0, Math.min(65535, Number(document.getElementById("listen-port-input").value) || 0)),
         enable_upnp: document.getElementById("chk-upnp").checked,
         enable_utp: document.getElementById("chk-utp").checked,
-        peer_limit: pendingPeerLimit,
+        peer_limit: Number(el.querySelector("[data-peer-limit].active")?.dataset.peerLimit ?? cc.peer_limit),
         allow_upload_and_seeding: document.getElementById("chk-allow-upload").checked,
       });
+    };
     document.getElementById("btn-save-dir").onclick = () =>
       send({ cmd: "set_save_dir", path: document.getElementById("save-dir-input").value });
     document.getElementById("chk-autofetch").onchange = (e) =>
@@ -686,42 +876,56 @@
       send({ cmd: "save_tmdb_token", token: val });
       document.getElementById("tmdb-token-input").value = "";
     };
-    const clearTmdb = document.getElementById("btn-clear-tmdb");
-    if (clearTmdb) clearTmdb.onclick = () => send({ cmd: "save_tmdb_token", token: "" });
+    document.getElementById("btn-clear-tmdb").onclick = () => send({ cmd: "save_tmdb_token", token: "" });
     document.getElementById("btn-refresh-ifaces").onclick = () => send({ cmd: "refresh_interfaces" });
-    el.querySelectorAll("[data-iface]").forEach((b) => {
-      b.onclick = () => {
-        document.getElementById("ks-iface").value = b.dataset.iface;
-      };
-    });
-    document.getElementById("btn-save-net").onclick = () =>
+    const proxy = document.getElementById("ks-proxy");
+    const clear = document.getElementById("ks-clear-proxy");
+    const editProxy = () => {
+      delete proxy.dataset.submitted;
+      proxy.setCustomValidity("");
+      proxy.disabled = clear.checked;
+    };
+    proxy.oninput = editProxy;
+    clear.onchange = editProxy;
+    document.getElementById("btn-save-net").onclick = () => {
+      const replacement = clear.checked ? "" : proxy.value.trim();
+      proxy.setCustomValidity("");
+      if (replacement && !proxyUrl(replacement)) {
+        proxy.setCustomValidity("Enter an HTTP, HTTPS, SOCKS5 or SOCKS5H proxy URL without credentials.");
+        proxy.reportValidity();
+        return;
+      }
+      const updateProxy = clear.checked || replacement !== "";
+      if (updateProxy) proxy.dataset.submitted = "true";
       send({
         cmd: "save_network_policy",
         kill_switch_enabled: document.getElementById("chk-ks").checked,
         required_interface: document.getElementById("ks-iface").value,
-        proxy_url: document.getElementById("ks-proxy").value,
+        ...(updateProxy && { proxy_url: replacement }),
         disable_dht_on_proxy: document.getElementById("chk-dht").checked,
       });
+    };
     document.getElementById("btn-xdg-install").onclick = () => send({ cmd: "install_desktop_entry" });
     document.getElementById("btn-autostart-on").onclick = () => send({ cmd: "set_autostart", enabled: true });
     document.getElementById("btn-autostart-off").onclick = () => send({ cmd: "set_autostart", enabled: false });
   }
 
-  function renderTorrentModal() {
+  function renderTorrentModal(previous) {
     const modal = document.getElementById("modal-torrent");
+    const filesEl = document.getElementById("torrent-modal-files");
     const p = state.pending_torrent;
     if (!p) {
       modal.classList.add("hidden");
+      if (lastPendingHash !== null) {
+        filesEl.textContent = "";
+        pendingSelected.clear();
+      }
       lastPendingHash = null;
       return;
     }
-    if (lastPendingHash !== p.info_hash) {
-      lastPendingHash = p.info_hash;
-      pendingSelected = new Set(p.files.filter((f) => f.selected).map((f) => f.index));
-    }
-    modal.classList.remove("hidden");
-    document.getElementById("torrent-modal-title").textContent = p.name;
-    document.getElementById("torrent-modal-meta").textContent = `Info Hash: ${p.info_hash} · Full size: ${formatBytes(p.total_bytes)}`;
+    // The info hash fixes the file list. Select All and Select None omit the snapshot.
+    const samePreview = lastPendingHash === p.info_hash;
+    if (samePreview && previous) return;
 
     const updateSelectedSummary = () => {
       const selBytes = p.files
@@ -730,9 +934,21 @@
       document.getElementById("torrent-modal-selected").textContent =
         `Selected: ${pendingSelected.size} / ${p.files.length} files (${formatBytes(selBytes)} / ${formatBytes(p.total_bytes)})`;
     };
-    updateSelectedSummary();
+    if (samePreview) {
+      filesEl.querySelectorAll("[data-tfile]").forEach((cb) => {
+        cb.checked = pendingSelected.has(Number(cb.dataset.tfile));
+      });
+      updateSelectedSummary();
+      return;
+    }
 
-    const filesEl = document.getElementById("torrent-modal-files");
+    lastPendingHash = p.info_hash;
+    pendingSelected = new Set(p.files.filter((f) => f.selected).map((f) => f.index));
+    modal.classList.remove("hidden");
+    document.getElementById("torrent-modal-title").textContent = p.name;
+    document.getElementById("torrent-modal-meta").textContent = `Info Hash: ${p.info_hash} · Full size: ${formatBytes(p.total_bytes)}`;
+    updateSelectedSummary();
+    filesEl.scrollTop = 0;
     filesEl.innerHTML = p.files
       .map(
         (f) => `<div class="torrent-file-check">
@@ -792,6 +1008,21 @@
     document.getElementById("modal-remove").classList.add("hidden");
   }
 
+  function updateContextMenu() {
+    const menu = document.getElementById("context-menu");
+    if (menu.classList.contains("hidden")) return;
+    const dl = downloadsById.get(Number(menu.dataset.downloadId));
+    if (!dl) return closeContextMenu();
+    document.getElementById("ctx-resume").disabled = !["Paused", "Stopped", "Queued", "Failed"].includes(dl.status);
+    document.getElementById("ctx-pause").disabled = !["Downloading", "Checking", "Queued"].includes(dl.status);
+    document.getElementById("ctx-stop").disabled = !canStopDownload(dl);
+    for (const [attribute, value] of [["data-ctx-down", state.rate_limit_bps], ["data-ctx-up", state.upload_limit_bps], ["data-ctx-prio", dl.priority]]) {
+      menu.querySelectorAll(`[${attribute}]`).forEach((button) => {
+        button.classList.toggle("active", button.getAttribute(attribute) === String(value ?? ""));
+      });
+    }
+  }
+
   function closeContextMenu() {
     const menu = document.getElementById("context-menu");
     if (menu) menu.classList.add("hidden");
@@ -801,8 +1032,16 @@
     const raw = globalThis.prompt(`${label} limit in KB/s (0 or empty = unlimited):`, "");
     if (raw === null) return;
     const kbps = Number(raw.trim());
-    if (!Number.isFinite(kbps) || kbps < 0) return;
-    send({ cmd: cmdName, bytes_per_sec: kbps === 0 ? null : Math.round(kbps * 1024) });
+    if (kbps === 0) {
+      // Number("1e-999") also returns zero. Only a blank or explicit zero clears the cap.
+      const [significand] = raw.split(/e/i, 1);
+      if (/[1-9]/.test(significand)) return;
+      send({ cmd: cmdName, bytes_per_sec: null });
+      return;
+    }
+    const bytesPerSec = Math.round(kbps * 1024);
+    if (!Number.isSafeInteger(bytesPerSec) || bytesPerSec <= 0) return;
+    send({ cmd: cmdName, bytes_per_sec: bytesPerSec });
   }
 
   function openContextMenu(dl, x, y) {
@@ -880,6 +1119,7 @@
       ${copyItem}
       <button class="ctx-item danger" role="menuitem" id="ctx-remove">Remove...</button>`;
 
+    menu.dataset.downloadId = dl.id;
     menu.classList.remove("hidden");
     const rect = menu.getBoundingClientRect();
     const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
@@ -888,17 +1128,17 @@
     menu.style.top = `${top}px`;
 
     document.getElementById("ctx-resume").onclick = () => {
-      if (!canResume) return;
+      if (document.getElementById("ctx-resume").disabled) return;
       send({ cmd: "start", id: dl.id });
       closeContextMenu();
     };
     document.getElementById("ctx-pause").onclick = () => {
-      if (!canPause) return;
+      if (document.getElementById("ctx-pause").disabled) return;
       send({ cmd: "pause", id: dl.id });
       closeContextMenu();
     };
     document.getElementById("ctx-stop").onclick = () => {
-      if (!canStop) return;
+      if (document.getElementById("ctx-stop").disabled) return;
       send({ cmd: "stop", id: dl.id });
       closeContextMenu();
     };
@@ -962,20 +1202,33 @@
     };
   }
 
-  function renderArtworkPicker() {
+  function renderArtworkPicker(previous) {
     const modal = document.getElementById("modal-artwork");
     const picker = state?.artwork_picker;
+    const prior = previous?.artwork_picker;
+    const grid = document.getElementById("artwork-grid");
     if (!picker) {
       modal.classList.add("hidden");
+      if (prior) {
+        grid.textContent = "";
+        document.getElementById("artwork-query").value = "";
+        document.getElementById("artwork-category").value = "auto";
+      }
       return;
     }
-    modal.classList.remove("hidden");
-    const qInput = document.getElementById("artwork-query");
-    if (document.activeElement !== qInput) qInput.value = picker.query || "";
-    const catSelect = document.getElementById("artwork-category");
-    catSelect.value = picker.category || "auto";
+    // A response can arrive while the user is already drafting another search.
+    if (prior?.download_id !== picker.download_id) {
+      modal.classList.remove("hidden");
+      document.getElementById("artwork-query").value = picker.query || "";
+      document.getElementById("artwork-category").value = picker.category || "auto";
+    } else if (
+      prior.loading === picker.loading &&
+      JSON.stringify(prior.candidates) === JSON.stringify(picker.candidates)
+    ) {
+      return;
+    }
 
-    const grid = document.getElementById("artwork-grid");
+    grid.scrollTop = 0;
     if (picker.loading) {
       grid.innerHTML = `<div class="muted small">Searching TMDB, TVmaze, Steam &amp; Jikan...</div>`;
       return;
@@ -1006,7 +1259,14 @@
   }
 
   window.__biotorrentUpdate = function (next) {
+    const previous = state;
     state = next;
+    downloadsById.clear();
+    filesByDownload.clear();
+    for (const dl of state.downloads) {
+      downloadsById.set(dl.id, dl);
+      filesByDownload.set(dl.id, new Map((dl.files || []).map((file) => [file.index, file])));
+    }
     if (state.revealed_source_url && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(state.revealed_source_url).catch(() => {});
     }
@@ -1017,11 +1277,45 @@
     }
     document.getElementById("search-clear").classList.toggle("hidden", !(state.search_query || "").length);
     renderSidebar();
-    renderViews();
+    renderViews(previous);
     renderInspector();
-    renderTorrentModal();
-    renderArtworkPicker();
+    renderTorrentModal(previous);
+    renderArtworkPicker(previous);
     renderStatusBar();
+    updateContextMenu();
+  };
+
+  window.__biotorrentProgress = function (patch) {
+    if (!state) return send({ cmd: "get_state" });
+    const { downloads, file_updates, active_listen_port, ...metrics } = patch;
+    const previous = state;
+    state = { ...state, ...metrics, connection_config: { ...state.connection_config, active_listen_port } };
+    for (const update of downloads) {
+      const dl = downloadsById.get(update.id);
+      if (!dl) return send({ cmd: "get_state" });
+      // Card summaries intentionally omit unchanged file metadata.
+      const { files, ...summary } = update;
+      Object.assign(dl, summary);
+      const card = cards.get(dl.id);
+      if (card && !document.getElementById("view-downloads").classList.contains("hidden")) patchCard(card, dl);
+      if (inspected?.id === dl.id) patchInspector(document.getElementById("inspector-body"), dl);
+    }
+    for (const update of file_updates) {
+      const file = filesByDownload.get(update.download_id)?.get(update.index);
+      if (!file) return send({ cmd: "get_state" });
+      file.done_bytes = update.done_bytes;
+      file.progress_percent = update.progress_percent;
+      file.state = update.state;
+      const row = fileRows.get(update.index);
+      if (inspected?.id === update.download_id && row) patchFileRow(row, file);
+    }
+    if (inspected) renderInspectorMetrics(document.getElementById("inspector-body"), inspected);
+    renderSidebar();
+    updateBulkActionButtons();
+    if (state.active_section === "settings") renderSettingsView(previous);
+    if (state.active_section === "quota") renderQuotaView(previous);
+    renderStatusBar();
+    updateContextMenu();
   };
 
   function wireStaticControls() {
