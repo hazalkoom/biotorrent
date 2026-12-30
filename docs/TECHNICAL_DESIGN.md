@@ -162,6 +162,10 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 
 `Allow` and the absence of a match leave the user's limits in effect. `Limited` takes the lower of the saved and scheduled caps for each direction, treating a missing cap as unlimited. Edits update the saved preference and recalculate the effective cap. Leaving the window restores the latest saved limits. `Pause` suspends active transfers and prevents starts. The user resumes paused downloads manually once the restriction ends.
 
+The torrent adapter defines a minimum positive rate of 16,384 bytes/s. The locked `librqbit` engine requests up to 16 KiB per block and limits bursts to one second of traffic. Zero and missing caps mean unlimited. The desktop checks effective rates before assigning queue slots, when limits change, and again after session initialization. It pauses affected torrents and reports which rate is too low. HTTP keeps its effective cap. An enabled upload cap also applies while downloading, and only that direction matters after completion. A blocked seeder stops with the download still marked `Completed`.
+
+The desktop signals cancellation before publishing a rate that blocks a running torrent. Workers recheck cancellation after session initialization so a pause during startup exits cleanly and preserves any subsequent resume request.
+
 ## 7. HTTP engine design
 
 1. Parse and validate only `http`/`https` URLs in MVP.
