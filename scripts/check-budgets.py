@@ -45,6 +45,14 @@ SPAWN_RE = re.compile(r"\btokio::spawn\s*\(")
 UI_BOUNDARY_RE = re.compile(r"\b(?:reqwest|librqbit|sqlx)\b")
 APP_BOUNDARY_RE = re.compile(r"\bcrate::adapters\b")
 
+# suite.mjs discovers tests dynamically. A deleted module would otherwise
+# disappear silently while the remaining tests (including the extension) pass.
+REQUIRED_UI_FILES = (
+    "package.json", "package-lock.json", "suite.mjs", "harness.mjs",
+    "controls.test.mjs", "custom_speed.test.mjs", "lists.test.mjs", "modals.test.mjs",
+    "policy.test.mjs", "progress.test.mjs", "security.test.mjs", "status.test.mjs", "ticks.test.mjs",
+)
+
 
 def repo_root() -> Path:
     """Resolve repository root relative to this script."""
@@ -113,8 +121,23 @@ def scan_rust_file(path: Path, root: Path) -> list[str]:
     return violations
 
 
+def run_ui_check(root: Path) -> int:
+    """Require the DOM suite even before installing Node dependencies."""
+    missing = []
+    for name in REQUIRED_UI_FILES:
+        path = root / "tests/ui" / name
+        if not path.is_file() or not path.read_bytes().strip():
+            missing.append(path.relative_to(root).as_posix())
+    if missing:
+        for relative_path in missing:
+            print(f"FAIL [ui]: missing or empty DOM test file: {relative_path}", file=sys.stderr)
+        return 1
+    print("PASS [ui]: required WebView DOM test files present")
+    return 0
+
+
 def run_static_check(root: Path) -> int:
-    """Run static architecture & safety budget checks across src/."""
+    """Check runtime source boundaries and the presence of the DOM suite."""
     src_dir = root / "src"
     if not src_dir.is_dir():
         print("ERROR: src/ directory not found", file=sys.stderr)
@@ -130,7 +153,7 @@ def run_static_check(root: Path) -> int:
         return 1
 
     print(f"PASS [static]: scanned Rust runtime sources in {src_dir.relative_to(root)} (0 violations)")
-    return 0
+    return run_ui_check(root)
 
 
 def load_bench_payload(input_arg: str, root: Path) -> dict[str, object]:
@@ -216,10 +239,11 @@ def run_size_check(file_arg: str, max_mib: float, root: Path) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build CLI argument parser for static, bench, and size checks."""
+    """Build CLI argument parser for UI, static, bench and size checks."""
     parser = argparse.ArgumentParser(description="Enforce BioTorrent size, perf, and code budgets.")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("static", help="Check src/ for disallowed patterns and boundary leaks.")
+    sub.add_parser("ui", help="Check required WebView DOM test files.")
+    sub.add_parser("static", help="Check Rust source boundaries and required DOM test files.")
 
     bench_p = sub.add_parser("bench", help="Check benchmark JSON output against ns/op ceilings.")
     bench_p.add_argument("--input", default="-", help="JSON path inside repo or '-' for stdin.")
@@ -234,6 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = repo_root()
+    if args.command == "ui":
+        return run_ui_check(root)
     if args.command == "static":
         return run_static_check(root)
     if args.command == "bench":

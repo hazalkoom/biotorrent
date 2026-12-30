@@ -188,5 +188,51 @@ class CheckBudgetsBenchTests(unittest.TestCase):
             self.assertEqual(rc, 1)
 
 
+class CheckDomSuiteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "src").mkdir()
+        self.ui = self.root / "tests/ui"
+        self.ui.mkdir(parents=True)
+        for source in (SCRIPT_PATH.parents[1] / "tests/ui").iterdir():
+            if source.is_file():
+                (self.ui / source.name).write_bytes(source.read_bytes())
+
+    def check(self, expected: int, missing: str = "") -> None:
+        for command in ("ui", "static"):
+            with (
+                self.subTest(command=command),
+                patch.object(check_budgets, "repo_root", return_value=self.root),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(check_budgets.main([command]), expected)
+                if missing:
+                    self.assertIn(f"tests/ui/{missing}", stderr.getvalue())
+
+    def test_complete_suite_does_not_require_installed_dependencies(self) -> None:
+        self.check(0)
+
+    def test_each_required_module_is_checked_even_with_extension_tests_present(self) -> None:
+        for name in (
+            "package.json", "package-lock.json", "suite.mjs", "harness.mjs",
+            "status.test.mjs", "controls.test.mjs", "ticks.test.mjs", "lists.test.mjs",
+            "progress.test.mjs", "policy.test.mjs", "custom_speed.test.mjs", "modals.test.mjs",
+            "security.test.mjs",
+        ):
+            with self.subTest(name=name):
+                path = self.ui / name
+                original = path.read_bytes()
+                path.unlink()
+                self.check(1, name)
+                path.write_bytes(original)
+
+    def test_whitespace_only_module_fails(self) -> None:
+        (self.ui / "ticks.test.mjs").write_text(" \n", encoding="utf-8")
+        self.check(1, "ticks.test.mjs")
+
+
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

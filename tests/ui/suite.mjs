@@ -1,6 +1,11 @@
 import { readdirSync } from "node:fs";
+import { registeredTests } from "./harness.mjs";
 
 // Each case creates and closes its own window. Load shared DOM dependencies once.
-for (const filename of readdirSync(new URL(".", import.meta.url)).filter((name) => name.endsWith(".test.mjs")).sort()) {
+const modules = readdirSync(new URL(".", import.meta.url)).filter((name) => name.endsWith(".test.mjs"));
+if (!modules.length) throw new Error("No UI test modules found");
+for (const filename of modules.sort()) {
+  const before = registeredTests;
   await import(new URL(filename, import.meta.url));
+  if (registeredTests === before) throw new Error(filename + " registered no tests through harness.mjs");
 }

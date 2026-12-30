@@ -3,6 +3,7 @@
 
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,7 @@ npm() {
 python3() {
     echo "python3 $*" >&2
     case "${2:-}" in
+        ui) return "${UI:-0}" ;;
         static) return "${STATIC:-0}" ;;
         bench) return "${CHECK_BENCH:-0}" ;;
     esac
@@ -66,10 +68,18 @@ class DevScriptTests(unittest.TestCase):
 
     def test_ui_command_reports_success_and_preserves_failure(self):
         log = self.run_dev("ui", 0)
+        self.assertIn("check-budgets.py ui", log)
         self.assertIn("npm --prefix tests/ui test", log)
         self.assertNotIn("cargo", log)
         self.run_dev("ui", 23, NPM="23")
         self.run_dev("ui", 127, NPM="127")
+
+    def test_missing_ui_suite_stops_before_npm(self):
+        for command in ("ui", "all"):
+            with self.subTest(command=command):
+                log = self.run_dev(command, 26, UI="26")
+                self.assertNotIn("npm", log)
+                self.assertNotIn("cargo bench", log)
 
     def test_ui_failure_stops_all_before_documentation(self):
         log = self.run_dev("all", 24, NPM="24")
@@ -102,13 +112,53 @@ class DevScriptTests(unittest.TestCase):
         self.assertNotIn("cargo bench", log)
         self.assertNotIn("check-budgets.py bench", log)
 
-    def test_budgets_requires_both_sides_of_the_pipeline(self):
-        log = self.run_dev("budgets", 0)
-        self.assertIn("check-budgets.py static", log)
-        self.assertIn("cargo bench", log)
-        self.assertIn("check-budgets.py bench", log)
-        self.run_dev("budgets", 21, BENCH="21")
-        self.run_dev("budgets", 22, CHECK_BENCH="22")
+    def test_benchmark_commands_require_both_sides_of_the_pipeline(self):
+        for command in ("bench", "budgets", "all"):
+            with self.subTest(command=command):
+                log = self.run_dev(command, 0)
+                if command != "bench":
+                    self.assertIn("check-budgets.py static", log)
+                self.assertEqual(log.count("cargo bench --bench core_benchmarks --locked -- --json"), 1)
+                self.assertIn("check-budgets.py bench --input -", log)
+                self.run_dev(command, 21, BENCH="21")
+                self.run_dev(command, 22, CHECK_BENCH="22")
+
+
+@unittest.skipUnless(shutil.which("node"), "Requires Node.js")
+class DomDiscoveryTests(unittest.TestCase):
+    def test_suite_rejects_empty_discovery_and_modules_without_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copyfile(ROOT / "tests/ui/suite.mjs", root / "suite.mjs")
+            # Exercise the real discovery loop without jsdom or a browser.
+            (root / "harness.mjs").write_text(
+                'import { test as nodeTest } from "node:test";\n'
+                'export let registeredTests = 0;\n'
+                'export function test(body) { registeredTests += 1; nodeTest("case", body); }\n',
+                encoding="utf-8",
+            )
+
+            def run_suite():
+                return subprocess.run(
+                    [shutil.which("node"), "suite.mjs"], cwd=root, timeout=10,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                )
+
+            empty = run_suite()
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn("No UI test modules", empty.stdout)
+            case = 'import { test } from "./harness.mjs"; test(() => {});'
+            (root / "controls.test.mjs").write_text(case, encoding="utf-8")
+            self.assertEqual(run_suite().returncode, 0)
+            ticks = root / "ticks.test.mjs"
+            ticks.write_text("// no cases", encoding="utf-8")
+            missing = run_suite()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("ticks.test.mjs registered no tests", missing.stdout)
+            ticks.write_text(case.replace("{}", '{ throw new Error("tick failed"); }'), encoding="utf-8")
+            failed = run_suite()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("tick failed", failed.stdout)
 
 
 if __name__ == "__main__":
