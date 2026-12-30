@@ -48,6 +48,9 @@ use crate::ui::bridge::{
 use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
 
+mod live_updates;
+use live_updates::{ProgressDelivery, push_state};
+
 const MAX_SPEED_SAMPLES: usize = 40;
 const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SCHEDULE_PAUSE_MESSAGE: &str = "Transfers paused by active schedule.";
@@ -337,7 +340,8 @@ enum DesktopCommand {
     SaveNetworkPolicy {
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        // Omitted or null preserves the saved proxy. An empty string explicitly clears it.
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     },
     SaveConnectionConfig {
@@ -395,6 +399,8 @@ pub struct DesktopApp<S: DownloadStore> {
     torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
+    // First replaced sample per ID, released at the beginning of the next drain.
+    changed_file_progress: HashMap<DownloadId, Option<Vec<u64>>>,
     artwork_revisions: HashMap<DownloadId, u64>,
     artwork_picker: Option<ArtworkPicker>,
     last_error: Option<String>,
@@ -486,6 +492,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             torrent_files,
             torrent_telemetry: HashMap::new(),
             torrent_file_progress: HashMap::new(),
+            changed_file_progress: HashMap::new(),
             artwork_revisions: HashMap::new(),
             artwork_picker: None,
             last_error,
@@ -1114,51 +1121,14 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Builds the complete immutable [`DesktopSnapshot`] sent to the frontend.
     pub fn snapshot(&self) -> DesktopSnapshot {
-        let all = self.service.list_downloads();
-        let mut counts = compute_counts(all);
-        counts.seeding = all.iter().filter(|dl| self.is_seeding(dl)).count();
-        let query_lower = self.search_query.trim().to_ascii_lowercase();
-        let downloads: Vec<DesktopDownloadCardDto> = all
-            .iter()
-            .filter(|dl| {
-                if self.active_section == "seeding" {
-                    self.is_seeding(dl)
-                } else {
-                    section_matches(&self.active_section, dl.status())
-                }
-            })
-            .filter(|dl| {
-                query_lower.is_empty() || dl.name().to_ascii_lowercase().contains(&query_lower)
-            })
+        let metrics = self.live_metrics();
+        let downloads = self
+            .visible_downloads()
             .map(|dl| DesktopDownloadCardDto {
                 card: self.build_card_dto(dl),
                 is_seeding: self.is_seeding(dl),
             })
             .collect();
-
-        let total_download_bps: u64 = all.iter().map(Download::speed_bytes_per_sec).sum();
-        let (total_upload_bps, total_peers) = all
-            .iter()
-            .filter(|dl| dl.is_active() || self.is_seeding(dl))
-            .filter_map(|dl| self.torrent_telemetry.get(&dl.id()))
-            .fold((0u64, 0usize), |(up_acc, peers_acc), &(peers, up)| {
-                (up_acc.saturating_add(up), peers_acc.saturating_add(peers))
-            });
-        let quota_warning = match self.service.quota_status() {
-            QuotaStatus::Warning {
-                used_bytes,
-                limit_bytes,
-            }
-            | QuotaStatus::Exceeded {
-                used_bytes,
-                limit_bytes,
-            } => Some(format!(
-                "{} / {}",
-                format_bytes(used_bytes),
-                format_bytes(limit_bytes)
-            )),
-            QuotaStatus::Ok => None,
-        };
         let policy = self.service.network_policy();
         let qpolicy = self.service.quota_policy();
         let schedules = self
@@ -1184,13 +1154,13 @@ impl<S: DownloadStore> DesktopApp<S> {
             search_query: self.search_query.clone(),
             save_dir: self.save_dir.clone(),
             auto_fetch_artwork: self.auto_fetch_artwork,
-            counts,
-            total_download_bps,
-            total_upload_bps,
-            total_peers,
-            month_downloaded_bytes: self.service.quota().total_bytes(),
-            quota_warning,
-            speed_history: self.speed_history.iter().copied().collect(),
+            counts: metrics.counts,
+            total_download_bps: metrics.total_download_bps,
+            total_upload_bps: metrics.total_upload_bps,
+            total_peers: metrics.total_peers,
+            month_downloaded_bytes: metrics.month_downloaded_bytes,
+            quota_warning: metrics.quota_warning,
+            speed_history: metrics.speed_history,
             selected_id: self.selected_id.map(DownloadId::as_u64),
             last_error: self.last_error.clone(),
             status_message: self.status_message.clone(),
@@ -1611,6 +1581,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.torrent_files.remove(&id);
                 self.torrent_telemetry.remove(&id);
                 self.torrent_file_progress.remove(&id);
+                self.changed_file_progress.remove(&id);
                 if self
                     .artwork_picker
                     .as_ref()
@@ -2015,6 +1986,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn drain_transfer_events(&mut self) -> bool {
+        self.changed_file_progress.clear();
         // A worker finishing during this drain is reaped on the next tick. This
         // keeps events from its last run out of any subsequent run of the same ID.
         let finished: Vec<_> = self
@@ -2030,6 +2002,9 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             self.torrent_telemetry.insert(id, (peers, up_bps));
             if !file_progress.is_empty() {
+                self.changed_file_progress
+                    .entry(id)
+                    .or_insert_with(|| self.torrent_file_progress.remove(&id));
                 self.torrent_file_progress.insert(id, file_progress);
             }
             saw_event = true;
@@ -2174,13 +2149,13 @@ impl<S: DownloadStore> DesktopApp<S> {
         &mut self,
         kill_switch_enabled: bool,
         required_interface: String,
-        proxy_url: String,
+        proxy_url: Option<String>,
         disable_dht_on_proxy: bool,
     ) {
         let policy = NetworkPolicy {
             kill_switch_enabled,
             required_interface: Some(required_interface),
-            proxy_url: Some(proxy_url),
+            proxy_url: proxy_url.or_else(|| self.service.network_policy().proxy_url.clone()),
             disable_dht_on_proxy,
         };
         if let Err(err) = self.service.set_network_policy(policy) {
@@ -2634,43 +2609,38 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
         .build(&window)
         .map_err(|err| format!("failed to build WebView: {err}"))?;
 
-    let push_state = |app: &DesktopApp<S>, webview: &wry::WebView| {
-        let json = app.snapshot_json();
-        let script = format!("if(window.__biotorrentUpdate){{window.__biotorrentUpdate({json});}}");
-        let _ = webview.evaluate_script(&script);
-    };
+    let mut delivery = ProgressDelivery::default();
 
     let _web_context = web_context;
     event_loop.run(move |event, _, control_flow| {
         match event {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 app.handle_ipc_json(&msg);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
                 // Consume the one-shot source reveal so it is never re-sent on later ticks.
                 app.clear_revealed_source();
             }
             Event::UserEvent(UserEvent::FileDrop(path))
             | Event::UserEvent(UserEvent::BrowseResult(path)) => {
                 app.open_torrent_preview(&path);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
             }
             Event::UserEvent(UserEvent::ArtworkReady(id)) => {
                 app.bump_artwork_revision(id);
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
             }
             Event::UserEvent(UserEvent::ArtworkCandidatesReady(result)) => {
-                let changed = app.apply_artwork_candidates(result);
-                if changed {
-                    push_state(&app, &webview);
+                if app.apply_artwork_candidates(result) {
+                    push_state(&mut app, &webview, &mut delivery, true);
                 }
             }
             Event::UserEvent(UserEvent::LocalArtworkPicked { request, path })
                 if app.apply_local_artwork(&request, &path) =>
             {
-                push_state(&app, &webview);
+                push_state(&mut app, &webview, &mut delivery, true);
             }
-            Event::MainEventsCleared if app.tick_background() => {
-                push_state(&app, &webview);
+            Event::MainEventsCleared if app.tick_background() || delivery.retry => {
+                push_state(&mut app, &webview, &mut delivery, false);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -2683,7 +2653,11 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             }
             _ => {}
         }
-        *control_flow = app.event_loop_control_flow();
+        *control_flow = if delivery.retry {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
+        } else {
+            app.event_loop_control_flow()
+        };
     });
 }
 
@@ -3183,7 +3157,7 @@ mod tests {
         app.apply_network_policy(
             true,
             String::from("wg0"),
-            String::from("http://127.0.0.1:8080"),
+            Some(String::from("http://127.0.0.1:8080")),
             true,
         );
         assert!(app.service.network_policy().kill_switch_enabled);
@@ -3380,6 +3354,38 @@ mod tests {
         }
     }
 
+    fn app_with_proxy() -> DesktopApp<InMemoryStore> {
+        let mut service = AppService::new(InMemoryStore::new());
+        service
+            .set_network_policy(NetworkPolicy {
+                proxy_url: Some(String::from("http://127.0.0.1:8080")),
+                ..NetworkPolicy::default()
+            })
+            .expect("valid proxy");
+        DesktopApp::new(service)
+    }
+
+    #[test]
+    fn save_network_policy_preserves_proxy_when_omitted_or_null() {
+        let mut app = app_with_proxy();
+        for (command, interface) in [
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg0","disable_dht_on_proxy":true}"#,
+                "wg0",
+            ),
+            (
+                r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"wg1","proxy_url":null,"disable_dht_on_proxy":true}"#,
+                "wg1",
+            ),
+        ] {
+            app.handle_ipc_json(command);
+            assert_eq!(app.last_error, None);
+            let policy = app.service.network_policy();
+            assert_eq!(policy.required_interface.as_deref(), Some(interface));
+            assert_eq!(policy.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+        }
+    }
+
     #[test]
     fn artwork_search_stays_closed_after_late_results() {
         let mut app = artwork_app();
@@ -3562,6 +3568,45 @@ mod tests {
     }
 
     #[test]
+    fn save_network_policy_replaces_and_explicitly_clears_proxy() {
+        let mut app = app_with_proxy();
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"  http://127.0.0.1:9090  ","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(
+            app.service.network_policy().proxy_url.as_deref(),
+            Some("http://127.0.0.1:9090")
+        );
+        app.handle_ipc_json(
+            r#"{"cmd":"save_network_policy","kill_switch_enabled":false,"required_interface":"","proxy_url":"","disable_dht_on_proxy":true}"#,
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(app.service.network_policy().proxy_url, None);
+    }
+
+    #[test]
+    fn save_network_policy_rejects_invalid_proxy_replacements_atomically() {
+        let mut app = app_with_proxy();
+        let original = app.service.network_policy().clone();
+        for proxy in [
+            "ftp://127.0.0.1:21",
+            "http://user:pass@127.0.0.1:8080",
+            "socks5://***:***@127.0.0.1:1080",
+        ] {
+            app.handle_ipc_json(&format!(
+                r#"{{"cmd":"save_network_policy","kill_switch_enabled":true,"required_interface":"wg0","proxy_url":"{proxy}","disable_dht_on_proxy":true}}"#
+            ));
+            assert!(
+                app.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("proxy"))
+            );
+            assert_eq!(app.service.network_policy(), &original);
+        }
+    }
+
+    #[test]
     fn save_network_policy_preserves_live_tmdb_token_on_artwork_resolver() {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.handle_ipc_json(r#"{"cmd":"save_tmdb_token","token":"synthetic-tmdb-token"}"#);
@@ -3735,7 +3780,7 @@ mod tests {
         app.apply_network_policy(
             false,
             String::new(),
-            String::from("socks5h://127.0.0.1:1080"),
+            Some(String::from("socks5h://127.0.0.1:1080")),
             true,
         );
         assert!(app.torrent_adapter_stale);

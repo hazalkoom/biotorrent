@@ -28,3 +28,6 @@ Thumbs.db
 /tests/snapshots/received/
 __pycache__/
 *.py[cod]
+
+# Test-only WebView DOM dependencies
+/tests/ui/node_modules/

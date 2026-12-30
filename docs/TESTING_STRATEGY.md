@@ -33,12 +33,18 @@ Use temporary directories and local-only fixtures:
 
 ### GUI component tests
 
-Use `UiBridge` / `DesktopApp` IPC snapshot tests and `node --check` to verify accessible labels and user interactions:
-- Adding a URL/torrent.
-- Changing tabs/screens.
-- Pause/resume/remove confirmation.
-- Settings and quota controls.
-- Keyboard navigation and theme behavior.
+The DOM suite has a 60-second aggregate deadline, including dependency loading, and a shared 15-second timeout for each case. Each case creates and closes its own window. The aggregate allowance covers filesystem startup latency while preserving the individual case limit.
+
+Rust tests cover `DesktopApp` snapshots and command handling. The `node:test` suite in `tests/ui/` checks rendered content and the commands that user actions send. Run it from the repository root using the [development instructions](../README.md#development--testing).
+
+Each test opens `assets/ui/index.html` in jsdom and executes the bundled `assets/ui/app.js`. The harness feeds synthetic desktop snapshots to `window.__biotorrentUpdate` and records commands sent through `window.ipc.postMessage`. Deliver successive snapshots synchronously to simulate the desktop's 200 ms updates without sleeps or real transfers.
+
+- Check the card and inspector together when a transfer changes state. Checking shows checksum progress and disables Stop. Seeding shows only the upload rate. Finished hides transfer rates and ETA.
+- Exercise bulk actions, removal confirmation, the context menu, keyboard shortcuts, torrent file selection and the artwork picker. Assert the target ID and payload for each command and check that disabled actions send nothing.
+- Advance progress while editing Settings, Quota, search and open dialogs. Verify that focus, text selection, unsaved choices and file list scroll positions survive.
+- Check that saving an unrelated network setting omits the proxy URL. Only a valid replacement or an explicit clear should send a proxy value. A display mask must never be submitted.
+
+Use native smoke tests for visual layout, real scrolling, accessible labels, platform shortcuts and theme behavior.
 
 Use visual snapshots for stable high-value layouts only. Review every changed snapshot; never update snapshots blindly just to make tests pass.
 
@@ -98,7 +104,8 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 - `cargo test` initially; `cargo-nextest` for faster/reliable orchestration when the test suite grows. Nextest does not run doctests; run `cargo test --doc` separately.
 - `tempfile` for isolated filesystem tests.
 - `proptest` for properties.
-- `UiBridge` / `DesktopApp` IPC tests for WebView (`tao` + `wry`) interaction and state snapshots.
+- `DesktopApp` IPC tests for command handling and state snapshots.
+- `bash scripts/dev.sh ui` for DOM tests. The combined `bash scripts/dev.sh all` check runs them too.
 - `cargo-llvm-cov` for coverage reports.
 - `cargo-mutants` for mutation testing of high-risk pure logic.
 - `cargo-fuzz` for parser and boundary fuzzing on supported Unix-like CI/nightly jobs.
@@ -107,3 +114,40 @@ Use Criterion for isolated algorithms and scripted end-to-end measurements for a
 ## 6. Merge gates
 
 At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs build, dependency/security checks. Feature PRs affecting platform code must compile/test on both Linux and Windows. Release candidates must pass cross-platform smoke tests and manual review of file association, tray, notifications, installer/uninstaller and browser native messaging where included.
+
+### Executed tests and coverage publication
+
+CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in `tests/cli_smoke.rs` uses isolated per-process profile directories, closed stdin, bounded output and a ten-second process deadline. It exercises summary and manifest modes, invalid CLI input and native messaging across separate invocations. It does not open a desktop window or prove coexistence with a live desktop process.
+
+The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
+
+The LLVM job also runs all discovered Python script tests with coverage.py 7.18.1, a test-only Apache-2.0 tool. Subprocess collection and combination include CLI tests that execute Python in child processes. Copied shell fixtures and PowerShell are exercised by their existing tests and platform gates, and are outside the Python and JavaScript coverage measurements. Stable Rust documentation tests execute in the workspace test jobs and are outside the LLVM line report.
+
+The same LLVM job downloads the JavaScript report and uploads the three LCOV reports together to Codecov using GitHub OIDC. Only that job has `id-token: write` permission. No upload secret is committed. Missing reports, missing executed production sources and uploader errors fail the job. The existing Rust 50% line floor remains enforced. Codecov tracks the combined project baseline with a one-percentage-point tolerance and a 60% changed-line target. The initial project comparison requires a successful default-branch upload. All referenced actions are pinned to immutable commits.
+
+Run the additional local checks from the repository root.
+
+```bash
+mkdir -p coverage
+python3 -m venv /tmp/biotorrent-coverage
+/tmp/biotorrent-coverage/bin/python -m pip install coverage==7.18.1
+/tmp/biotorrent-coverage/bin/python -m coverage erase
+/tmp/biotorrent-coverage/bin/python -m coverage run -m unittest discover -s scripts -p 'test_*.py'
+/tmp/biotorrent-coverage/bin/python -m coverage combine
+/tmp/biotorrent-coverage/bin/python -m coverage lcov
+npm --prefix tests/ui ci --ignore-scripts
+npm --prefix tests/ui run coverage
+python3 scripts/check_coverage.py coverage/python.lcov coverage/javascript.lcov \
+  --require-source scripts/agent-context.py --require-source assets/ui/app.js \
+  --require-source browser-extension/src/background.js
+```
+
+The [December 30 coverage audit](TEST_COVERAGE_AUDIT.md) records the added cases and the remaining issue-linked gaps. Coverage percentages describe measured execution and do not establish correctness, security or complete real-user lifecycle coverage.
+
+### WebView progress regressions
+
+Install the locked development-only DOM packages with `npm --prefix tests/ui ci --ignore-scripts` and run `npm --prefix tests/ui test`. The node:test suite executes the embedded frontend against jsdom with external resource loading disabled. Repeated full snapshots and compact progress patches exercise drafts, focus, cursor selection, file scrolling, stable controls, proxy saves, listener transitions and one-shot clipboard behavior. The tests use synthetic data and close each window after execution. A single suite entry discovers test modules and loads shared DOM dependencies once, avoiding repeated startup on slow filesystems while preserving the 15-second timeout. Custom speed validation uses the same DOM harness for both download and upload commands, retaining the 40 input/command cases introduced in #96. jsdom does not verify native WebView layout, OS focus behavior or real network transfers.
+
+Rust tests in `ui::gui::live_updates` compare compact metrics with full snapshots, coalesce sparse file samples, exercise terminal and visibility changes, and force delivery failure and recovery. The baseline retains scalar metadata and a single replaced progress vector per sampled torrent during a drain. Local checks run one build job with 4 GiB RAM, 256 MiB swap and 96 tasks. The DOM and script checks run with 1 GiB RAM, no swap and 64 tasks. These are local investigation limits, not application requirements.
+
+Run `cargo bench --locked --bench core_benchmarks -- --json` and feed its JSON into `python3 scripts/check-budgets.py bench --input <file>`. The full desktop snapshot workload covers 512 file entries. The provisional 2 ms ceiling needs continued CI calibration. Linux and Windows native smoke tests must still check focus, menus, file scrolling, clipboard handling and graphics during a local synthetic transfer.

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::os::{
     LaunchIntent, install_linux_desktop_entry, parse_launch_intent, render_windows_reg_file,
     set_linux_autostart,
@@ -9,6 +10,7 @@ use rustorrent::adapters::os::{
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::AppService;
 use rustorrent::domain::DownloadKind;
+use rustorrent::ui::gui::DesktopApp;
 
 fn temp_os_dir(label: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -54,6 +56,33 @@ fn windows_reg_script_registers_torrent_and_magnet_under_hkcu() {
     assert!(reg.contains(r"[HKEY_CURRENT_USER\Software\Classes\.torrent]"));
     assert!(reg.contains(r"[HKEY_CURRENT_USER\Software\Classes\magnet]"));
     assert!(reg.contains(r"C:\\Users\\Dev\\rustorrent\\rustorrent.exe"));
+}
+
+#[test]
+fn file_uri_launch_opens_the_local_preview_without_starting_a_transfer() {
+    let dir = temp_os_dir("file_uri");
+    std::fs::create_dir_all(&dir).expect("create temporary directory");
+    let file = dir.join("My Test #1.torrent");
+    std::fs::write(
+        &file,
+        b"d4:infod6:lengthi1e4:name8:demo.txt12:piece lengthi16384e6:pieces20:01234567890123456789ee",
+    )
+    .expect("write synthetic torrent");
+
+    let uri = url::Url::from_file_path(&file).expect("absolute file path");
+    let Some(LaunchIntent::OpenTorrentFile(path)) = parse_launch_intent(uri.as_str()) else {
+        panic!("expected a local torrent launch");
+    };
+    let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+    app.open_torrent_preview(&path);
+    let snapshot = app.snapshot();
+    app.shutdown();
+    std::fs::remove_dir_all(&dir).expect("remove temporary torrent");
+
+    let preview = snapshot.pending_torrent.expect("file preview");
+    assert_eq!(Path::new(&preview.path), file);
+    assert_eq!(preview.name, "demo.txt");
+    assert!(snapshot.downloads.is_empty());
 }
 
 #[test]
