@@ -255,6 +255,9 @@ pub struct Download {
     bytes_total: Option<u64>,
     speed_bytes_per_sec: u64,
     last_error: Option<String>,
+    // Desktop HTTP owns one partial until promotion replaces it with the exact final path.
+    http_output: Option<PathBuf>,
+    http_file_identity: Option<String>,
 }
 
 impl Download {
@@ -287,6 +290,8 @@ impl Download {
             bytes_total: None,
             speed_bytes_per_sec: 0,
             last_error: None,
+            http_output: None,
+            http_file_identity: None,
         })
     }
 
@@ -334,6 +339,8 @@ impl Download {
             bytes_total: None,
             speed_bytes_per_sec: 0,
             last_error: None,
+            http_output: None,
+            http_file_identity: None,
         })
     }
 
@@ -391,6 +398,8 @@ impl Download {
             bytes_total: None,
             speed_bytes_per_sec: 0,
             last_error: None,
+            http_output: None,
+            http_file_identity: None,
         })
     }
 
@@ -456,6 +465,8 @@ impl Download {
             bytes_total: None,
             speed_bytes_per_sec: 0,
             last_error: None,
+            http_output: None,
+            http_file_identity: None,
         })
     }
 
@@ -486,7 +497,53 @@ impl Download {
             bytes_total,
             speed_bytes_per_sec: 0,
             last_error,
+            http_output: None,
+            http_file_identity: None,
         }
+    }
+
+    /// The recorded partial or completed HTTP file. Never infer it from a display name.
+    pub(crate) fn http_output(&self) -> Option<&Path> {
+        self.http_output.as_deref()
+    }
+
+    /// A missing path is a legacy or new task. A recorded partial must belong to this task.
+    pub(crate) fn has_invalid_saved_partial(&self) -> bool {
+        self.kind == DownloadKind::Http
+            && self.status != DownloadStatus::Completed
+            && self.http_output.is_some()
+            && !self.has_valid_http_partial()
+    }
+
+    /// Only the desktop's task-specific partial can be opened for resume or sidecar cleanup.
+    pub(crate) fn has_valid_http_partial(&self) -> bool {
+        self.http_output()
+            .filter(|p| p.is_absolute())
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| name.strip_prefix(&format!(".biotorrent-{}-", self.id.as_u64())))
+            .and_then(|tail| tail.strip_suffix(".part"))
+            .is_some_and(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Opaque metadata for checking that a completed output has not been replaced.
+    pub(crate) fn http_file_identity(&self) -> Option<&str> {
+        self.http_file_identity.as_deref()
+    }
+
+    pub(crate) fn set_http_output(&mut self, path: PathBuf, identity: Option<String>) {
+        if self.kind == DownloadKind::Http {
+            self.http_output = Some(path);
+            self.http_file_identity = identity;
+        }
+    }
+
+    /// A legacy task without a recorded partial cannot reuse progress from its old file.
+    pub(crate) fn begin_http_output(&mut self, part: PathBuf) {
+        self.set_http_output(part, None);
+        self.bytes_done = 0;
+        self.bytes_total = None;
+        self.speed_bytes_per_sec = 0;
     }
 
     /// Returns the task's unique local identifier.
@@ -581,6 +638,14 @@ impl Download {
         self.speed_bytes_per_sec = speed_bytes_per_sec;
     }
 
+    /// Records a known HTTP response length in bytes without changing progress or status.
+    /// Missing lengths preserve the last known total. Torrent sizes come from file selection.
+    pub(crate) fn record_http_total(&mut self, expected_total: Option<u64>) {
+        if self.kind == DownloadKind::Http && expected_total.is_some() {
+            self.bytes_total = expected_total;
+        }
+    }
+
     /// Records flushed bytes when a worker transitions to or confirms [`DownloadStatus::Paused`].
     ///
     /// Returns `false` and leaves the task untouched if it is `Queued`, `Stopped`, `Completed`,
@@ -592,6 +657,15 @@ impl Download {
         self.bytes_done = bytes_done;
         self.speed_bytes_per_sec = 0;
         self.status = DownloadStatus::Paused;
+        true
+    }
+
+    /// A cancelled worker may finish flushing after the user has already queued a restart.
+    pub(crate) fn acknowledge_requeued_pause(&mut self, bytes_done: u64) -> bool {
+        if self.status != DownloadStatus::Queued {
+            return false;
+        }
+        self.bytes_done = bytes_done;
         true
     }
 
@@ -672,6 +746,18 @@ impl Download {
                 to: DownloadStatus::Downloading,
             }),
         }
+    }
+
+    /// Returns a paused download to the queue, keeping its progress and priority.
+    pub(crate) fn requeue(&mut self) -> Result<(), DomainError> {
+        if self.status != DownloadStatus::Paused {
+            return Err(DomainError::InvalidTransition {
+                from: self.status,
+                to: DownloadStatus::Queued,
+            });
+        }
+        self.status = DownloadStatus::Queued;
+        Ok(())
     }
 
     /// Transitions the task into [`DownloadStatus::Paused`].
@@ -886,6 +972,58 @@ pub fn finalize_part_file_no_overwrite(
     save_dir: &Path,
     filename: &str,
 ) -> Result<PathBuf, String> {
+    promote_part_file(part_path, save_dir, filename).map(|file| file.path)
+}
+
+pub(crate) struct PromotedFile {
+    pub path: PathBuf,
+    // Promotion can succeed on a filesystem without usable timestamps. The worker
+    // must still report completion, but later deletion needs a verified identity.
+    pub metadata: Option<std::fs::Metadata>,
+}
+
+// Some volumes do not support hard links. Exclusive creation keeps collision handling
+// identical to the link path, including when another download wins the same name.
+fn copy_part_file(part_path: &Path, candidate: PathBuf) -> Result<Option<PromotedFile>, String> {
+    let mut src =
+        std::fs::File::open(part_path).map_err(|e| format!("failed to open .part file: {e}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let mut dst = match options.open(&candidate) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(format!("failed to finalize file: {e}")),
+    };
+    std::io::copy(&mut src, &mut dst).map_err(|e| format!("failed to copy .part file: {e}"))?;
+    #[cfg(windows)]
+    let metadata = {
+        // Windows may only publish the last-write time after the writer closes.
+        // Pin the same file for inspection while the writer still prevents renames.
+        let reader = std::fs::File::open(&candidate).ok();
+        drop(dst);
+        reader.and_then(|file| file.metadata().ok())
+    };
+    #[cfg(not(windows))]
+    let metadata = dst.metadata().ok();
+    drop(src);
+    let _ = std::fs::remove_file(part_path);
+    Ok(Some(PromotedFile {
+        path: candidate,
+        metadata,
+    }))
+}
+
+pub(crate) fn promote_part_file(
+    part_path: &Path,
+    save_dir: &Path,
+    filename: &str,
+) -> Result<PromotedFile, String> {
     let safe = sanitize_filename(filename);
     let path = Path::new(&safe);
     let stem = path
@@ -894,51 +1032,37 @@ pub fn finalize_part_file_no_overwrite(
         .unwrap_or("download");
     let ext = path.extension().and_then(std::ffi::OsStr::to_str);
 
-    let try_link_or_copy = |candidate: &Path| -> Result<bool, String> {
-        match std::fs::hard_link(part_path, candidate) {
+    let try_link_or_copy = |candidate: PathBuf| -> Result<Option<PromotedFile>, String> {
+        match std::fs::hard_link(part_path, &candidate) {
             Ok(()) => {
+                // The partial is still our link to the file even if the user moves the
+                // new destination before the desktop consumes the completion event.
+                let metadata = std::fs::symlink_metadata(part_path).ok();
                 let _ = std::fs::remove_file(part_path);
-                Ok(true)
+                Ok(Some(PromotedFile {
+                    path: candidate,
+                    metadata,
+                }))
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(_) => {
-                // Fallback for filesystems without hard-link support (e.g. some FAT/network mounts).
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(candidate)
-                {
-                    Ok(mut dst) => {
-                        let mut src = std::fs::File::open(part_path)
-                            .map_err(|e| format!("failed to open .part file: {e}"))?;
-                        std::io::copy(&mut src, &mut dst)
-                            .map_err(|e| format!("failed to copy .part file: {e}"))?;
-                        drop(dst);
-                        drop(src);
-                        let _ = std::fs::remove_file(part_path);
-                        Ok(true)
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-                    Err(e) => Err(format!("failed to finalize file: {e}")),
-                }
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(_) => copy_part_file(part_path, candidate),
         }
     };
 
     let first = save_dir.join(&safe);
-    if try_link_or_copy(&first)? {
-        return Ok(first);
+    if let Some(file) = try_link_or_copy(first)? {
+        return Ok(file);
     }
     for n in 1..=9999u32 {
         let candidate = save_dir.join(candidate_name(stem, ext, n));
-        if try_link_or_copy(&candidate)? {
-            return Ok(candidate);
+        if let Some(file) = try_link_or_copy(candidate)? {
+            return Ok(file);
         }
     }
     for attempt in 1..=1000u64 {
         let candidate = save_dir.join(fallback_candidate_name(stem, ext, attempt));
-        if try_link_or_copy(&candidate)? {
-            return Ok(candidate);
+        if let Some(file) = try_link_or_copy(candidate)? {
+            return Ok(file);
         }
     }
     Err(String::from(
@@ -1058,6 +1182,25 @@ mod tests {
             Download::new(DownloadId::new(1), "   ", DownloadKind::Torrent),
             Err(DomainError::EmptyName)
         );
+    }
+
+    #[test]
+    fn requeue_accepts_only_paused_downloads_and_preserves_progress() {
+        let mut dl = Download::new(DownloadId::new(1), "first", DownloadKind::Http).expect("add");
+        assert!(dl.requeue().is_err());
+        dl.start().expect("start");
+        dl.set_priority(Priority::High);
+        dl.update_progress(2, Some(8), 1);
+        assert!(dl.requeue().is_err());
+        dl.pause().expect("pause");
+        dl.requeue().expect("requeue");
+        assert_eq!(dl.status(), DownloadStatus::Queued);
+        assert_eq!(dl.bytes_done(), 2);
+        assert_eq!(dl.bytes_total(), Some(8));
+        assert_eq!(dl.priority(), Priority::High);
+        dl.stop().expect("stop");
+        assert!(dl.requeue().is_err());
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
     }
 
     #[test]
@@ -1432,6 +1575,39 @@ mod tests {
         )
         .expect("valid url");
         assert_eq!(dl_override.name(), "Custom%20Name.bin");
+    }
+
+    #[test]
+    fn copy_part_file_records_the_closed_destination_and_preserves_collisions() {
+        let dir = std::env::temp_dir().join(format!("biotorrent-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh directory");
+        let part = dir.join("file.part");
+        let existing = dir.join("file");
+        let destination = dir.join("file (1)");
+        assert!(copy_part_file(&part, destination.clone()).is_err());
+        assert!(!destination.exists());
+        std::fs::write(&existing, b"old").expect("existing file");
+        std::fs::write(&part, b"new").expect("partial");
+        assert!(
+            copy_part_file(&part, existing.clone())
+                .expect("collision")
+                .is_none()
+        );
+        assert_eq!(std::fs::read(existing).expect("original"), b"old");
+        let promoted = copy_part_file(&part, destination.clone())
+            .expect("copy")
+            .expect("new file");
+        assert_eq!(promoted.path, destination);
+        assert!(!part.exists());
+        let saved = promoted.metadata.expect("captured metadata");
+        let closed = std::fs::metadata(&destination).expect("closed file");
+        assert_eq!(saved.len(), 3);
+        assert_eq!(
+            saved.modified().expect("saved time"),
+            closed.modified().expect("closed time")
+        );
+        assert_eq!(std::fs::read(destination).expect("copy"), b"new");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]
