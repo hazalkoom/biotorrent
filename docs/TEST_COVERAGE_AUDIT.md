@@ -1,0 +1,49 @@
+# Test coverage audit
+
+This audit compares the open GitHub issues with main commit `caab36ff` on December 30, 2026. The test-focused change preserves application behavior, persistence formats, adapters and runtime dependencies. Pending bug-fix PRs remain separate.
+
+## Added automated coverage
+
+| Boundary | Successful and boundary behavior | Failure and recovery behavior |
+| --- | --- | --- |
+| Compiled CLI | Summary and exact browser manifests without profile writes, clean native EOF, one framed response | Invalid arguments and torrent bytes, oversized and truncated frames, separate invocations retaining queued tasks and increasing IDs |
+| Native messaging I/O | Short reads and writes, interrupted reads, adjacent frame boundaries, one flush | Truncated header/body, invalid JSON and request schema, injected read/header-write/body-write/flush failures, oversized response rejected before output |
+| Remote API | Valid control transitions between queued, downloading, paused and stopped states | Read-only tokens cannot start/pause/stop existing tasks, absent IDs return 404, repeated transitions return 409 without changing state |
+| HTTP adapter | Last-Modified resume, ETag precedence, exact output bytes, empty and unknown-length downloads | Missing/malformed/wrong-start Content-Range preserves existing partial bytes, 408/429/503 retries stop after the configured attempt count |
+| SQLite | Every persisted status and byte count survives the appropriate recovery rule | Only interrupted states recover to paused, a second reopen adds no recovery events, invalid kind/status/priority values fail explicitly |
+| Browser extension | Both API names, installation/startup menu registration, exact versioned native payloads | Unsupported input and unrelated clicks send nothing, callback and promise failures and synchronous throws are contained |
+| Frontend DOM | Download names, torrent paths and artwork strings remain exact literal text/attribute values | Markup cannot inject tested elements/attributes, unknown compact updates request a fresh snapshot and later valid updates preserve controls |
+| Performance gate | Every one of the 12 benchmark ceilings accepts its exact boundary | Missing/over-budget metrics, malformed schema, non-finite/negative values and escaping paths fail |
+| Coverage gate | Multiple LCOV records and platform path separators, inclusive percentage floor | Empty/missing/incomplete reports, invalid counters, counters preceding a source and absent/unexecuted required sources fail |
+
+HTTP fixtures listen only on loopback, bound requests and header sizes, and stop their tasks on cleanup. Payloads are synthetic. Binary fixtures set HOME, USERPROFILE, XDG_DATA_HOME, XDG_CONFIG_HOME, APPDATA and LOCALAPPDATA on the child command only. They leave the real user profile unchanged.
+
+## Performance correction
+
+The native messaging benchmark previously encoded a response and passed it to the request decoder. That decode failed, and its Result was ignored. The corrected workload validates a request frame and decoded response before timing, checks successful dispatch during timing, and uses a fresh one-task in-memory store per sample. The existing ceiling remains subject to the same benchmark gate. Measurements from the two implementations describe different workloads.
+
+The snapshot benchmark measures serialization of four prebuilt torrent DTOs containing 512 file entries. It does not measure DesktopApp snapshot construction or establish asymptotic scaling behavior.
+
+## Remaining issue-linked gaps
+
+| Open issue | Remaining work |
+| --- | --- |
+| #61 and #66 | Concurrent live desktop/secondary CLI/native-host ownership, handoff and state visibility, crash recovery while another process remains active, full native-window lifecycle gates |
+| #63 and #66 | Managed torrent metadata after source deletion, resolved magnet file lists and verified-piece restart behavior |
+| #64 | Real desktop snapshot construction at scale, UI IPC command round trips, SQLite WAL batches, selective storage positional I/O and artwork hot-path benchmarks |
+| #65 | Full cross-process lifecycle enforcement and the remaining governance/template requirements |
+| #68 through #91 with open fix PRs | Their issue-specific regressions remain on the corresponding branches and require independent integration and verification |
+
+These issues remain open. The new tests provide additional coverage for supported behavior and do not claim those acceptance criteria are complete.
+
+## Measurement limits
+
+Rust, Python and JavaScript report production-source line coverage. Python additionally collects branches and subprocess execution. Shell and PowerShell execution, native WebView layout/focus, real browser installation and a live desktop alongside auxiliary processes need their own platform-specific evidence. jsdom assertions establish DOM text and attribute behavior for the tested payloads. They do not establish arbitrary-script, URL-scheme or native browser security.
+
+The Python PDF-guide generator remains untested. Coverage reports include its unexecuted lines. Existing dependency/advisory and CodeQL jobs continue unchanged. Coverage instrumentation and the Codecov client run only during development/CI.
+
+Local builds run one compiler job under a 4 GiB memory cap. These investigation settings protect the development host and do not change application limits.
+
+## Test harness execution review
+
+Sonar rule S1523 reports the VM compilation used by the DOM harness. The source is the fixed repository-relative assets/ui/app.js file and is evaluated inside jsdom's isolated context with resource loading disabled. User input, downloaded metadata and test payloads never become script source. The existing tests require executing that bundled application to observe its behavior. A single-line NOSONAR annotation records this reviewed test-only case. It does not apply to production code or the other tests. It does not establish that Node VM is a sandbox for untrusted code.

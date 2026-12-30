@@ -9,11 +9,13 @@ use std::io::Cursor;
 use std::time::Instant;
 
 use rustorrent::adapters::InMemoryStore;
-use rustorrent::adapters::browser::{NativeRequest, handle_request, read_frame, write_frame};
+use rustorrent::adapters::browser::{
+    NativeRequest, NativeResponse, handle_request, read_frame, write_frame,
+};
 use rustorrent::adapters::http::parse_content_range_start;
 use rustorrent::adapters::torrent::inspect_torrent_bytes;
 use rustorrent::application::AppService;
-use rustorrent::domain::media_title::parse_media_title;
+use rustorrent::domain::media_title::{MediaCategory, parse_media_title};
 use rustorrent::domain::network::{
     NetworkInterfaceInfo, NetworkPolicy, evaluate_kill_switch, is_vpn_interface_name,
 };
@@ -23,6 +25,11 @@ use rustorrent::domain::schedule::{
 };
 use rustorrent::domain::{
     DownloadKind, TorrentFileEntry, plan_http_segments, sanitize_filename, summarize_torrent_files,
+};
+use rustorrent::ui::bridge::{DownloadCardDto, NetworkPolicyDto, SectionCountsDto, TorrentFileDto};
+use rustorrent::ui::gui::{
+    ConnectionConfigDto, DesktopDownloadCardDto, DesktopSnapshot, InterfaceViewDto, OsPathsViewDto,
+    ScheduleViewDto,
 };
 use rustorrent::ui::render_summary;
 
@@ -121,9 +128,121 @@ fn synthetic_multifile_torrent() -> Vec<u8> {
     root
 }
 
+// Build the wire DTO directly so the benchmark never starts a desktop runtime,
+// resolves local paths or probes the host's network interfaces.
+fn synthetic_desktop_snapshot() -> DesktopSnapshot {
+    const MIB: u64 = 1024 * 1024;
+    let downloads = (1..=4)
+        .map(|id| DesktopDownloadCardDto {
+            is_seeding: false,
+            card: DownloadCardDto {
+                id,
+                name: format!("Sample archive {id}"),
+                kind: "Torrent".into(),
+                status: "Downloading".into(),
+                bytes_done: 512 * MIB,
+                bytes_total: Some(1024 * MIB),
+                selected_bytes: Some(1024 * MIB),
+                full_bytes: Some(1024 * MIB),
+                progress_percent: 50.0,
+                speed_bps: MIB,
+                upload_bps: 0,
+                peers: 8,
+                eta_label: "8m 32s".into(),
+                size_label: "512 MiB / 1 GiB".into(),
+                priority: "Normal".into(),
+                has_source: true,
+                artwork_url: format!("artwork/{id}?v=0"),
+                category: MediaCategory::Generic,
+                files: (0..128)
+                    .map(|index| TorrentFileDto {
+                        index,
+                        relative_path: format!("archive-{id}/part-{index:03}.bin"),
+                        length_bytes: 8 * MIB,
+                        done_bytes: 4 * MIB,
+                        selected: true,
+                        progress_percent: 50.0,
+                        state: "selected".into(),
+                    })
+                    .collect(),
+            },
+        })
+        .collect();
+    DesktopSnapshot {
+        theme: "dark".into(),
+        active_section: "all".into(),
+        search_query: String::new(),
+        save_dir: "/sample/downloads".into(),
+        auto_fetch_artwork: false,
+        counts: SectionCountsDto {
+            all: 4,
+            active: 4,
+            queued: 0,
+            paused: 0,
+            completed: 0,
+            seeding: 0,
+        },
+        total_download_bps: 4 * MIB,
+        total_upload_bps: 0,
+        total_peers: 32,
+        month_downloaded_bytes: 2048 * MIB,
+        quota_warning: None,
+        speed_history: vec![4 * MIB; 40],
+        selected_id: Some(1),
+        last_error: None,
+        status_message: None,
+        revealed_source_url: None,
+        downloads,
+        pending_torrent: None,
+        artwork_revisions: Default::default(),
+        tmdb_configured: false,
+        artwork_picker: None,
+        rate_limit_bps: None,
+        upload_limit_bps: None,
+        max_concurrent: 4,
+        monthly_limit_bytes: None,
+        auto_pause_on_limit: false,
+        seeding_policy: "stop_on_completion".into(),
+        schedules: vec![ScheduleViewDto {
+            id: 1,
+            name: "Night window".into(),
+            enabled: true,
+            start: "23:00".into(),
+            end: "06:00".into(),
+            action: "Allow".into(),
+        }],
+        network_policy: NetworkPolicyDto {
+            kill_switch_enabled: false,
+            required_interface: None,
+            proxy_url_redacted: None,
+            disable_dht_on_proxy: true,
+        },
+        connection_config: ConnectionConfigDto {
+            http_connections: 4,
+            listen_port: 0,
+            enable_upnp: false,
+            enable_utp: false,
+            peer_limit: 100,
+            allow_upload_and_seeding: false,
+            active_listen_port: None,
+        },
+        detected_interfaces: vec![InterfaceViewDto {
+            name: "eth0".into(),
+            is_up: true,
+            is_vpn_like: false,
+        }],
+        os_paths: OsPathsViewDto {
+            data_dir: "/sample/data".into(),
+            config_dir: "/sample/config".into(),
+            db_path: "/sample/data/db.sqlite3".into(),
+            default_downloads_dir: "/sample/downloads".into(),
+        },
+    }
+}
+
 fn main() {
     let json_mode = std::env::args().any(|arg| arg == "--json");
-    let mut results = Vec::with_capacity(7);
+    let mut results = Vec::with_capacity(12);
 
     results.push(bench_case("sanitize_filename", 50_000, || {
         let out = sanitize_filename(black_box("../../CON/ubuntu-24.04-desktop.iso"));
@@ -175,22 +294,53 @@ fn main() {
         black_box((status, queue_policy.max_concurrent()));
     }));
 
-    let mut service = AppService::new(InMemoryStore::new());
     let req = NativeRequest {
         version: 1,
         action: String::from("add"),
         url: String::from("https://example.com/archive.tar.gz"),
         filename: Some(String::from("archive.tar.gz")),
     };
+    let request_json = serde_json::to_vec(&req).expect("valid request JSON");
+    let request_len = u32::try_from(request_json.len()).expect("bounded request length");
+    let mut request_frame = request_len.to_le_bytes().to_vec();
+    request_frame.extend_from_slice(&request_json);
+    let mut cursor = Cursor::new(&request_frame);
+    assert_eq!(
+        read_frame(&mut cursor).expect("valid request frame"),
+        Some(req)
+    );
+    assert_eq!(read_frame(&mut cursor).expect("clean request EOF"), None);
+
+    let roundtrip = || {
+        // A fresh in-memory service keeps each sample at one queued download.
+        let mut service = AppService::new(InMemoryStore::new());
+        let request = read_frame(&mut Cursor::new(black_box(&request_frame)))
+            .expect("valid request frame")
+            .expect("one request");
+        let response = handle_request(&mut service, request);
+        assert!(response.ok, "benchmark request must succeed");
+        let mut wire = Vec::with_capacity(256);
+        write_frame(&mut wire, &response).expect("valid response frame");
+        let decoded: NativeResponse =
+            serde_json::from_slice(&wire[4..]).expect("valid response JSON");
+        (wire, decoded)
+    };
+    let (wire, decoded) = roundtrip();
+    let response_len = u32::from_le_bytes(wire[..4].try_into().expect("response length prefix"));
+    assert_eq!(response_len as usize, wire.len() - 4);
+    assert_eq!(
+        decoded,
+        NativeResponse {
+            ok: true,
+            id: Some(1),
+            message: String::from("queued http download"),
+        }
+    );
     results.push(bench_case(
         "native_messaging_frame_roundtrip",
         5_000,
         || {
-            let mut wire = Vec::with_capacity(256);
-            let resp = handle_request(&mut service, req.clone());
-            write_frame(&mut wire, &resp).expect("write");
-            let mut cursor = Cursor::new(wire);
-            let _ = black_box(read_frame(&mut cursor));
+            black_box(roundtrip());
         },
     ));
 
@@ -208,6 +358,12 @@ fn main() {
     results.push(bench_case("render_summary", 5_000, || {
         let summary = render_summary(black_box(snapshot));
         black_box(summary);
+    }));
+
+    let desktop = synthetic_desktop_snapshot();
+    results.push(bench_case("serialize_desktop_snapshot", 500, || {
+        let json = serde_json::to_string(black_box(&desktop)).expect("valid snapshot");
+        black_box(json);
     }));
 
     let net_policy = NetworkPolicy {

@@ -34,9 +34,7 @@ pub struct ParsedMediaTitle {
     pub year: Option<u16>,
 }
 
-const KNOWN_EXTENSIONS: [&str; 8] = [
-    ".torrent", ".mkv", ".mp4", ".iso", ".zip", ".rar", ".7z", ".exe",
-];
+const KNOWN_EXTENSIONS: [&str; 8] = ["torrent", "mkv", "mp4", "iso", "zip", "rar", "7z", "exe"];
 
 const VIDEO_EXTENSIONS: [&str; 5] = [".mkv", ".mp4", ".avi", ".mov", ".wmv"];
 const GAME_EXTENSIONS: [&str; 5] = [".exe", ".dll", ".pak", ".nsp", ".xci"];
@@ -60,14 +58,15 @@ const MOVIE_MARKERS: [&str; 12] = [
     "hevc", "remux",
 ];
 
-const STOP_TOKENS: [&str; 22] = [
-    "1080p", "2160p", "720p", "480p", "4k", "web-dl", "webrip", "bluray", "bdrip", "hdrip", "hdtv",
-    "x264", "x265", "hevc", "remux", "repack", "multi", "rune", "codex", "elamigos", "dodi",
-    "fitgirl",
+const STOP_TOKENS: [&str; 21] = [
+    "1080p", "2160p", "720p", "480p", "4k", "webrip", "bluray", "bdrip", "hdrip", "hdtv", "x264",
+    "x265", "hevc", "remux", "repack", "multi", "rune", "codex", "elamigos", "dodi", "fitgirl",
 ];
 
 /// Parses a raw torrent or download name into a cleaned search query, [`MediaCategory`], and year.
 ///
+/// Release tags such as `WEB-DL` end the query once a title has started. Leading tags are
+/// skipped. If no title remains, the parser falls back to the normalized filename stem.
 /// The parser is pure, allocation-light, and never transmits tracker URLs or info hashes.
 ///
 /// # Examples
@@ -237,11 +236,13 @@ fn contains_version_marker(lower: &str) -> bool {
 }
 
 fn strip_known_extension(input: &str) -> &str {
-    let lower = input.to_ascii_lowercase();
-    for ext in KNOWN_EXTENSIONS {
-        if lower.ends_with(ext) && input.len() > ext.len() {
-            return &input[..input.len() - ext.len()];
-        }
+    if let Some((stem, extension)) = input.rsplit_once('.')
+        && !stem.is_empty()
+        && KNOWN_EXTENSIONS
+            .iter()
+            .any(|ext| extension.eq_ignore_ascii_case(ext))
+    {
+        return stem;
     }
     input
 }
@@ -265,63 +266,61 @@ fn strip_bracketed_segments(input: &str) -> String {
 }
 
 fn is_stop_token(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    if STOP_TOKENS.contains(&lower.as_str()) {
-        return true;
-    }
-    if is_season_token(&lower) || is_version_token(&lower) || is_year_token(&lower) {
-        return true;
-    }
-    false
+    is_season_token(token)
+        || is_version_token(token)
+        || is_year_token(token)
+        || STOP_TOKENS
+            .iter()
+            .any(|stop| token.eq_ignore_ascii_case(stop))
 }
 
-fn is_season_token(lower: &str) -> bool {
-    let b = lower.as_bytes();
-    b.len() >= 3 && b[0] == b's' && b[1].is_ascii_digit() && b[2].is_ascii_digit()
+fn is_season_token(token: &str) -> bool {
+    let b = token.as_bytes();
+    b.len() >= 3
+        && b[0].eq_ignore_ascii_case(&b's')
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
 }
 
-fn is_version_token(lower: &str) -> bool {
-    let b = lower.as_bytes();
-    b.len() >= 2 && b[0] == b'v' && b[1].is_ascii_digit()
+fn is_version_token(token: &str) -> bool {
+    let b = token.as_bytes();
+    b.len() >= 2 && b[0].eq_ignore_ascii_case(&b'v') && b[1].is_ascii_digit()
 }
 
-fn is_year_token(lower: &str) -> bool {
-    let b = lower.as_bytes();
+fn is_year_token(token: &str) -> bool {
+    let b = token.as_bytes();
     b.len() == 4
         && b.iter().all(u8::is_ascii_digit)
-        && (lower.starts_with("19") || lower.starts_with("20"))
+        && (token.starts_with("19") || token.starts_with("20"))
 }
 
 fn collect_clean_tokens(input: &str) -> String {
-    let mut normalized = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '.' | '_' => normalized.push(' '),
-            '-' => {
-                normalized.push(' ');
-                normalized.push('-');
-                normalized.push(' ');
+    let mut query = String::with_capacity(input.len());
+    let words = input.split(|ch: char| matches!(ch, '.' | '_') || ch.is_whitespace());
+    for word in words.filter(|word| !word.is_empty()) {
+        let mut parts = word.split('-').peekable();
+        while let Some(token) = parts.next() {
+            // Match both halves within one word so a standalone "Web" stays in the title.
+            let web_dl = token.eq_ignore_ascii_case("web")
+                && parts
+                    .next_if(|part| part.eq_ignore_ascii_case("dl"))
+                    .is_some();
+            if token.is_empty() || web_dl || is_stop_token(token) {
+                if query.is_empty() {
+                    continue;
+                }
+                return query;
             }
-            _ => normalized.push(ch),
+            if !query.is_empty() {
+                query.push(' ');
+            }
+            query.push_str(token);
+            if parts.peek().is_some() {
+                return query;
+            }
         }
     }
-
-    let mut kept: Vec<&str> = Vec::new();
-    for raw_tok in normalized.split_whitespace() {
-        if raw_tok == "-" {
-            if !kept.is_empty() {
-                break;
-            }
-            continue;
-        }
-        if !kept.is_empty() && is_stop_token(raw_tok) {
-            break;
-        }
-        if !is_stop_token(raw_tok) {
-            kept.push(raw_tok);
-        }
-    }
-    kept.join(" ")
+    query
 }
 
 fn fallback_stem(stem: &str) -> String {
@@ -370,6 +369,32 @@ mod tests {
         assert_eq!(iso.query, "fedora");
         assert_eq!(iso.category, MediaCategory::Generic);
         assert_eq!(iso.year, None);
+    }
+
+    #[test]
+    fn stops_at_web_dl_before_other_release_tags() {
+        let movie = parse_media_title("Harbor.WEB-DL.mkv");
+        assert_eq!(movie.query, "Harbor");
+        assert_eq!(movie.category, MediaCategory::Movie);
+
+        let mixed = parse_media_title("North_Harbor wEb-Dl-GROUP.2024.MKV");
+        assert_eq!(mixed.query, "North Harbor");
+        assert_eq!(mixed.year, Some(2024));
+    }
+
+    #[test]
+    fn keeps_web_as_a_title_word_and_stops_at_ordinary_hyphens() {
+        assert_eq!(parse_media_title("The.Web.MP4").query, "The Web");
+        assert_eq!(parse_media_title("The.Web-DLuxe.mkv").query, "The Web");
+        assert_eq!(parse_media_title("Open.Web.DL.mkv").query, "Open Web DL");
+        assert_eq!(parse_media_title("Harbor - 01.mkv").query, "Harbor");
+    }
+
+    #[test]
+    fn skips_leading_tags_and_falls_back_when_no_title_remains() {
+        assert_eq!(parse_media_title("WEB-DL.Harbor.mkv").query, "Harbor");
+        assert_eq!(parse_media_title("WEB-DL.MKV").query, "WEB-DL");
+        assert_eq!(parse_media_title("1080P.HDTV.mp4").query, "1080P HDTV");
     }
 
     #[test]

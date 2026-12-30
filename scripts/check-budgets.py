@@ -18,6 +18,8 @@ BENCH_CEILINGS_NS: dict[str, float] = {
     "native_messaging_frame_roundtrip": 4500.0,
     "parse_content_range": 250.0,
     "render_summary": 4500.0,
+    # Four active torrents with 128 files each. Allow 1% of a 200 ms refresh until CI calibration.
+    "serialize_desktop_snapshot": 2_000_000.0,
     "evaluate_kill_switch": 150.0,
     "summarize_torrent_files": 150.0,
     "parse_media_title": 2500.0,
