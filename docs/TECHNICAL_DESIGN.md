@@ -64,6 +64,7 @@ Use cases and orchestration:
 - `persistence`: SQLite repository and migrations.
 - `filesystem`: safe path mapping, free-space checks, atomic metadata writes.
 - `os`: file associations, URI handler, tray, notifications, autostart.
+  On desktop launch, a native `.torrent` path or a local `file:` URI opens the file-selection preview. The OS adapter decodes the URI once and leaves literal percent signs in native paths unchanged. It ignores file URIs with malformed percent escapes, remote hosts, queries, fragments or paths the preview cannot represent as UTF-8.
 - `remote`: local/LAN API and authentication; later secure internet access.
 - `browser`: Native Messaging host protocol and local IPC bridge.
 
@@ -168,6 +169,8 @@ The desktop checks enabled schedules at startup, after each successful edit, bef
 7. Flush/checkpoint at controlled intervals. On success, verify expected length where known, flush and atomically promote to final path when possible.
 8. Treat 404/403/429/5xx, timeout, TLS failure, disk full, permission denied and cancellation as distinct recoverable/error states.
 
+An HTTP worker can pause after receiving response headers and before sending its first progress update. When the application accepts the pause, it records the expected size alongside the flushed byte count. A successful SQLite resume metadata write also updates the cached download so later checkpoints preserve the size across restarts. A missing length leaves the last known total unchanged.
+
 At startup and after connection or proxy changes, the desktop builds the HTTP downloader from the saved proxy and HTTP connection count. These settings apply to new HTTP workers. The connection count ranges from one to eight and defaults to four.
 
 ## 8. Torrent adapter design
@@ -214,8 +217,9 @@ See `DATABASE_DESIGN.md`.
 
 - Extension offers an explicit context-menu/toolbar action and submits the URL/title/referrer only when user requests it.
 - Native host accepts only a small versioned JSON schema with a maximum message size and strict URL validation.
-- Native host communicates with the running GUI via local IPC; if the app is not running, define a user-visible launch/queue behavior.
-- Browser extension IDs/origins are allowlisted in manifests. Do not accept arbitrary browser origins.
+- The generated manifests point to the BioTorrent executable. Firefox supplies the absolute `com.rustorrent.host.json` path and add-on ID. Chromium supplies the extension origin and an optional Windows parent window handle. These argument forms and `--native-host` select the same stdio loop before GUI startup.
+- The browser enforces the manifest's exact extension ID or origin. Command-line arguments select the process mode and cannot authenticate the caller.
+- The host queues accepted requests in SQLite. The desktop reads the queue on startup. Live updates would require a separate IPC mechanism.
 - Host protocol writes only protocol frames to stdout; diagnostics to stderr/log file.
 
 ## 12. Startup/shutdown and recovery
@@ -243,3 +247,17 @@ See `DATABASE_DESIGN.md`.
 - No remote request may bypass the application authorization and use-case layer.
 - Every background task has an owner, cancellation path, bounded resources and error reporting.
 - Any exception requires an ADR or a comment documenting the invariant and trade-off.
+
+### Desktop progress delivery
+
+Background transfer ticks send current totals, rate limits, listener status, changed card summaries and changed file progress. Full snapshots remain the command and structural-change path. A WebView baseline records visible IDs and ordering, the selection, scalar card progress and cached torrent sizes. It contains no copied filenames or file lists. Changing the visible list, order, search or selection falls back to a full snapshot.
+
+The controller retains the first replaced file-progress vector for each torrent during a drain and compares it with the final sample. This coalesces intermediate telemetry without copying paths. A nonempty shorter vector resets missing entries consistently with a full snapshot. An empty vector preserves the last sample. Old samples are released on the next drain, and the telemetry channel bounds how many replacements can be retained at once.
+
+The frontend indexes cards by download ID and files by metadata index. Compact updates retain each file's name, size and selection. They patch mounted controls, progress, metrics and graphs without rebuilding form or modal contents. Unchanged artwork URLs are not assigned again. Clean Settings and Quota controls synchronize saved changes while local drafts stay mounted. An unchanged proxy input is omitted from network-policy IPC, null or omission preserves the saved policy, and explicit clearing sends an empty string. Existing proxy validation continues to reject credentials.
+
+The baseline acknowledges only scalar values contained in the submitted snapshot or patch. Worker completion during injection remains visible to the next update. Unknown future status strings discard the baseline and require full delivery.
+
+A failed serialization or WebView injection invalidates the baseline. Delivery retries with a full snapshot, with at most three attempts while idle. Later user commands or transfer events can try again. Routine progress excludes the one-shot source URL. Native WebView evaluation acknowledges submission, so platform smoke tests remain necessary to detect JavaScript execution or layout failures.
+
+The serialization benchmark uses four torrents with 128 files each and 40 speed samples. Its provisional 2 ms ceiling reserves 1% of a 200 ms refresh interval. Membership and totals still scan the download collection. File comparisons scale with newly sampled file vectors and JSON excludes unchanged file metadata and static settings.
