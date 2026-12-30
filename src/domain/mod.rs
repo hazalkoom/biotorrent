@@ -520,7 +520,7 @@ impl Download {
         self.http_output()
             .filter(|p| p.is_absolute())
             .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .and_then(|name| name.strip_prefix(&format!(".biotorrent-{}-", self.id.as_u64())))
             .and_then(|tail| tail.strip_suffix(".part"))
             .is_some_and(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()))
@@ -636,6 +636,14 @@ impl Download {
             self.bytes_total = bytes_total;
         }
         self.speed_bytes_per_sec = speed_bytes_per_sec;
+    }
+
+    /// Records a known HTTP response length in bytes without changing progress or status.
+    /// Missing lengths preserve the last known total. Torrent sizes come from file selection.
+    pub(crate) fn record_http_total(&mut self, expected_total: Option<u64>) {
+        if self.kind == DownloadKind::Http && expected_total.is_some() {
+            self.bytes_total = expected_total;
+        }
     }
 
     /// Records flushed bytes when a worker transitions to or confirms [`DownloadStatus::Paused`].

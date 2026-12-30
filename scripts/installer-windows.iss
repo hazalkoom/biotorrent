@@ -30,7 +30,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "assoc"; Description: "Register .torrent files and magnet: links with BioTorrent"; GroupDescription: "File Associations"
 
 [Files]
-Source: "..\target\release\biotorrent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\biotorrent-{#MyAppVersion}-windows-x86_64\biotorrent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
