@@ -8,6 +8,7 @@ use rustorrent::adapters::remote::{
     RemoteConfig, RemoteState, TokenRegistry, TokenScope, start_remote_server,
 };
 use rustorrent::application::AppService;
+use rustorrent::domain::{DownloadKind, DownloadStatus};
 
 fn loopback_config(rate_limit_per_minute: u32) -> RemoteConfig {
     RemoteConfig {
@@ -114,6 +115,161 @@ async fn readonly_token_can_list_but_cannot_mutate_returns_403() {
         .await
         .expect("delete");
     assert_eq!(del.status(), StatusCode::FORBIDDEN);
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn readonly_token_cannot_start_pause_or_stop_existing_downloads() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token(
+        "ro-controls",
+        "viewer",
+        TokenScope::ReadOnly,
+        "tok-read-controls",
+    );
+    let mut service = AppService::new(InMemoryStore::new());
+    let actions: Vec<_> = ["start", "pause", "stop"]
+        .into_iter()
+        .map(|action| {
+            let id = service
+                .add_download(format!("{action}.bin"), DownloadKind::Http)
+                .expect("seed queued download");
+            (action, id)
+        })
+        .collect();
+    let state = RemoteState::new(service, tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state.clone())
+        .await
+        .expect("start remote server");
+    let client = reqwest::Client::new();
+
+    for (action, id) in actions {
+        let raw_id = id.as_u64();
+        let response = client
+            .post(format!(
+                "http://{}/api/v1/downloads/{raw_id}/{action}",
+                server.local_addr
+            ))
+            .bearer_auth("tok-read-controls")
+            .send()
+            .await
+            .expect("readonly control request");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{action}");
+        let service = state.service.lock().expect("lock service");
+        assert_eq!(service.list_downloads().len(), 3);
+        let download = service
+            .list_downloads()
+            .iter()
+            .find(|download| download.id() == id)
+            .expect("download retained");
+        assert_eq!(download.status(), DownloadStatus::Queued, "{action}");
+    }
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn control_actions_for_missing_downloads_return_404_without_creating_tasks() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token(
+        "rw-missing",
+        "controller",
+        TokenScope::Control,
+        "tok-missing",
+    );
+    let state = RemoteState::new(AppService::new(InMemoryStore::new()), tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state.clone())
+        .await
+        .expect("start remote server");
+    let base = format!("http://{}/api/v1/downloads/999", server.local_addr);
+    let client = reqwest::Client::new();
+
+    for action in ["start", "pause", "stop", "delete"] {
+        let request = if action == "delete" {
+            client.delete(&base)
+        } else {
+            client.post(format!("{base}/{action}"))
+        };
+        let response = request
+            .bearer_auth("tok-missing")
+            .send()
+            .await
+            .expect("missing download action");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{action}");
+        let body: serde_json::Value = response.json().await.expect("JSON error");
+        assert_eq!(body["error"], "download #999 was not found");
+    }
+    assert!(
+        state
+            .service
+            .lock()
+            .expect("lock service")
+            .list_downloads()
+            .is_empty()
+    );
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn duplicate_control_transitions_return_409_and_preserve_state() {
+    let mut tokens = TokenRegistry::default();
+    tokens.issue_token(
+        "rw-conflicts",
+        "controller",
+        TokenScope::Control,
+        "tok-conflicts",
+    );
+    let mut service = AppService::new(InMemoryStore::new());
+    let id = service
+        .add_download("transition.bin", DownloadKind::Http)
+        .expect("seed queued download");
+    let raw_id = id.as_u64();
+    let state = RemoteState::new(service, tokens, 60);
+    let mut server = start_remote_server(&loopback_config(60), state.clone())
+        .await
+        .expect("start remote server");
+    let client = reqwest::Client::new();
+
+    for (action, expected_status) in [
+        ("start", DownloadStatus::Downloading),
+        ("pause", DownloadStatus::Paused),
+        ("stop", DownloadStatus::Stopped),
+    ] {
+        let url = format!(
+            "http://{}/api/v1/downloads/{raw_id}/{action}",
+            server.local_addr
+        );
+        let accepted = client
+            .post(&url)
+            .bearer_auth("tok-conflicts")
+            .send()
+            .await
+            .expect("valid transition");
+        assert_eq!(accepted.status(), StatusCode::OK, "{action}");
+        let duplicate = client
+            .post(&url)
+            .bearer_auth("tok-conflicts")
+            .send()
+            .await
+            .expect("duplicate transition");
+        assert_eq!(duplicate.status(), StatusCode::CONFLICT, "{action}");
+        let body: serde_json::Value = duplicate.json().await.expect("JSON error");
+        assert!(
+            body["error"]
+                .as_str()
+                .expect("error string")
+                .contains("cannot transition")
+        );
+        let service = state.service.lock().expect("lock service");
+        assert_eq!(service.list_downloads().len(), 1);
+        assert_eq!(
+            service.list_downloads()[0].status(),
+            expected_status,
+            "{action}"
+        );
+    }
 
     server.shutdown();
 }
