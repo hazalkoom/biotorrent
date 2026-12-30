@@ -524,6 +524,10 @@ impl DownloadStore for SqliteStore {
                 id.as_u64()
             ));
         }
+        // A later checkpoint writes bytes_total from this cached download.
+        if let Some(download) = self.get_mut(id) {
+            download.record_http_total(meta.expected_total);
+        }
         Ok(())
     }
 

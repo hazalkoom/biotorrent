@@ -775,137 +775,180 @@ impl<S: DownloadStore> AppService<S> {
 
     /// Only the controller knows whether an event came from the last cancelling worker.
     pub(crate) fn apply_worker_event(&mut self, event: &TransferEvent, draining: bool) -> bool {
-        use crate::domain::DownloadStatus;
-        if draining {
-            let (id, delta) = match event {
-                TransferEvent::Progress(prog) => (prog.id, prog.downloaded_delta),
-                TransferEvent::Completed {
-                    id,
-                    downloaded_delta,
-                    ..
-                }
-                | TransferEvent::Paused {
-                    id,
-                    downloaded_delta,
-                    ..
-                } => (*id, *downloaded_delta),
-                TransferEvent::Failed { id, .. } => (*id, 0),
-            };
-            // Stop and Keep Files take effect immediately. In-flight payload still counts,
-            // even when the task no longer exists. A promoted file still needs recording.
-            let account_only = match self.store.get_mut(id) {
-                None => true,
-                Some(dl) if dl.kind() == DownloadKind::Http => match event {
-                    TransferEvent::Completed { .. } => false,
-                    TransferEvent::Paused { .. } => dl.status() == DownloadStatus::Stopped,
-                    TransferEvent::Progress(_) | TransferEvent::Failed { .. } => !dl.is_active(),
-                },
-                Some(_) => false,
-            };
-            if account_only {
-                self.quota
-                    .record(DownloadKind::Http, TrafficDirection::Download, delta);
-                if !matches!(event, TransferEvent::Progress(_)) {
-                    self.persist_quota();
-                }
-                return false;
-            }
+        if draining && self.account_draining_http_event(event) {
+            return false;
         }
         match event {
-            TransferEvent::Progress(prog) => {
-                let Some(dl) = self.store.get_mut(prog.id) else {
-                    return false;
-                };
-                if !dl.is_active() {
-                    return false;
-                }
-                let kind = dl.kind();
-                let speed = if prog.is_checking {
-                    0
-                } else {
-                    prog.speed_bytes_per_sec
-                };
-                dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
-                dl.set_checking(prog.is_checking);
-                if prog.downloaded_delta > 0 {
-                    self.quota
-                        .record(kind, TrafficDirection::Download, prog.downloaded_delta);
-                }
-                true
-            }
+            TransferEvent::Progress(prog) => self.apply_progress_event(prog),
             TransferEvent::Completed {
                 id,
                 final_path,
                 http_file_identity,
                 bytes_total,
                 downloaded_delta,
-            } => {
-                let Some(dl) = self.store.get_mut(*id) else {
-                    return false;
-                };
-                let promoted_after_cancel = draining
-                    && dl.kind() == DownloadKind::Http
-                    && matches!(
-                        dl.status(),
-                        DownloadStatus::Paused | DownloadStatus::Stopped
-                    );
-                if !dl.is_active()
-                    && dl.status() != DownloadStatus::Queued
-                    && !promoted_after_cancel
-                {
-                    return false;
-                }
-                let kind = dl.kind();
-                dl.mark_completed(*bytes_total);
-                if kind == DownloadKind::Http {
-                    dl.set_http_output(final_path.clone(), http_file_identity.clone());
-                }
-                if *downloaded_delta > 0 {
-                    self.quota
-                        .record(kind, TrafficDirection::Download, *downloaded_delta);
-                }
-                let persist_res = self.store.persist(*id);
-                let quota_res = self.store.save_quota(&self.quota);
-                self.record_result(persist_res);
-                self.record_result(quota_res);
-                true
-            }
+            } => self.apply_completed_event(
+                *id,
+                final_path,
+                http_file_identity.as_ref(),
+                *bytes_total,
+                *downloaded_delta,
+                draining,
+            ),
             TransferEvent::Paused {
                 id,
                 bytes_done,
+                resume_meta,
+                downloaded_delta,
+            } => {
+                self.apply_paused_event(*id, *bytes_done, resume_meta, *downloaded_delta, draining)
+            }
+            TransferEvent::Failed {
+                id,
+                error,
+                downloaded_delta,
+            } => self.apply_failed_event(*id, error, *downloaded_delta),
+        }
+    }
+
+    fn account_draining_http_event(&mut self, event: &TransferEvent) -> bool {
+        use crate::domain::DownloadStatus;
+        let (id, delta) = match event {
+            TransferEvent::Progress(prog) => (prog.id, prog.downloaded_delta),
+            TransferEvent::Completed {
+                id,
                 downloaded_delta,
                 ..
-            } => {
-                let Some(dl) = self.store.get_mut(*id) else {
-                    return false;
-                };
-                let kind = dl.kind();
-                if !dl.acknowledge_pause(*bytes_done) {
-                    return false;
-                }
-                if *downloaded_delta > 0 {
-                    self.quota
-                        .record(kind, TrafficDirection::Download, *downloaded_delta);
-                }
-                let persist_res = self.store.persist(*id);
-                let quota_res = self.store.save_quota(&self.quota);
-                self.record_result(persist_res);
-                self.record_result(quota_res);
-                true
             }
-            TransferEvent::Failed { id, error } => {
-                let Some(dl) = self.store.get_mut(*id) else {
-                    return false;
-                };
-                if !dl.is_active() && dl.status() != crate::domain::DownloadStatus::Queued {
-                    return false;
-                }
-                dl.mark_failed(error);
-                let persist_res = self.store.persist(*id);
-                self.record_result(persist_res);
-                true
+            | TransferEvent::Paused {
+                id,
+                downloaded_delta,
+                ..
             }
+            | TransferEvent::Failed {
+                id,
+                downloaded_delta,
+                ..
+            } => (*id, *downloaded_delta),
+        };
+        // Stop and Keep Files take effect immediately. In-flight payload still counts,
+        // even when the task no longer exists. A promoted file still needs recording.
+        let account_only = match self.store.get_mut(id) {
+            None => true,
+            Some(dl) if dl.kind() == DownloadKind::Http => match event {
+                TransferEvent::Completed { .. } => false,
+                TransferEvent::Paused { .. } => dl.status() == DownloadStatus::Stopped,
+                TransferEvent::Progress(_) | TransferEvent::Failed { .. } => !dl.is_active(),
+            },
+            Some(_) => false,
+        };
+        if !account_only {
+            return false;
         }
+        self.quota
+            .record(DownloadKind::Http, TrafficDirection::Download, delta);
+        if !matches!(event, TransferEvent::Progress(_)) {
+            self.persist_quota();
+        }
+        true
+    }
+
+    fn apply_progress_event(&mut self, prog: &crate::domain::TransferProgress) -> bool {
+        let Some(dl) = self.store.get_mut(prog.id) else {
+            return false;
+        };
+        if !dl.is_active() {
+            return false;
+        }
+        let kind = dl.kind();
+        let speed = if prog.is_checking {
+            0
+        } else {
+            prog.speed_bytes_per_sec
+        };
+        dl.update_progress(prog.bytes_done, prog.bytes_total, speed);
+        dl.set_checking(prog.is_checking);
+        if prog.downloaded_delta > 0 {
+            self.quota
+                .record(kind, TrafficDirection::Download, prog.downloaded_delta);
+        }
+        true
+    }
+
+    fn apply_completed_event(
+        &mut self,
+        id: DownloadId,
+        final_path: &Path,
+        http_file_identity: Option<&String>,
+        bytes_total: u64,
+        downloaded_delta: u64,
+        draining: bool,
+    ) -> bool {
+        use crate::domain::DownloadStatus;
+        let Some(dl) = self.store.get_mut(id) else {
+            return false;
+        };
+        let promoted_after_cancel = draining
+            && dl.kind() == DownloadKind::Http
+            && matches!(
+                dl.status(),
+                DownloadStatus::Paused | DownloadStatus::Stopped
+            );
+        if !dl.is_active() && dl.status() != DownloadStatus::Queued && !promoted_after_cancel {
+            return false;
+        }
+        let kind = dl.kind();
+        dl.mark_completed(bytes_total);
+        if kind == DownloadKind::Http {
+            dl.set_http_output(final_path.to_path_buf(), http_file_identity.cloned());
+        }
+        self.checkpoint_transfer(id, kind, downloaded_delta);
+        true
+    }
+
+    fn apply_paused_event(
+        &mut self,
+        id: DownloadId,
+        bytes_done: u64,
+        resume_meta: &HttpResumeMeta,
+        downloaded_delta: u64,
+        draining: bool,
+    ) -> bool {
+        let Some(dl) = self.store.get_mut(id) else {
+            return false;
+        };
+        let kind = dl.kind();
+        if !(dl.acknowledge_pause(bytes_done)
+            || (draining && dl.acknowledge_requeued_pause(bytes_done)))
+        {
+            return false;
+        }
+        dl.record_http_total(resume_meta.expected_total);
+        self.checkpoint_transfer(id, kind, downloaded_delta);
+        true
+    }
+
+    fn apply_failed_event(&mut self, id: DownloadId, error: &str, downloaded_delta: u64) -> bool {
+        let Some(dl) = self.store.get_mut(id) else {
+            return false;
+        };
+        let queued_torrent = dl.kind() == DownloadKind::Torrent
+            && dl.status() == crate::domain::DownloadStatus::Queued;
+        if !dl.is_active() && !queued_torrent {
+            return false;
+        }
+        let kind = dl.kind();
+        dl.mark_failed(error);
+        self.checkpoint_transfer(id, kind, downloaded_delta);
+        true
+    }
+
+    fn checkpoint_transfer(&mut self, id: DownloadId, kind: DownloadKind, downloaded_delta: u64) {
+        self.quota
+            .record(kind, TrafficDirection::Download, downloaded_delta);
+        let result = self.store.persist(id);
+        self.record_result(result);
+        // Earlier progress can still be unsaved even when the terminal delta is zero.
+        self.persist_quota();
     }
 
     /// Persists all current download progress snapshots and quota counters to storage.
@@ -1191,6 +1234,11 @@ impl<S: DownloadStore> AppService<S> {
         self.mutate_and_persist(id, |dl| Ok(dl.start()?))
     }
 
+    /// Persists a paused transfer's return to the queue before a slot becomes available.
+    pub(crate) fn requeue_download(&mut self, id: DownloadId) -> Result<(), AppError> {
+        self.mutate_and_persist(id, |dl| Ok(dl.requeue()?))
+    }
+
     /// Persists the desktop worker's output identity in the same write as its start.
     /// A resumed HTTP task keeps its original directory even if preferences changed.
     pub(crate) fn start_download_in_dir(
@@ -1382,6 +1430,7 @@ mod tests {
     struct TestStore {
         counter: u64,
         items: Vec<Download>,
+        saved_http_bytes: u64,
     }
 
     impl DownloadStore for TestStore {
@@ -1401,6 +1450,11 @@ mod tests {
 
         fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
             self.items.iter_mut().find(|d| d.id() == id)
+        }
+
+        fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
+            self.saved_http_bytes = tracker.http_down_bytes;
+            Ok(())
         }
 
         fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
@@ -1658,6 +1712,65 @@ mod tests {
     }
 
     #[test]
+    fn draining_http_failure_saves_in_flight_usage_without_advancing_the_checkpoint() {
+        use crate::domain::TransferProgress;
+
+        let mut service = AppService::new(TestStore::default());
+        let id = service
+            .add_download("archive", DownloadKind::Http)
+            .expect("add");
+        service.start_download(id).expect("start");
+        service.pause_download(id).expect("pause");
+        service.requeue_download(id).expect("requeue");
+        let checkpoint = service.list_downloads()[0].clone();
+        let progress = TransferEvent::Progress(TransferProgress {
+            id,
+            bytes_done: 7,
+            bytes_total: Some(80),
+            speed_bytes_per_sec: 100,
+            downloaded_delta: 7,
+            is_checking: false,
+        });
+        assert!(!service.apply_worker_event(&progress, true));
+        assert_eq!(service.quota().http_down_bytes, 7);
+        assert_eq!(service.store.saved_http_bytes, 0);
+        let failure = TransferEvent::Failed {
+            id,
+            error: String::from("failed flush"),
+            downloaded_delta: 0,
+        };
+        assert!(!service.apply_worker_event(&failure, true));
+        assert_eq!(service.store.saved_http_bytes, 7);
+        assert_eq!(service.list_downloads()[0], checkpoint);
+    }
+
+    #[test]
+    fn pause_before_first_progress_records_only_http_totals() {
+        for kind in [DownloadKind::Http, DownloadKind::Torrent] {
+            let mut service = AppService::new(TestStore::default());
+            let id = service.add_download("file.bin", kind).expect("add");
+            service.start_download(id).expect("start");
+            let paused = TransferEvent::Paused {
+                id,
+                bytes_done: 256,
+                resume_meta: HttpResumeMeta {
+                    expected_total: Some(1024),
+                    ..HttpResumeMeta::default()
+                },
+                downloaded_delta: 0,
+            };
+            assert!(service.apply_transfer_event(&paused));
+            let dl = &service.list_downloads()[0];
+            assert_eq!(dl.status(), DownloadStatus::Paused);
+            assert_eq!(dl.bytes_done(), 256);
+            assert_eq!(
+                dl.bytes_total(),
+                (kind == DownloadKind::Http).then_some(1024)
+            );
+        }
+    }
+
+    #[test]
     fn late_transfer_events_do_not_overwrite_settled_statuses_or_quota() {
         use std::path::PathBuf;
 
@@ -1690,6 +1803,7 @@ mod tests {
         let late_failed = TransferEvent::Failed {
             id,
             error: String::from("stale error"),
+            downloaded_delta: 400,
         };
         let late_completed = TransferEvent::Completed {
             id,
@@ -1698,10 +1812,13 @@ mod tests {
             bytes_total: 1000,
             downloaded_delta: 800,
         };
-        let late_paused = TransferEvent::Paused {
+        let late_paused = |expected_total| TransferEvent::Paused {
             id,
             bytes_done: 500,
-            resume_meta: HttpResumeMeta::default(),
+            resume_meta: HttpResumeMeta {
+                expected_total,
+                ..HttpResumeMeta::default()
+            },
             downloaded_delta: 300,
         };
 
@@ -1716,9 +1833,10 @@ mod tests {
         assert_eq!(service.quota().total_bytes(), 200);
 
         // Worker confirmation of Pause records the final flushed delta without leaving Paused.
-        assert!(service.apply_transfer_event(&late_paused));
+        assert!(service.apply_transfer_event(&late_paused(None)));
         assert_eq!(service.list_downloads()[0].status(), DownloadStatus::Paused);
         assert_eq!(service.list_downloads()[0].bytes_done(), 500);
+        assert_eq!(service.list_downloads()[0].bytes_total(), Some(1000));
         assert_eq!(service.quota().total_bytes(), 500);
 
         // After Stop, Failed, and Completed: all late events are dropped.
@@ -1739,6 +1857,7 @@ mod tests {
                     assert!(service.apply_transfer_event(&TransferEvent::Failed {
                         id,
                         error: String::from("network error"),
+                        downloaded_delta: 0,
                     }));
                 }
             }
@@ -1746,11 +1865,12 @@ mod tests {
             let before_bytes = service.list_downloads()[0].bytes_done();
             let before_quota = service.quota().total_bytes();
             assert!(!service.apply_transfer_event(&late_progress));
-            assert!(!service.apply_transfer_event(&late_paused));
+            assert!(!service.apply_transfer_event(&late_paused(Some(2000))));
             assert!(!service.apply_transfer_event(&late_completed));
             assert!(!service.apply_transfer_event(&late_failed));
             assert_eq!(service.list_downloads()[0].status(), expected);
             assert_eq!(service.list_downloads()[0].bytes_done(), before_bytes);
+            assert_eq!(service.list_downloads()[0].bytes_total(), Some(1000));
             assert_eq!(service.quota().total_bytes(), before_quota);
         }
     }

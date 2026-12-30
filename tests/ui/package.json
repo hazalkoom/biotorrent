@@ -1,0 +1,14 @@
+{
+  "name": "biotorrent-ui-tests",
+  "private": true,
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 suite.mjs",
+    "coverage": "cd ../.. && node --test --test-concurrency=1 --test-timeout=60000 --experimental-test-coverage --test-coverage-include='**/assets/ui/*.js' --test-coverage-include='**/browser-extension/src/*.js' --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/javascript.lcov tests/ui/suite.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

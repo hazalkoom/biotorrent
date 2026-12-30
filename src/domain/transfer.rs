@@ -72,5 +72,7 @@ pub enum TransferEvent {
         id: DownloadId,
         /// Sanitized user-visible error message.
         error: String,
+        /// Unreported network payload in bytes, including data received before a failed write.
+        downloaded_delta: u64,
     },
 }

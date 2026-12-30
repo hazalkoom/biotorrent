@@ -520,7 +520,7 @@ impl Download {
         self.http_output()
             .filter(|p| p.is_absolute())
             .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .and_then(|name| name.strip_prefix(&format!(".biotorrent-{}-", self.id.as_u64())))
             .and_then(|tail| tail.strip_suffix(".part"))
             .is_some_and(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()))
@@ -638,6 +638,14 @@ impl Download {
         self.speed_bytes_per_sec = speed_bytes_per_sec;
     }
 
+    /// Records a known HTTP response length in bytes without changing progress or status.
+    /// Missing lengths preserve the last known total. Torrent sizes come from file selection.
+    pub(crate) fn record_http_total(&mut self, expected_total: Option<u64>) {
+        if self.kind == DownloadKind::Http && expected_total.is_some() {
+            self.bytes_total = expected_total;
+        }
+    }
+
     /// Records flushed bytes when a worker transitions to or confirms [`DownloadStatus::Paused`].
     ///
     /// Returns `false` and leaves the task untouched if it is `Queued`, `Stopped`, `Completed`,
@@ -649,6 +657,15 @@ impl Download {
         self.bytes_done = bytes_done;
         self.speed_bytes_per_sec = 0;
         self.status = DownloadStatus::Paused;
+        true
+    }
+
+    /// A cancelled worker may finish flushing after the user has already queued a restart.
+    pub(crate) fn acknowledge_requeued_pause(&mut self, bytes_done: u64) -> bool {
+        if self.status != DownloadStatus::Queued {
+            return false;
+        }
+        self.bytes_done = bytes_done;
         true
     }
 
@@ -729,6 +746,18 @@ impl Download {
                 to: DownloadStatus::Downloading,
             }),
         }
+    }
+
+    /// Returns a paused download to the queue, keeping its progress and priority.
+    pub(crate) fn requeue(&mut self) -> Result<(), DomainError> {
+        if self.status != DownloadStatus::Paused {
+            return Err(DomainError::InvalidTransition {
+                from: self.status,
+                to: DownloadStatus::Queued,
+            });
+        }
+        self.status = DownloadStatus::Queued;
+        Ok(())
     }
 
     /// Transitions the task into [`DownloadStatus::Paused`].
@@ -1153,6 +1182,25 @@ mod tests {
             Download::new(DownloadId::new(1), "   ", DownloadKind::Torrent),
             Err(DomainError::EmptyName)
         );
+    }
+
+    #[test]
+    fn requeue_accepts_only_paused_downloads_and_preserves_progress() {
+        let mut dl = Download::new(DownloadId::new(1), "first", DownloadKind::Http).expect("add");
+        assert!(dl.requeue().is_err());
+        dl.start().expect("start");
+        dl.set_priority(Priority::High);
+        dl.update_progress(2, Some(8), 1);
+        assert!(dl.requeue().is_err());
+        dl.pause().expect("pause");
+        dl.requeue().expect("requeue");
+        assert_eq!(dl.status(), DownloadStatus::Queued);
+        assert_eq!(dl.bytes_done(), 2);
+        assert_eq!(dl.bytes_total(), Some(8));
+        assert_eq!(dl.priority(), Priority::High);
+        dl.stop().expect("stop");
+        assert!(dl.requeue().is_err());
+        assert_eq!(dl.status(), DownloadStatus::Stopped);
     }
 
     #[test]
