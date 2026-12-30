@@ -645,6 +645,161 @@ async fn throttled_download_respects_configured_rate_limit() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn live_rate_limit_only_charges_bytes_received_after_enabling_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}/live.bin", listener.local_addr().expect("addr"));
+    let dir = temp_test_dir("live_enable");
+    let downloader = HttpDownloader::new().expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (rate_tx, rate_rx) = watch::channel(None);
+    let (tx, mut rx) = mpsc::channel(32);
+    let download = downloader.download_with_limit(
+        DownloadId::new(16),
+        &url,
+        &dir,
+        "live.bin",
+        HttpResumeMeta::default(),
+        cancel_rx,
+        Some(rate_rx),
+        tx,
+    );
+    let server = async {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        read_http_request(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("headers");
+        // Wait for the client to acknowledge the unlimited prefix. Tiny writes
+        // let it emit progress even when the prefix arrives within a single tick.
+        let mut prefix = vec![0xAB; 16 * 1024];
+        socket.write_all(&prefix).await.expect("unlimited prefix");
+        loop {
+            tokio::select! {
+                event = rx.recv() => {
+                    let Some(TransferEvent::Progress(progress)) = event else {
+                        panic!("missing progress: {event:?}");
+                    };
+                    if progress.bytes_done == prefix.len() as u64 {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    socket.write_all(&[0xAB]).await.expect("progress tick");
+                    prefix.push(0xAB);
+                }
+            }
+        }
+        rate_tx.send(Some(1024)).expect("set limit");
+        let start = std::time::Instant::now();
+        socket.write_all(&[0xCD; 256]).await.expect("limited tail");
+        prefix.extend_from_slice(&[0xCD; 256]);
+        (start, prefix)
+    };
+    let (event, (start, expected)) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(download, server)
+    })
+    .await
+    .expect("only the 256-byte tail should be paced, not the 16 KiB prefix");
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    assert!(
+        matches!(event, TransferEvent::Completed { .. }),
+        "{event:?}"
+    );
+    assert_eq!(std::fs::read(dir.join("live.bin")).expect("read"), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn change_live_rate_limit(connections: u8, next_limit: Option<u64>) -> Duration {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}/live.bin", listener.local_addr().expect("addr"));
+    let dir = temp_test_dir(&format!("live_change_{connections}_{next_limit:?}"));
+    let downloader = HttpDownloader::with_proxy_and_config(
+        None,
+        HttpConfig {
+            connections,
+            min_segment_bytes: 1024,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("client");
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (rate_tx, rate_rx) = watch::channel(Some(1));
+    let (tx, _rx) = mpsc::channel(32);
+    let download = downloader.download_with_limit(
+        DownloadId::new(17),
+        &url,
+        &dir,
+        "live.bin",
+        HttpResumeMeta::default(),
+        cancel_rx,
+        Some(rate_rx),
+        tx,
+    );
+    let payload = [0xAB; 4096];
+    let server = async {
+        let requests = connections + u8::from(connections > 1); // Include the range probe.
+        for _ in 0..requests {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_http_request(&mut socket).await;
+            let (status, body) = match parse_range_header(&request) {
+                Some((start, end)) => (
+                    format!("206 Partial Content\r\nContent-Range: bytes {start}-{end}/4096"),
+                    &payload[start as usize..=end as usize],
+                ),
+                None => (String::from("200 OK"), &payload[..]),
+            };
+            let headers = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(headers.as_bytes()).await.expect("headers");
+            socket.write_all(body).await.expect("body");
+        }
+        // Let each worker enter the long wait at 1 byte/sec before changing the cap.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let changed_at = std::time::Instant::now();
+        rate_tx.send(next_limit).expect("change limit");
+        changed_at
+    };
+    let (event, changed_at) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(download, server)
+    })
+    .await
+    .expect("all workers should wake when the limit changes");
+    let elapsed = changed_at.elapsed();
+    assert!(
+        matches!(event, TransferEvent::Completed { .. }),
+        "{event:?}"
+    );
+    assert_eq!(std::fs::read(dir.join("live.bin")).expect("read"), payload);
+    let _ = std::fs::remove_dir_all(&dir);
+    elapsed
+}
+
+#[tokio::test]
+async fn live_rate_limit_removal_wakes_single_stream() {
+    change_live_rate_limit(1, None).await;
+}
+
+#[tokio::test]
+async fn live_rate_limit_removal_wakes_all_segments() {
+    change_live_rate_limit(2, None).await;
+}
+
+#[tokio::test]
+async fn live_rate_limit_increase_paces_remaining_bytes_across_all_segments() {
+    // At 1 B/s almost the entire 4096-byte payload is still owed. At 8192 B/s
+    // both segments together should take about half a second to finish.
+    let elapsed = change_live_rate_limit(2, Some(8192)).await;
+    assert!(
+        elapsed >= Duration::from_millis(350),
+        "finished in {elapsed:?}"
+    );
+}
+
 #[tokio::test]
 async fn retries_and_resumes_after_mid_stream_drop() {
     let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".to_vec();
