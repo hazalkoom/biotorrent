@@ -1,4 +1,4 @@
-//! Headless smoke tests for the compiled CLI with isolated per-process user directories.
+//! Smoke tests for the compiled application with isolated user directories.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -49,6 +49,27 @@ impl IsolatedProfile {
         self.profile.join("rustorrent").join("rustorrent.db")
     }
 
+    fn command(&self) -> Command {
+        self.command_for(OsStr::new(BINARY))
+    }
+
+    fn command_for(&self, executable: &OsStr) -> Command {
+        let mut command = Command::new(executable);
+        command.current_dir(&self.root).stdin(Stdio::null());
+        for variable in [
+            "HOME",
+            "USERPROFILE",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ] {
+            command.env(variable, &self.profile);
+        }
+        command
+    }
+
     fn run(&self, arguments: &[&str], input: &[u8]) -> Output {
         let mut cli = self.spawn(arguments);
         cli.write_input(input);
@@ -64,24 +85,13 @@ impl IsolatedProfile {
         let pid = std::process::id();
         let stdout_path = self.root.join(format!("stdout-{pid}-{sequence}"));
         let stderr_path = self.root.join(format!("stderr-{pid}-{sequence}"));
-        let mut command = Command::new(executable);
+        let mut command = self.command_for(executable);
         command
             .args(arguments)
-            .current_dir(&self.root)
             .stdin(Stdio::piped())
             // Files avoid pipe backpressure while the parent enforces the process deadline.
             .stdout(File::create(&stdout_path).expect("create stdout capture"))
             .stderr(File::create(&stderr_path).expect("create stderr capture"));
-        for variable in [
-            "HOME",
-            "USERPROFILE",
-            "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME",
-            "APPDATA",
-            "LOCALAPPDATA",
-        ] {
-            command.env(variable, &self.profile);
-        }
 
         CliProcess {
             deadline: Instant::now() + PROCESS_TIMEOUT,
@@ -420,3 +430,6 @@ fn malformed_native_frames_fail_without_protocol_output_or_queued_tasks() {
         assert!(!profile.db_path().exists(), "malformed frame opened SQLite");
     }
 }
+
+#[path = "cli_smoke/lifecycle.rs"]
+mod lifecycle;
