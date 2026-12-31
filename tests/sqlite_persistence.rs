@@ -669,6 +669,189 @@ fn removing_torrent_cascades_torrent_selection_deletion() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn torrent_import_task(store: &mut SqliteStore) -> Download {
+    let id = store.next_id().expect("allocate id");
+    let mut task =
+        Download::with_torrent_file(id, std::path::Path::new("example.torrent")).unwrap();
+    task.update_selected_progress(None, 8);
+    task
+}
+
+const METAINFO: &[u8] =
+    b"d4:infod6:lengthi8e4:name7:example12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+
+#[test]
+fn torrent_import_preserves_sqlite_limit_and_rejects_larger_totals() {
+    let (dir, db) = temp_db_path("import-size-bound");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let mut task = torrent_import_task(&mut store);
+    task.update_selected_progress(None, u64::MAX);
+    assert!(store.save_torrent_import(task, METAINFO, &[0]).is_err());
+    assert!(store.list().is_empty());
+    assert_eq!(std::fs::read_dir(dir.join("torrents")).unwrap().count(), 0);
+
+    let mut task = torrent_import_task(&mut store);
+    let id = task.id();
+    task.update_selected_progress(None, i64::MAX as u64);
+    store.save_torrent_import(task, METAINFO, &[0]).unwrap();
+    store
+        .get_mut(id)
+        .unwrap()
+        .update_selected_progress(None, i64::MAX as u64 + 1);
+    assert!(store.persist(id).is_err());
+    drop(store);
+    let store = SqliteStore::open(&db).unwrap();
+    assert_eq!(store.list()[0].bytes_total(), Some(i64::MAX as u64));
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn torrent_import_rolls_back_new_copy_and_task_on_selection_failure() {
+    let (dir, db) = temp_db_path("import-rollback");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let task = torrent_import_task(&mut store);
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER reject_selection BEFORE INSERT ON torrent_selections
+         BEGIN SELECT RAISE(ABORT, 'selection failed'); END;",
+    )
+    .unwrap();
+    let error = store.save_torrent_import(task, METAINFO, &[0]).unwrap_err();
+    assert!(error.contains("selection failed"), "{error}");
+    assert!(store.list().is_empty());
+    assert_eq!(store.event_count("added").unwrap(), 0);
+    assert_eq!(std::fs::read_dir(dir.join("torrents")).unwrap().count(), 0);
+    drop(raw);
+    drop(store);
+    assert!(SqliteStore::open(&db).unwrap().list().is_empty());
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn torrent_removal_reports_all_cleanup_errors_after_commit() {
+    for obstruct_cache in [false, true] {
+        let (dir, db) = temp_db_path("removal-warning");
+        let mut store = SqliteStore::open(&db).unwrap();
+        let task = torrent_import_task(&mut store);
+        let id = task.id();
+        store.save_torrent_import(task, METAINFO, &[0]).unwrap();
+        let cache = dir.join("torrents");
+        let file = format!("{}.torrent", id.as_u64());
+        if obstruct_cache {
+            std::fs::rename(&cache, dir.join("moved")).unwrap();
+            std::fs::write(&cache, b"unrelated").unwrap();
+        }
+        std::fs::write(dir.join("secrets.json"), b"invalid JSON").unwrap();
+
+        assert_eq!(store.remove(id).unwrap().unwrap().id(), id);
+        assert!(store.list().is_empty());
+        assert_eq!(store.event_count("removed").unwrap(), 1);
+        let warning = store.take_removal_warning().expect("cleanup warning");
+        assert!(warning.contains("Cannot remove credentials"), "{warning}");
+        assert_eq!(
+            warning.contains("torrent cache"),
+            obstruct_cache,
+            "{warning}"
+        );
+        assert_eq!(store.take_removal_warning(), None);
+        if obstruct_cache {
+            assert_eq!(
+                std::fs::read(dir.join("moved").join(file)).unwrap(),
+                METAINFO
+            );
+        } else {
+            assert!(!cache.join(file).exists());
+        }
+        drop(store);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[test]
+fn torrent_import_preserves_conflicting_replaced_and_legacy_files() {
+    let (dir, db) = temp_db_path("import-ownership");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let task = torrent_import_task(&mut store);
+    let cache = dir.join("torrents");
+    std::fs::create_dir(&cache).unwrap();
+    let existing = cache.join(format!("{}.torrent", task.id().as_u64()));
+    std::fs::write(&existing, b"unrelated").unwrap();
+    assert!(store.save_torrent_import(task, METAINFO, &[0]).is_err());
+    assert!(store.list().is_empty());
+    assert_eq!(std::fs::read(&existing).unwrap(), b"unrelated");
+
+    let task = torrent_import_task(&mut store);
+    let id = task.id();
+    store.save_torrent_import(task, METAINFO, &[0]).unwrap();
+    let managed = cache.join(format!("{}.torrent", id.as_u64()));
+    store.validate_torrent_source(id, &managed).expect("owned");
+    assert!(store.validate_torrent_source(id, &existing).is_err());
+    std::fs::write(&managed, b"replacement").unwrap();
+    assert!(store.validate_torrent_source(id, &managed).is_err());
+    store.remove(id).expect("remove task");
+    assert_eq!(store.take_removal_warning(), None);
+    assert_eq!(std::fs::read(&managed).unwrap(), b"replacement");
+
+    let legacy_id = store.next_id().unwrap();
+    let legacy_path = cache.join(format!("{}.torrent", legacy_id.as_u64()));
+    std::fs::write(&legacy_path, METAINFO).unwrap();
+    store
+        .save(Download::with_torrent_file(legacy_id, &legacy_path).unwrap())
+        .unwrap();
+    store.save_torrent_selection(legacy_id, &[0]).unwrap();
+    store
+        .validate_torrent_source(legacy_id, &legacy_path)
+        .expect("legacy");
+    store.remove(legacy_id).expect("remove legacy task");
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), METAINFO);
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn torrent_import_uses_private_modes_and_refuses_linked_directories() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (dir, db) = temp_db_path("import-private");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let task = torrent_import_task(&mut store);
+    let id = task.id();
+    store.save_torrent_import(task, METAINFO, &[0]).unwrap();
+    let cache = dir.join("torrents");
+    let file = format!("{}.torrent", id.as_u64());
+    assert_eq!(
+        std::fs::metadata(&cache).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    assert_eq!(
+        std::fs::metadata(cache.join(&file))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
+    let moved = dir.join("moved");
+    std::fs::rename(&cache, &moved).unwrap();
+    symlink(&moved, &cache).unwrap();
+    assert!(
+        store
+            .validate_torrent_source(id, &cache.join(&file))
+            .is_err()
+    );
+    let other_task = torrent_import_task(&mut store);
+    assert!(
+        store
+            .save_torrent_import(other_task, METAINFO, &[0])
+            .is_err()
+    );
+    store.remove(id).expect("remove task");
+    assert_eq!(std::fs::read(moved.join(file)).unwrap(), METAINFO);
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
 #[test]
 fn persist_all_and_reopen_restores_exact_progress_percentage_and_checking_recovery() {
     let (dir, db_path) = temp_db_path("persist-all-progress");
@@ -973,7 +1156,7 @@ fn concurrent_opens_apply_each_migration_exactly_once() {
         let rows = stmt.query_map([], |row| row.get(0)).expect("query");
         rows.map(|row| row.expect("row")).collect()
     };
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     let sequence_rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
             row.get(0)

@@ -24,7 +24,11 @@ use crate::domain::network::{
 };
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy};
-use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
+use crate::domain::{
+    Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry,
+};
+
+mod torrents;
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
@@ -33,6 +37,7 @@ const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_sele
 const MIGRATION_0005: &str = include_str!("../../../migrations/0005_redact_secrets.sql");
 const MIGRATION_0006: &str = include_str!("../../../migrations/0006_download_id_sequence.sql");
 const MIGRATION_0007: &str = include_str!("../../../migrations/0007_http_output.sql");
+const MIGRATION_0008: &str = include_str!("../../../migrations/0008_torrent_metadata.sql");
 
 /// Ordered migration list; `version` is the row written to `schema_migrations`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -43,6 +48,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, MIGRATION_0005),
     (6, MIGRATION_0006),
     (7, MIGRATION_0007),
+    (8, MIGRATION_0008),
 ];
 
 enum OpenMode {
@@ -58,6 +64,8 @@ pub struct SqliteStore {
     // Retain one original path per edited HTTP task until a successful write or removal.
     original_http_outputs: HashMap<DownloadId, Option<PathBuf>>,
     credentials: Box<dyn CredentialStore>,
+    torrent_dir: PathBuf,
+    removal_warning: Option<String>,
 }
 
 impl SqliteStore {
@@ -123,6 +131,8 @@ impl SqliteStore {
             downloads,
             original_http_outputs: HashMap::new(),
             credentials,
+            torrent_dir: path.with_file_name("torrents"),
+            removal_warning: None,
         })
     }
 
@@ -311,6 +321,11 @@ impl SqliteStore {
     }
 }
 
+// SQLite INTEGER is signed. Wrapping an oversized download count would restore it as zero.
+fn download_integer(value: u64) -> Result<i64, String> {
+    i64::try_from(value).map_err(|_| String::from("Download value exceeds SQLite INTEGER range."))
+}
+
 // A lossy replacement character could point file cleanup at a different file.
 fn http_output_text(output: Option<&Path>) -> Result<Option<&str>, String> {
     output
@@ -321,29 +336,17 @@ fn http_output_text(output: Option<&Path>) -> Result<Option<&str>, String> {
         .transpose()
 }
 
-impl DownloadStore for SqliteStore {
-    fn next_id(&mut self) -> Result<DownloadId, String> {
-        // A single `UPDATE ... RETURNING` is atomic: SQLite serializes the write across
-        // connections and processes, so two open stores can never hand out the same ID.
-        let next: i64 = self
-            .conn
-            .query_row(
-                "UPDATE download_id_sequence SET next_value = next_value + 1
-                 WHERE id = 1
-                 RETURNING next_value",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|err| format!("failed to allocate download id: {err}"))?;
-        Ok(DownloadId::new(next.max(1) as u64))
-    }
-
-    fn save(&mut self, download: Download) -> Result<(), String> {
+impl SqliteStore {
+    fn insert_download(
+        &mut self,
+        download: Download,
+        import: Option<(&[usize], &str)>,
+    ) -> Result<(), String> {
         let now = now_epoch_ms();
         let id_u64 = download.id().as_u64();
-        let id_i64 = id_u64 as i64;
-        let bytes_done_i64 = download.bytes_done() as i64;
-        let bytes_total_i64 = download.bytes_total().map(|b| b as i64);
+        let id_i64 = download_integer(id_u64)?;
+        let bytes_done_i64 = download_integer(download.bytes_done())?;
+        let bytes_total_i64 = download.bytes_total().map(download_integer).transpose()?;
 
         // Persist only a redacted source URL and keep the raw secret (if any) in the owner-only
         // credential store so resume/restart keeps working without leaking the secret to SQLite.
@@ -385,11 +388,78 @@ impl DownloadStore for SqliteStore {
             params![id_i64, now, format!("Added {}", download.name())],
         )
         .map_err(|err| format!("failed to log add event for download {id_u64}: {err}"))?;
+        if let Some((indices, identity)) = import {
+            let selected = serde_json::to_string(indices).map_err(|e| e.to_string())?;
+            let inserted = tx
+                .execute(
+                    "INSERT INTO torrent_selections (download_id, selected_indices, metadata_identity)
+                     VALUES (?1, ?2, ?3)",
+                    params![id_i64, selected, identity],
+                )
+                .map_err(|e| format!("failed to save torrent import: {e}"))?;
+            if inserted != 1 {
+                return Err(String::from("Torrent selection was not saved."));
+            }
+        }
         tx.commit()
             .map_err(|err| format!("failed to commit download {id_u64}: {err}"))?;
 
         self.downloads.push(download);
         Ok(())
+    }
+}
+
+impl DownloadStore for SqliteStore {
+    fn next_id(&mut self) -> Result<DownloadId, String> {
+        // A single `UPDATE ... RETURNING` is atomic: SQLite serializes the write across
+        // connections and processes, so two open stores can never hand out the same ID.
+        let next: i64 = self
+            .conn
+            .query_row(
+                "UPDATE download_id_sequence SET next_value = next_value + 1
+                 WHERE id = 1
+                 RETURNING next_value",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("failed to allocate download id: {err}"))?;
+        Ok(DownloadId::new(next.max(1) as u64))
+    }
+
+    fn save(&mut self, download: Download) -> Result<(), String> {
+        self.insert_download(download, None)
+    }
+
+    fn save_torrent_import(
+        &mut self,
+        download: Download,
+        bytes: &[u8],
+        indices: &[usize],
+    ) -> Result<(), String> {
+        self.insert_torrent(download, bytes, indices)
+    }
+
+    fn validate_torrent_source(&self, id: DownloadId, path: &Path) -> Result<(), String> {
+        if let Some(stamp) = torrents::metadata_identity(&self.conn, id)?
+            && torrents::owned_path(&self.torrent_dir, id, &stamp)?.as_deref() != Some(path)
+        {
+            return Err(String::from(
+                "Managed torrent metadata is missing or changed. Reimport the original .torrent file.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn save_magnet_metadata(
+        &mut self,
+        download: &Download,
+        files: &[TorrentFileEntry],
+    ) -> Result<(), String> {
+        torrents::save_magnet(&mut self.conn, download, files)
+    }
+
+    fn load_magnet_files(&self, id: DownloadId) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        torrents::magnet_files(&self.conn, id)
     }
 
     fn list(&self) -> &[Download] {
@@ -407,6 +477,7 @@ impl DownloadStore for SqliteStore {
     }
 
     fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+        self.removal_warning = None;
         let Some(idx) = self.downloads.iter().position(|d| d.id() == id) else {
             return Ok(None);
         };
@@ -414,12 +485,17 @@ impl DownloadStore for SqliteStore {
         let name = dl.name();
         let now = now_epoch_ms();
         let id_u64 = id.as_u64();
-        let id_i64 = id_u64 as i64;
+        let id_i64 = download_integer(id_u64)?;
 
         let tx = self
             .conn
             .transaction()
             .map_err(|err| format!("failed to start remove transaction: {err}"))?;
+        let metadata_identity = if dl.kind() == DownloadKind::Torrent {
+            torrents::metadata_identity(&tx, id)?
+        } else {
+            None
+        };
         let deleted = tx
             .execute(
                 "DELETE FROM downloads WHERE id = ?1
@@ -447,10 +523,30 @@ impl DownloadStore for SqliteStore {
 
         let removed = self.downloads.remove(idx);
         self.original_http_outputs.remove(&id);
-        self.credentials
+        // The row is gone. Run both cleanups independently and let the caller
+        // discard its task state even when one or both cleanups fail.
+        let cache_error = metadata_identity
+            .and_then(|identity| torrents::remove_owned(&self.torrent_dir, id, &identity).err());
+        let credential_error = self
+            .credentials
             .remove(&source_url_key(id_u64))
-            .map_err(|err| format!("failed to remove credentials for download {id_u64}: {err}"))?;
+            .err()
+            .map(|err| format!("Cannot remove credentials: {err}"));
+        let errors = [cache_error, credential_error]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if !errors.is_empty() {
+            self.removal_warning = Some(format!(
+                "Download {id_u64} removed. Cleanup incomplete. {}",
+                errors.join(". ")
+            ));
+        }
         Ok(Some(removed))
+    }
+
+    fn take_removal_warning(&mut self) -> Option<String> {
+        self.removal_warning.take()
     }
 
     fn persist(&mut self, id: DownloadId) -> Result<(), String> {
@@ -485,14 +581,14 @@ impl DownloadStore for SqliteStore {
                 params![
                     status_to_str(dl.status()),
                     priority_to_str(dl.priority()),
-                    dl.bytes_done() as i64,
-                    dl.bytes_total().map(|b| b as i64),
+                    download_integer(dl.bytes_done())?,
+                    dl.bytes_total().map(download_integer).transpose()?,
                     dl.last_error(),
                     now,
                     http_output_text(dl.http_output())?,
                     dl.http_file_identity(),
                     i64::from(clear_validators),
-                    dl.id().as_u64() as i64,
+                    download_integer(dl.id().as_u64())?,
                     http_output_text(original_output)?,
                 ],
             )
@@ -584,7 +680,7 @@ impl DownloadStore for SqliteStore {
             .execute(
                 "INSERT INTO torrent_selections (download_id, selected_indices) VALUES (?1, ?2)
                  ON CONFLICT(download_id) DO UPDATE SET selected_indices = excluded.selected_indices",
-                params![id.as_u64() as i64, encoded],
+                params![download_integer(id.as_u64())?, encoded],
             )
             .map_err(|err| {
                 format!(
@@ -600,7 +696,7 @@ impl DownloadStore for SqliteStore {
             .conn
             .query_row(
                 "SELECT selected_indices FROM torrent_selections WHERE download_id = ?1",
-                params![id.as_u64() as i64],
+                params![download_integer(id.as_u64())?],
                 |row| row.get(0),
             )
             .optional()
@@ -1281,13 +1377,11 @@ mod tests {
             .join("rustorrent.db")
     }
 
-    #[test]
-    fn http_output_migration_keeps_legacy_completed_rows_unowned() {
-        let db = temp_db("http-migration");
+    fn legacy_db(db: &Path, migrations: usize) -> Connection {
         let dir = db.parent().expect("directory");
         std::fs::create_dir_all(dir).expect("create directory");
-        let raw = Connection::open(&db).expect("create");
-        for (version, sql) in &MIGRATIONS[..6] {
+        let raw = Connection::open(db).expect("create");
+        for (version, sql) in &MIGRATIONS[..migrations] {
             raw.execute_batch(sql).expect("apply prior migration");
             raw.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
@@ -1295,6 +1389,63 @@ mod tests {
             )
             .expect("record migration");
         }
+        raw
+    }
+
+    #[test]
+    fn torrent_import_migration_preserves_legacy_selection_without_claiming_ownership() {
+        let db = temp_db("torrent-migration");
+        let dir = db.parent().expect("directory");
+        let raw = legacy_db(&db, 7);
+        raw.execute_batch(
+            "INSERT INTO downloads (id, kind, name, status, priority, source_url, bytes_done, created_at, updated_at)
+             VALUES (1, 'Torrent', 'Legacy', 'Paused', 'Normal', 'legacy.torrent', 0, 0, 0);
+             INSERT INTO torrent_selections VALUES (1, '[1,3]');
+             UPDATE download_id_sequence SET next_value = 1;",
+        )
+        .expect("legacy torrent");
+        drop(raw);
+
+        let store = SqliteStore::open(&db).expect("migrate");
+        let id = store.list()[0].id();
+        assert_eq!(store.list()[0].source_url(), Some("legacy.torrent"));
+        assert_eq!(store.load_torrent_selection(id).unwrap(), Some(vec![1, 3]));
+        assert_eq!(torrents::metadata_identity(&store.conn, id).unwrap(), None);
+        assert_eq!(store.load_magnet_files(id).unwrap(), None);
+        drop(store);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn magnet_metadata_rejects_unrepresentable_totals_and_ids() {
+        let db = temp_db("magnet-size");
+        let mut store = SqliteStore::open(&db).expect("open");
+        let id = store.next_id().unwrap();
+        let uri = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=Placeholder";
+        let mut task = Download::with_magnet(id, uri).unwrap();
+        store.save(task.clone()).unwrap();
+        task.record_magnet_metadata("Resolved", u64::MAX);
+        let files = [TorrentFileEntry {
+            index: 0,
+            relative_path: String::from("one"),
+            length_bytes: u64::MAX,
+            selected: true,
+        }];
+        assert!(store.save_magnet_metadata(&task, &files).is_err());
+        assert!(store.load_magnet_files(DownloadId::new(u64::MAX)).is_err());
+        drop(store);
+        let store = SqliteStore::open(&db).unwrap();
+        assert_eq!(store.list()[0].name(), "Placeholder");
+        assert_eq!(store.load_magnet_files(id).unwrap(), None);
+        drop(store);
+        std::fs::remove_dir_all(db.parent().unwrap()).expect("cleanup");
+    }
+
+    #[test]
+    fn http_output_migration_keeps_legacy_completed_rows_unowned() {
+        let db = temp_db("http-migration");
+        let dir = db.parent().expect("directory");
+        let raw = legacy_db(&db, 6);
         raw.execute_batch(
             "INSERT INTO downloads (id, kind, name, status, priority, bytes_done, created_at, updated_at)
              VALUES (1, 'Http', 'shared.bin', 'Completed', 'Normal', 4, 0, 0);

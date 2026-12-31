@@ -586,9 +586,15 @@ impl Download {
         self.bytes_total
     }
 
-    /// Returns the source URL if this task was created from an HTTP/HTTPS URL.
+    /// Returns the HTTP URL, magnet URI, or path to local torrent metadata, if present.
     pub fn source_url(&self) -> Option<&str> {
         self.source_url.as_deref()
+    }
+
+    /// Records the resolved display data without reopening a task that just paused or finished.
+    pub(crate) fn record_magnet_metadata(&mut self, name: &str, selected_bytes: u64) {
+        self.name = sanitize_filename(name);
+        self.bytes_total = Some(selected_bytes);
     }
 
     /// Returns the latest measured transfer speed in bytes per second.
@@ -724,13 +730,12 @@ impl Download {
 
     /// Transitions the task into [`DownloadStatus::Downloading`].
     ///
-    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Paused`], or
-    /// [`DownloadStatus::Stopped`].
+    /// Allowed from [`DownloadStatus::Queued`], [`DownloadStatus::Paused`],
+    /// [`DownloadStatus::Stopped`] or [`DownloadStatus::Failed`]. A retry clears the error.
     ///
     /// # Errors
     ///
-    /// Returns [`DomainError::InvalidTransition`] if the task is already downloading, completed,
-    /// or failed.
+    /// Returns [`DomainError::InvalidTransition`] if the task is checking, downloading or completed.
     pub fn start(&mut self) -> Result<(), DomainError> {
         match self.status {
             DownloadStatus::Queued

@@ -22,7 +22,8 @@ use crate::domain::schedule::{
     LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday, evaluate_schedules,
 };
 use crate::domain::{
-    DomainError, Download, DownloadId, DownloadKind, HttpResumeMeta, Priority, TransferEvent,
+    DomainError, Download, DownloadId, DownloadKind, HttpResumeMeta, Priority, TorrentFileEntry,
+    TransferEvent, summarize_torrent_files,
 };
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -271,6 +272,12 @@ pub trait DownloadStore {
     /// memory if the durable delete did not commit.
     fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String>;
 
+    /// Takes any cleanup warning from the last committed removal. A warning means the
+    /// task is gone even though some associated metadata or credentials may remain.
+    fn take_removal_warning(&mut self) -> Option<String> {
+        None
+    }
+
     /// Flushes in-memory changes for `id` to durable storage (no-op for memory stores).
     ///
     /// # Errors
@@ -298,7 +305,49 @@ pub trait DownloadStore {
         Ok(None)
     }
 
-    /// Persists the selected file indices for a `.torrent` download.
+    /// Saves a confirmed preview with its selection. Durable stores must retain the exact
+    /// bytes independently of the source path. Memory-only stores keep the task for this run.
+    ///
+    /// # Errors
+    /// Returns an error if the managed copy or the task cannot be saved.
+    fn save_torrent_import(
+        &mut self,
+        download: Download,
+        _bytes: &[u8],
+        _indices: &[usize],
+    ) -> Result<(), String> {
+        self.save(download)
+    }
+
+    /// Checks ownership before reusing managed metadata. Legacy file sources have no stamp.
+    ///
+    /// # Errors
+    /// Returns an error if a managed file is missing, replaced or unverifiable.
+    fn validate_torrent_source(&self, _id: DownloadId, _path: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Persists resolved magnet display data and the initial selection as one unit.
+    ///
+    /// # Errors
+    /// Returns an error on serialization or storage failure.
+    fn save_magnet_metadata(
+        &mut self,
+        _download: &Download,
+        _files: &[TorrentFileEntry],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads the resolved magnet file list in metadata order, before applying selection.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot read or decode the listing.
+    fn load_magnet_files(&self, _id: DownloadId) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        Ok(None)
+    }
+
+    /// Persists the selected file indices for a torrent download.
     ///
     /// # Errors
     ///
@@ -736,6 +785,66 @@ impl<S: DownloadStore> AppService<S> {
     /// persistence fails.
     pub fn add_magnet_download(&mut self, magnet_uri: &str) -> Result<DownloadId, AppError> {
         self.register_download(|id| Download::with_magnet(id, magnet_uri))
+    }
+
+    /// Registers only a confirmed preview, including the initial selection and byte total.
+    pub(crate) fn import_torrent(
+        &mut self,
+        path: &Path,
+        name: &str,
+        bytes: &[u8],
+        indices: &[usize],
+        total: u64,
+    ) -> Result<DownloadId, AppError> {
+        let id = self.store.next_id().map_err(AppError::Storage)?;
+        let mut download = Download::with_torrent_file_named(id, path, Some(name))?;
+        download.update_selected_progress(None, total);
+        self.store
+            .save_torrent_import(download, bytes, indices)
+            .map_err(AppError::Storage)?;
+        Ok(id)
+    }
+
+    pub(crate) fn validate_torrent_source(
+        &self,
+        id: DownloadId,
+        path: &Path,
+    ) -> Result<(), String> {
+        self.store.validate_torrent_source(id, path)
+    }
+
+    pub(crate) fn resolve_magnet(
+        &mut self,
+        id: DownloadId,
+        name: &str,
+        files: &[TorrentFileEntry],
+    ) -> Result<(), AppError> {
+        let mut download = self
+            .store
+            .list()
+            .iter()
+            .find(|dl| {
+                dl.id() == id
+                    && dl.kind() == DownloadKind::Torrent
+                    && dl
+                        .source_url()
+                        .is_some_and(|url| url.starts_with("magnet:?"))
+            })
+            .cloned()
+            .ok_or(AppError::NotFound(id))?;
+        download.record_magnet_metadata(name, summarize_torrent_files(files).selected_bytes);
+        self.store
+            .save_magnet_metadata(&download, files)
+            .map_err(AppError::Storage)?;
+        *self.store.get_mut(id).ok_or(AppError::NotFound(id))? = download;
+        Ok(())
+    }
+
+    pub(crate) fn load_magnet_files(
+        &self,
+        id: DownloadId,
+    ) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        self.store.load_magnet_files(id)
     }
 
     /// Validates a local `.torrent` path and registers a new BitTorrent download task.
@@ -1319,6 +1428,11 @@ impl<S: DownloadStore> AppService<S> {
     /// Returns an error string if the store query fails.
     pub fn load_resume_meta(&self, id: DownloadId) -> Result<Option<HttpResumeMeta>, String> {
         self.store.load_resume_meta(id)
+    }
+
+    /// Takes any post-commit cleanup warning from the most recent removal.
+    pub fn take_removal_warning(&mut self) -> Option<String> {
+        self.store.take_removal_warning()
     }
 
     /// Removes a download task from the store using the caller's explicit [`RemoveMode`].
