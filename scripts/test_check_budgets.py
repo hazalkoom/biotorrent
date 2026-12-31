@@ -216,12 +216,9 @@ class CheckDomSuiteTests(unittest.TestCase):
         self.check(0)
 
     def test_each_required_module_is_checked_even_with_extension_tests_present(self) -> None:
-        for name in (
-            "package.json", "package-lock.json", "suite.mjs", "harness.mjs",
-            "status.test.mjs", "controls.test.mjs", "ticks.test.mjs", "lists.test.mjs",
-            "progress.test.mjs", "policy.test.mjs", "custom_speed.test.mjs", "modals.test.mjs",
-            "security.test.mjs",
-        ):
+        modules = {path.name for path in self.ui.glob("*.test.mjs")}
+        modules.discard("browser-extension.test.mjs")
+        for name in ("package.json", "package-lock.json", "suite.mjs", "harness.mjs", *sorted(modules)):
             with self.subTest(name=name):
                 path = self.ui / name
                 original = path.read_bytes()
