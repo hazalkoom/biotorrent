@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Output;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,8 +17,8 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use super::{
-    IsolatedProfile, PROCESS_TIMEOUT, assert_cli_error, assert_success, native_request_frame,
-    single_native_response, store_with_active_transfers,
+    CliProcess, IsolatedProfile, POLL_INTERVAL, PROCESS_TIMEOUT, assert_cli_error, assert_success,
+    native_request_frame, single_native_response, store_with_active_transfers,
 };
 
 fn desktop_app(
@@ -51,7 +51,7 @@ impl<'a> SecondaryProcesses<'a> {
         let (tx, requests) = sync_channel(1);
         let listener = owner
             .listen(move |request| {
-                tx.send(request).expect("deliver desktop request");
+                tx.try_send(request).expect("deliver desktop request");
             })
             .expect("listen for secondary processes");
         Self {
@@ -63,19 +63,25 @@ impl<'a> SecondaryProcesses<'a> {
 
     // Keep the desktop on this thread, just as the GUI event loop would.
     fn launch(&self, app: &mut DesktopApp<SqliteStore>, args: &[&str], input: &[u8]) -> Output {
-        let profile = self.profile;
-        thread::scope(|scope| {
-            let child = scope.spawn(|| profile.run(args, input));
-            let request = self
-                .requests
-                .recv_timeout(PROCESS_TIMEOUT)
-                .expect("desktop handoff");
-            request
-                .reply
-                .send(app.handle_handoff(request.command))
-                .expect("reply to caller");
-            child.join().expect("secondary process")
-        })
+        let mut child = self.profile.spawn(args);
+        child.write_input(input);
+        self.dispatch(app, &mut child);
+        child.finish()
+    }
+
+    fn dispatch(&self, app: &mut DesktopApp<SqliteStore>, child: &mut CliProcess) {
+        let request = loop {
+            assert!(child.poll().is_none(), "CLI exited before desktop handoff");
+            match self.requests.recv_timeout(POLL_INTERVAL) {
+                Ok(request) => break request,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => panic!("desktop listener exited"),
+            }
+        };
+        request
+            .reply
+            .send(app.handle_handoff(request.command))
+            .expect("reply to caller");
     }
 }
 
@@ -87,7 +93,10 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
     // Both slots are occupied by synthetic active rows, so no transfer worker can start.
     let mut app = desktop_app(&profile, store_with_active_transfers(&profile), 2);
 
-    for (argument, name, kind) in [
+    assert_success(&secondary.launch(&mut app, &[], &[]));
+    assert_eq!(app.snapshot().downloads.len(), 2, "focus only");
+
+    let links = [
         ("http://127.0.0.1:9/direct.bin", "direct.bin", "HTTP"),
         (
             "https://127.0.0.1:9/remote.torrent",
@@ -99,9 +108,11 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
             "sample",
             "Torrent",
         ),
-    ] {
+    ];
+    let mut cli = profile.spawn(&links.map(|(argument, _, _)| argument));
+    for (_, name, kind) in links {
         let before = app.snapshot().downloads.len();
-        assert_success(&secondary.launch(&mut app, &[argument], &[]));
+        secondary.dispatch(&mut app, &mut cli);
         let snapshot = app.snapshot();
         assert_eq!(snapshot.downloads.len(), before + 1);
         let added = &snapshot.downloads[before];
@@ -110,6 +121,7 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
         assert_eq!(added.status, "Queued");
         assert!(snapshot.pending_torrent.is_none());
     }
+    assert_success(&cli.finish());
 
     let output = secondary.launch(
         &mut app,
@@ -166,6 +178,74 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
     assert_eq!(persisted.list()[0].status(), DownloadStatus::Checking);
     assert_eq!(persisted.list()[1].status(), DownloadStatus::Downloading);
     assert_eq!(Some(persisted.list()[5].id().as_u64()), response.id);
+}
+
+#[test]
+fn one_native_host_tracks_desktop_startup_and_shutdown_between_frames() {
+    let profile = IsolatedProfile::new();
+    let db = profile.db_path();
+    let mut host = profile.spawn(&["--native-host"]);
+    host.write_input(&native_request_frame("before.bin"));
+    let before = host.next_native_id();
+
+    let live = {
+        // The host is waiting for the next frame. The desktop must be able to take ownership.
+        let secondary = SecondaryProcesses::listen(&profile);
+        let store = store_with_active_transfers(&profile);
+        assert_eq!(store.list()[0].id().as_u64(), before);
+        assert_eq!(store.list()[0].name(), "before.bin");
+        // The two synthetic transfers fill both slots, keeping every browser link queued.
+        let mut app = desktop_app(&profile, store, 2);
+        host.write_input(&native_request_frame("live.bin"));
+        secondary.dispatch(&mut app, &mut host);
+        let live = host.next_native_id();
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.downloads.len(), 4);
+        assert_eq!(snapshot.selected_id, Some(live));
+        assert_eq!(snapshot.downloads[3].id, live);
+        assert_eq!(snapshot.downloads[3].name, "live.bin");
+        assert_eq!(snapshot.downloads[3].status, "Queued");
+        assert!(!app.has_active_transfers());
+        app.shutdown();
+        live
+    };
+
+    host.write_input(&native_request_frame("after.bin"));
+    let after = host.next_native_id();
+    let _desktop = SecondaryProcesses::listen(&profile);
+    let persisted = SqliteStore::open_auxiliary(&db).expect("inspect before desktop recovery");
+    assert_eq!(
+        persisted.event_count("recovered").expect("recovery count"),
+        0
+    );
+    assert_eq!(persisted.list().len(), 5);
+    assert_eq!(persisted.list()[1].status(), DownloadStatus::Checking);
+    assert_eq!(persisted.list()[2].status(), DownloadStatus::Downloading);
+    drop(persisted);
+
+    let restarted = SqliteStore::open(&db).expect("restart desktop with idle host");
+    assert_eq!(
+        restarted.event_count("recovered").expect("recovery count"),
+        2
+    );
+    let rows = restarted.list();
+    assert_eq!(rows.len(), 5);
+    for active in &rows[1..=2] {
+        assert_eq!(active.status(), DownloadStatus::Paused);
+        assert_eq!(active.bytes_done(), 1);
+    }
+    for (index, id, name) in [
+        (0, before, "before.bin"),
+        (3, live, "live.bin"),
+        (4, after, "after.bin"),
+    ] {
+        assert_eq!(rows[index].id().as_u64(), id);
+        assert_eq!(rows[index].name(), name);
+        assert_eq!(rows[index].status(), DownloadStatus::Queued);
+    }
+    let output = host.finish();
+    assert_success(&output);
+    assert!(output.stdout.is_empty(), "unexpected extra native frames");
 }
 
 async fn serve_split_response(
@@ -281,4 +361,60 @@ fn native_host_handoff_preserves_a_running_http_transfer_through_completion() {
     let persisted = SqliteStore::open_auxiliary(&db).expect("inspect completed transfer");
     assert_eq!(persisted.list()[0].status(), DownloadStatus::Completed);
     assert_eq!(persisted.list()[0].bytes_done(), 6);
+}
+
+#[test]
+fn confirmed_local_handoff_survives_source_deletion_and_desktop_restart() {
+    let profile = IsolatedProfile::new();
+    let database = profile.db_path();
+    let secondary = SecondaryProcesses::listen(&profile);
+    let source = profile.root.join("demo.torrent");
+    fs::write(
+        &source,
+        b"d4:infod6:lengthi1e4:name8:demo.txt12:piece lengthi16384e6:pieces20:01234567890123456789ee",
+    )
+    .expect("synthetic torrent");
+    // Synthetic active rows occupy both slots, so confirmation cannot start a worker.
+    let mut app = desktop_app(&profile, store_with_active_transfers(&profile), 2);
+    assert_success(&secondary.launch(&mut app, &["demo.torrent"], &[]));
+    assert_eq!(app.snapshot().downloads.len(), 2);
+    assert_eq!(
+        app.snapshot().pending_torrent.expect("preview").name,
+        "demo.txt"
+    );
+    app.confirm_pending_torrent(&[0]);
+    let snapshot = app.snapshot();
+    assert!(snapshot.pending_torrent.is_none());
+    assert_eq!(snapshot.downloads.len(), 3);
+    let added = &snapshot.downloads[2];
+    let id = added.id;
+    assert_eq!(added.name, "demo.txt");
+    assert_eq!(added.status, "Queued");
+    assert_eq!(snapshot.selected_id, Some(id));
+    assert!(!app.has_active_transfers());
+    app.shutdown();
+    drop(app);
+    drop(secondary);
+    fs::remove_file(&source).expect("delete original torrent");
+
+    let _desktop = SecondaryProcesses::listen(&profile);
+    let store = SqliteStore::open(&database).expect("restart same profile");
+    assert_eq!(store.event_count("recovered").expect("recovery count"), 2);
+    assert_eq!(store.list()[2].id().as_u64(), id);
+    assert_eq!(
+        store
+            .load_torrent_selection(store.list()[2].id())
+            .expect("selection"),
+        Some(vec![0])
+    );
+    let mut restarted = desktop_app(&profile, store, 2);
+    let snapshot = restarted.snapshot();
+    assert_eq!(snapshot.downloads.len(), 3);
+    assert_eq!(snapshot.downloads[2].id, id);
+    assert_eq!(snapshot.downloads[2].name, "demo.txt");
+    assert_eq!(snapshot.downloads[2].status, "Queued");
+    assert_eq!(snapshot.downloads[2].bytes_done, 0);
+    assert!(!restarted.has_active_transfers());
+    // Durable metadata and payload resume after source deletion are covered by #63.
+    restarted.shutdown();
 }

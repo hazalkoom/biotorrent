@@ -429,6 +429,7 @@ pub struct DesktopApp<S: DownloadStore> {
     torrent_bytes: (u64, u64),
     torrent_controls: watch::Sender<TorrentControls>,
     shutting_down: bool,
+    launch_feedback_pending: bool,
     rate_limit_tx: watch::Sender<Option<u64>>,
     active_cancels: HashMap<DownloadId, watch::Sender<bool>>,
     resume_meta: HashMap<DownloadId, HttpResumeMeta>,
@@ -553,6 +554,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             torrent_bytes: (0, 0),
             torrent_controls,
             shutting_down: false,
+            launch_feedback_pending: false,
             rate_limit_tx,
             active_cancels: HashMap::new(),
             resume_meta,
@@ -587,6 +589,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn handle_launch_intents(&mut self, intents: Vec<LaunchIntent>) {
+        self.launch_feedback_pending = !intents.is_empty();
         // Process every argument but keep the first failure visible at startup.
         let mut first_error = self.last_error.take();
         for intent in intents {
@@ -631,14 +634,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 };
             }
             HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path)) => {
-                self.status_message = None;
-                if self.pending_torrent.is_some() {
-                    self.last_error = Some(
-                        "Finish the current torrent preview before opening another file.".into(),
-                    );
-                } else {
-                    self.open_torrent_preview(&path);
-                }
+                self.open_torrent_preview(&path);
                 return NativeResponse {
                     ok: self.last_error.is_none(),
                     id: None,
@@ -680,8 +676,11 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// Parses and runs a single JSON command string received from the WebView.
     pub fn handle_ipc_json(&mut self, raw_json: &str) {
         let command = serde_json::from_str::<DesktopCommand>(raw_json);
-        // The first state request must still show launch errors and policy feedback.
-        if !matches!(command, Ok(DesktopCommand::GetState)) {
+        // Preserve launch feedback until the initial WebView state request.
+        // Later commands retain the usual acknowledgement behavior.
+        let keep_launch_feedback = std::mem::take(&mut self.launch_feedback_pending)
+            && matches!(command, Ok(DesktopCommand::GetState));
+        if !keep_launch_feedback {
             self.last_error = None;
             self.status_message = None;
         }
@@ -848,7 +847,14 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     /// Reads and inspects a local `.torrent` file, opening the file-selection modal.
+    /// Leaves an unconfirmed preview intact until the user confirms or cancels it.
     pub fn open_torrent_preview(&mut self, path: &Path) {
+        self.status_message = None;
+        if self.pending_torrent.is_some() {
+            self.last_error =
+                Some("Finish the current torrent preview before opening another file.".into());
+            return;
+        }
         let trimmed = path.to_string_lossy().trim().to_string();
         if trimmed.is_empty() {
             self.last_error = Some(String::from("Enter a .torrent file path or magnet:? URI."));
@@ -3096,37 +3102,40 @@ fn run_window<S: DownloadStore + 'static>(
     let _web_context = web_context;
     event_loop.run(move |event, _, control_flow| {
         match event {
-            Event::UserEvent(UserEvent::Ipc(msg)) => {
-                app.handle_ipc_json(&msg);
-                push_state(&mut app, &webview, &mut delivery, true);
-                // Consume the one-shot source reveal so it is never re-sent on later ticks.
-                app.clear_revealed_source();
-            }
-            Event::UserEvent(UserEvent::Handoff(request)) => {
-                if app.handle_live_handoff(request) {
-                    window.set_minimized(false);
-                    window.set_focus();
+            Event::UserEvent(event) => {
+                let refresh = match event {
+                    UserEvent::Ipc(msg) => {
+                        app.handle_ipc_json(&msg);
+                        true
+                    }
+                    UserEvent::Handoff(request) => {
+                        let activate = app.handle_live_handoff(request);
+                        if activate {
+                            window.set_minimized(false);
+                            window.set_focus();
+                        }
+                        activate
+                    }
+                    UserEvent::FileDrop(path) | UserEvent::BrowseResult(path) => {
+                        app.open_torrent_preview(&path);
+                        true
+                    }
+                    UserEvent::ArtworkReady(id) => {
+                        app.bump_artwork_revision(id);
+                        true
+                    }
+                    UserEvent::ArtworkCandidatesReady(result) => {
+                        app.apply_artwork_candidates(result)
+                    }
+                    UserEvent::LocalArtworkPicked { request, path } => {
+                        app.apply_local_artwork(&request, &path)
+                    }
+                };
+                if refresh {
                     push_state(&mut app, &webview, &mut delivery, true);
+                    // Consume the one-shot source reveal so it is never re-sent on later ticks.
+                    app.clear_revealed_source();
                 }
-            }
-            Event::UserEvent(UserEvent::FileDrop(path))
-            | Event::UserEvent(UserEvent::BrowseResult(path)) => {
-                app.open_torrent_preview(&path);
-                push_state(&mut app, &webview, &mut delivery, true);
-            }
-            Event::UserEvent(UserEvent::ArtworkReady(id)) => {
-                app.bump_artwork_revision(id);
-                push_state(&mut app, &webview, &mut delivery, true);
-            }
-            Event::UserEvent(UserEvent::ArtworkCandidatesReady(result)) => {
-                if app.apply_artwork_candidates(result) {
-                    push_state(&mut app, &webview, &mut delivery, true);
-                }
-            }
-            Event::UserEvent(UserEvent::LocalArtworkPicked { request, path })
-                if app.apply_local_artwork(&request, &path) =>
-            {
-                push_state(&mut app, &webview, &mut delivery, true);
             }
             Event::MainEventsCleared if app.tick_background() || delivery.retry => {
                 push_state(&mut app, &webview, &mut delivery, false);
@@ -4049,11 +4058,13 @@ mod tests {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.runtime = Some(manual_runtime());
         app.auto_fetch_artwork = false;
-        let submit = |reply| HandoffRequest {
-            command: HandoffCommand::Open(LaunchIntent::OpenHttpUrl(
-                "https://example.invalid/retry.bin".into(),
-            )),
-            reply,
+        let submit = |reply| {
+            HandoffRequest::new(
+                HandoffCommand::Open(LaunchIntent::OpenHttpUrl(
+                    "https://example.invalid/retry.bin".into(),
+                )),
+                reply,
+            )
         };
 
         let (reply, receiver) = tokio::sync::oneshot::channel();
@@ -4083,7 +4094,11 @@ mod tests {
         app.auto_fetch_artwork = false;
         app.search_query = "one".into();
         app.last_error = Some("Earlier queue error".into());
-        assert!(app.handle_handoff(HandoffCommand::Focus).ok);
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        assert!(app.handle_live_handoff(HandoffRequest::new(HandoffCommand::Focus, reply,)));
+        let response = receiver.try_recv().expect("focus reply");
+        assert!(response.ok);
+        assert_eq!(response.id, None);
         assert_eq!(app.search_query, "one");
         let response = app.handle_handoff(HandoffCommand::Browser(NativeRequest {
             version: PROTOCOL_VERSION + 1,
@@ -4094,15 +4109,15 @@ mod tests {
         assert!(!response.ok);
         assert_eq!(response.id, None);
         let (reply, mut receiver) = tokio::sync::oneshot::channel();
-        let request = HandoffRequest {
-            command: HandoffCommand::Browser(NativeRequest {
+        let request = HandoffRequest::new(
+            HandoffCommand::Browser(NativeRequest {
                 version: PROTOCOL_VERSION,
                 action: "untrusted-action".into(),
                 url: "https://example.invalid/new".into(),
                 filename: None,
             }),
             reply,
-        };
+        );
         assert!(!app.handle_live_handoff(request));
         assert!(!receiver.try_recv().expect("browser rejection").ok);
         assert_eq!(app.last_error.as_deref(), Some("Earlier queue error"));
@@ -4113,24 +4128,69 @@ mod tests {
     }
 
     #[test]
+    fn startup_feedback_survives_only_the_initial_state_request() {
+        let mut app = artwork_app();
+        app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(PathBuf::from(
+            "/missing/startup.torrent",
+        ))]);
+        let error = app.last_error.clone().expect("startup rejection");
+        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        assert_eq!(app.last_error.as_deref(), Some(error.as_str()));
+        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        assert!(app.last_error.is_none());
+    }
+
+    #[test]
+    fn empty_launch_and_user_commands_keep_normal_error_acknowledgement() {
+        let mut app = artwork_app();
+        app.last_error = Some("earlier error".into());
+        app.handle_launch_intents(Vec::new());
+        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        assert!(app.last_error.is_none());
+
+        app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(PathBuf::from(
+            "/missing/startup.torrent",
+        ))]);
+        app.handle_ipc_json(r#"{"cmd":"set_search","query":"user input"}"#);
+        assert_eq!(app.search_query, "user input");
+        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        assert!(app.last_error.is_none());
+    }
+
+    #[test]
     fn handoff_previews_local_files_and_preserves_an_unconfirmed_selection() {
         let path =
             std::env::temp_dir().join(format!("biotorrent-handoff-{}.torrent", std::process::id()));
+        let other = path.with_extension("other.torrent");
         std::fs::write(
             &path,
             make_synthetic_multifile_torrent("sample", &[("data.bin", 64)]),
         )
         .expect("fixture");
+        std::fs::write(
+            &other,
+            make_synthetic_multifile_torrent("another", &[("other.bin", 128)]),
+        )
+        .expect("second fixture");
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         let open = |path| HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path));
         let response = app.handle_handoff(open(path.clone()));
         assert!(response.ok);
         assert_eq!(response.id, None);
+        let original = app.snapshot().pending_torrent.expect("first preview");
+        assert_eq!(original.name, "sample");
         std::fs::remove_file(&path).expect("remove fixture");
-        let rejected = app.handle_handoff(open(path.with_file_name("another.torrent")));
+
+        // Browse results and native drops can arrive after the handoff opened a preview.
+        app.open_torrent_preview(&other);
+        assert_eq!(app.pending_torrent.as_ref(), Some(&original));
+        let rejected = app.handle_handoff(open(other.clone()));
         assert!(!rejected.ok);
         assert!(rejected.message.contains("preview"));
-        assert_eq!(app.snapshot().pending_torrent.unwrap().name, "sample");
+        assert_eq!(app.pending_torrent.as_ref(), Some(&original));
+        app.apply_command(DesktopCommand::CancelPendingTorrent);
+        app.open_torrent_preview(&other);
+        assert_eq!(app.snapshot().pending_torrent.unwrap().name, "another");
         app.apply_command(DesktopCommand::CancelPendingTorrent);
         app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(path)]);
         app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
@@ -4139,6 +4199,11 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("read"))
         );
+        std::fs::write(&other, b"invalid").expect("invalid fixture");
+        let invalid = app.handle_handoff(open(other.clone()));
+        assert!(!invalid.ok);
+        assert!(invalid.message.contains("torrent"));
+        std::fs::remove_file(other).expect("remove second fixture");
         assert!(app.pending_torrent.is_none());
         assert!(app.service.list_downloads().is_empty());
         assert!(!app.has_active_transfers());

@@ -172,6 +172,31 @@ fn linux_upgrade_leaves_symlinks_and_their_targets_alone() {
 }
 
 #[test]
+fn linux_upgrade_preserves_a_custom_executable_command() {
+    let dir = temp_os_dir("custom_executable");
+    std::fs::create_dir_all(&dir).expect("applications");
+    let customized = OLD_HANDLER.replace(
+        "/opt/old location/biotorrent",
+        "/home/dev/bin/biotorrent-wrapper",
+    );
+    let legacy = dir.join("rustorrent.desktop");
+    std::fs::write(&legacy, &customized).expect("custom launcher");
+    let installed = install_linux_desktop_entry(&dir, Path::new("/opt/biotorrent"))
+        .expect("install current launcher");
+    assert_eq!(
+        std::fs::read_to_string(legacy).expect("preserved legacy command"),
+        customized
+    );
+    std::fs::write(&installed, &customized).expect("custom current launcher");
+    assert!(install_linux_desktop_entry(&dir, Path::new("/opt/biotorrent")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(installed).expect("preserved current command"),
+        customized
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
 fn failed_linux_upgrade_preserves_the_working_legacy_entry() {
     let dir = temp_os_dir("failed_upgrade");
     std::fs::create_dir_all(dir.join("biotorrent.desktop")).expect("block destination");

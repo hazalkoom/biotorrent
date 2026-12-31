@@ -113,7 +113,7 @@ impl AppPaths {
 }
 
 /// Download target passed via OS file association or URI handler launch arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LaunchIntent {
     /// Direct `http://` or `https://` URL.
     OpenHttpUrl(String),
@@ -317,7 +317,11 @@ fn linux_entry_state(path: &Path, render: fn(&Path) -> String) -> Result<EntrySt
         .strip_suffix(" %U")
         .unwrap_or(command)
         .trim_matches('"');
-    if exec.is_empty() || exec.contains('"') || bytes.len() as u64 > LIMIT {
+    let executable = Path::new(exec).file_name().and_then(|name| name.to_str());
+    if !matches!(executable, Some("biotorrent" | "rustorrent"))
+        || exec.contains('"')
+        || bytes.len() as u64 > LIMIT
+    {
         return Ok(EntryState::Other);
     }
     let expected = render(Path::new(exec));
