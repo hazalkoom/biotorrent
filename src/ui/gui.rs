@@ -16,7 +16,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
-use tokio::sync::{OnceCell, mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use wry::http::{Response, StatusCode, header};
 use wry::{WebContext, WebViewBuilder};
 
@@ -30,7 +30,8 @@ use crate::adapters::os::{
     set_linux_autostart,
 };
 use crate::adapters::torrent::{
-    MIN_TORRENT_RATE_BPS, TorrentAdapter, inspect_torrent_bytes, torrent_rate_too_low,
+    MIN_TORRENT_RATE_BPS, TorrentAdapter, inspect_torrent_bytes, read_torrent_bytes,
+    torrent_rate_too_low,
 };
 use crate::application::{AppService, DownloadStore, RemoveMode, UiPreferences};
 use crate::domain::media_title::{MediaCategory, parse_media_title};
@@ -66,7 +67,16 @@ const STYLES_CSS: &[u8] = include_bytes!("../../assets/ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../../assets/ui/app.js");
 const HERO_JPG: &[u8] = include_bytes!("../../assets/ui/hero.jpg");
 
-type TorrentTelemetry = (DownloadId, usize, u64, Vec<u64>);
+#[derive(Debug)]
+enum TorrentTelemetry {
+    Resolved {
+        id: DownloadId,
+        name: String,
+        files: Vec<TorrentFileEntry>,
+        saved: oneshot::Sender<()>,
+    },
+    Sample(DownloadId, usize, u64, Vec<u64>),
+}
 
 #[derive(Clone, Copy)]
 struct TorrentControls {
@@ -423,6 +433,8 @@ pub struct DesktopApp<S: DownloadStore> {
     auto_fetch_artwork: bool,
     selected_id: Option<DownloadId>,
     pending_torrent: Option<PendingTorrentDto>,
+    // Keep the exact preview bytes outside the serialized WebView state until confirmation.
+    pending_torrent_bytes: Vec<u8>,
     torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
@@ -554,6 +566,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             auto_fetch_artwork: prefs.auto_fetch_artwork,
             selected_id,
             pending_torrent: None,
+            pending_torrent_bytes: Vec::new(),
             torrent_files,
             torrent_telemetry: HashMap::new(),
             torrent_file_progress: HashMap::new(),
@@ -919,13 +932,13 @@ impl<S: DownloadStore> DesktopApp<S> {
             ));
             return;
         }
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(err) => {
-                self.last_error = Some(format!("Failed to read .torrent file: {err}"));
-                return;
-            }
-        };
+        match read_torrent_bytes(path) {
+            Ok(bytes) => self.preview_torrent_bytes(trimmed, bytes),
+            Err(err) => self.last_error = Some(err),
+        }
+    }
+
+    fn preview_torrent_bytes(&mut self, path: String, bytes: Vec<u8>) {
         match inspect_torrent_bytes(&bytes) {
             Ok(meta) => {
                 let files = meta
@@ -941,8 +954,9 @@ impl<S: DownloadStore> DesktopApp<S> {
                         state: String::from("selected"),
                     })
                     .collect();
+                self.pending_torrent_bytes = bytes;
                 self.pending_torrent = Some(PendingTorrentDto {
-                    path: path.to_string_lossy().into_owned(),
+                    path,
                     name: meta.name,
                     info_hash: meta.info_hash,
                     total_bytes: meta.total_bytes,
@@ -995,12 +1009,31 @@ impl<S: DownloadStore> DesktopApp<S> {
             self.last_error = Some(String::from("Select at least one file to download."));
             return;
         }
-        match self
-            .service
-            .add_torrent_file_download_with_name(Path::new(&pending.path), Some(&pending.name))
+        let selected: HashSet<_> = selected_indices.iter().copied().collect();
+        if selected.len() != selected_indices.len()
+            || selected.iter().any(|&i| i >= pending.files.len())
         {
+            self.pending_torrent = Some(pending);
+            self.last_error = Some(String::from("Invalid torrent file selection."));
+            return;
+        }
+        let total = pending
+            .files
+            .iter()
+            .filter(|f| selected.contains(&f.index))
+            .map(|f| f.length_bytes)
+            .fold(0u64, u64::saturating_add);
+        match self.service.import_torrent(
+            Path::new(&pending.path),
+            &pending.name,
+            &self.pending_torrent_bytes,
+            selected_indices,
+            total,
+        ) {
             Ok(id) => {
                 self.keep_dropped_torrent();
+                self.pending_torrent_bytes = Vec::new();
+                self.last_error = None;
                 let entries: Vec<TorrentFileEntry> = pending
                     .files
                     .into_iter()
@@ -1008,13 +1041,9 @@ impl<S: DownloadStore> DesktopApp<S> {
                         index: f.index,
                         relative_path: f.relative_path,
                         length_bytes: f.length_bytes,
-                        selected: selected_indices.contains(&f.index),
+                        selected: selected.contains(&f.index),
                     })
                     .collect();
-                let summary = summarize_torrent_files(&entries);
-                self.service.save_torrent_selection(id, selected_indices);
-                self.service
-                    .update_download_total(id, Some(summary.selected_bytes));
                 self.torrent_files.insert(id, entries);
                 self.sync_artwork_title(id);
                 self.select_download(Some(id));
@@ -1924,6 +1953,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.torrent_telemetry.remove(&id);
                 self.torrent_file_progress.remove(&id);
                 self.changed_file_progress.remove(&id);
+                self.artwork_revisions.remove(&id);
                 if self
                     .artwork_picker
                     .as_ref()
@@ -1940,6 +1970,9 @@ impl<S: DownloadStore> DesktopApp<S> {
                 }
                 if removed.is_active() {
                     self.start_next_queued();
+                }
+                if let Some(warning) = self.service.take_removal_warning() {
+                    self.last_error = Some(warning);
                 }
             }
             Err(err) => self.last_error = Some(err.to_string()),
@@ -2321,14 +2354,27 @@ impl<S: DownloadStore> DesktopApp<S> {
         let conn_config = self.service.connection_config();
         let controls = self.torrent_controls.subscribe();
         let network_policy = self.service.network_policy().clone();
-        let only_files: Option<Vec<usize>> = self.torrent_files.get(&id).map(|entries| {
-            entries
-                .iter()
-                .filter(|entry| entry.selected)
-                .map(|entry| entry.index)
-                .collect()
-        });
+        let magnet = source.starts_with("magnet:?");
+        let resolve_magnet = magnet && !self.torrent_files.contains_key(&id);
+        let check_source = if magnet || cell.get().is_some_and(|a| a.is_managed(id)) {
+            Ok(())
+        } else {
+            self.service.validate_torrent_source(id, Path::new(&source))
+        };
+        // A missing or unreadable listing must never expand the saved selection to all files.
+        let selection = match self.torrent_files.get(&id) {
+            Some(entries) => Ok(Some(
+                entries
+                    .iter()
+                    .filter(|e| e.selected)
+                    .map(|e| e.index)
+                    .collect(),
+            )),
+            None => self.service.load_torrent_selection(id),
+        };
         let task = runtime.spawn(async move {
+            check_source?;
+            let only_files = selection?;
             let adapter = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => return Ok(()),
@@ -2358,7 +2404,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                         adapter.update_selected_files(id, selected).await?;
                     }
                     adapter.resume(id).await
-                } else if source.starts_with("magnet:?") {
+                } else if magnet {
                     adapter
                         .add_magnet(id, &source, only_files)
                         .await
@@ -2379,6 +2425,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 adapter,
                 id,
                 save_dir.join(&name),
+                resolve_magnet,
                 controls,
                 cancel_rx,
                 telemetry_tx,
@@ -2432,7 +2479,51 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     fn drain_torrent_telemetry(&mut self) -> bool {
         let mut saw_event = false;
-        while let Ok((id, peers, up_bps, file_progress)) = self.telemetry_rx.try_recv() {
+        while let Ok(event) = self.telemetry_rx.try_recv() {
+            let (id, peers, up_bps, file_progress) = match event {
+                TorrentTelemetry::Resolved {
+                    id,
+                    name,
+                    files,
+                    saved,
+                } => {
+                    if self.removing_torrent(id) {
+                        continue;
+                    }
+                    if self.torrent_files.contains_key(&id) {
+                        let _ = saved.send(());
+                        continue;
+                    }
+                    match self.service.resolve_magnet(id, &name, &files) {
+                        Ok(()) => {
+                            self.torrent_files.insert(id, files);
+                            self.sync_artwork_title(id);
+                            self.bump_artwork_revision(id);
+                            // A cancelled worker may have already stopped waiting.
+                            let _ = saved.send(());
+                        }
+                        Err(error) => {
+                            let error =
+                                format!("{error}. Choose Resume to retry saving magnet metadata.");
+                            // Leave a concurrent pause, stop or queued restart intact.
+                            if self.active_cancels.contains_key(&id) {
+                                self.service.apply_transfer_event(&TransferEvent::Failed {
+                                    id,
+                                    error: error.clone(),
+                                    downloaded_delta: 0,
+                                });
+                                self.cancel_task(id);
+                            }
+                            self.last_error = Some(error);
+                        }
+                    }
+                    saw_event = true;
+                    continue;
+                }
+                TorrentTelemetry::Sample(id, peers, up_bps, progress) => {
+                    (id, peers, up_bps, progress)
+                }
+            };
             if !self.active_cancels.contains_key(&id) {
                 continue;
             }
@@ -2853,15 +2944,47 @@ async fn finish_torrent_download(
     Ok(stop)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn poll_torrent_loop(
     adapter: TorrentAdapter,
     id: DownloadId,
     final_path: PathBuf,
+    resolve_magnet: bool,
     controls: watch::Receiver<TorrentControls>,
     mut cancel_rx: watch::Receiver<bool>,
     telemetry_tx: mpsc::Sender<TorrentTelemetry>,
     events_tx: mpsc::Sender<TransferEvent>,
 ) -> Result<(), String> {
+    // An added magnet already has metadata. Send it once, reliably, before any lossy
+    // samples or completion events. Reusing a restored listing preserves later edits.
+    if resolve_magnet {
+        let Some(files) = adapter.file_entries(id) else {
+            adapter.pause(id).await?;
+            return Err(String::from("Resolved magnet file list unavailable."));
+        };
+        let name = adapter
+            .resolved_name(id)
+            .unwrap_or_else(|| String::from("torrent-download"));
+        // Progress and completion travel over a separate queue. Wait for the commit
+        // before publishing either so a failed save always leaves a resumable task.
+        let (saved, receipt) = oneshot::channel();
+        let resolved = TorrentTelemetry::Resolved {
+            id,
+            name,
+            files,
+            saved,
+        };
+        let committed = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => false,
+            result = async {
+                telemetry_tx.send(resolved).await.is_ok() && receipt.await.is_ok()
+            } => result,
+        };
+        if !committed {
+            return adapter.pause(id).await;
+        }
+    }
     let mut completed = false;
     let mut cancelled = *cancel_rx.borrow();
     let mut live_base_verified: Option<u64> = None;
@@ -2888,7 +3011,7 @@ async fn poll_torrent_loop(
         let Some(snap) = adapter.stats_snapshot(id) else {
             return Err(String::from("Torrent handle unavailable."));
         };
-        let _ = telemetry_tx.try_send((
+        let _ = telemetry_tx.try_send(TorrentTelemetry::Sample(
             id,
             snap.peers_live,
             snap.upload_speed_bps,
@@ -2928,6 +3051,38 @@ type RestoredMeta = (
     Option<String>,
 );
 
+fn restore_torrent_files<S: DownloadStore>(
+    service: &AppService<S>,
+    dl: &Download,
+) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+    let Some(indices) = service.load_torrent_selection(dl.id())? else {
+        return Ok(None);
+    };
+    let Some(source) = dl.source_url() else {
+        return Ok(None);
+    };
+    let mut files = if source.starts_with("magnet:?") {
+        let Some(files) = service.load_magnet_files(dl.id())? else {
+            return Ok(None);
+        };
+        files
+    } else {
+        service.validate_torrent_source(dl.id(), Path::new(source))?;
+        let bytes = read_torrent_bytes(Path::new(source))?;
+        inspect_torrent_bytes(&bytes)?.files
+    };
+    if files.is_empty() || indices.iter().any(|&i| i >= files.len()) {
+        return Err(String::from(
+            "Saved torrent selection does not match its file list.",
+        ));
+    }
+    let selected: HashSet<_> = indices.into_iter().collect();
+    for entry in &mut files {
+        entry.selected = selected.contains(&entry.index);
+    }
+    Ok(Some(files))
+}
+
 fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> RestoredMeta {
     let mut torrent_files = HashMap::new();
     let mut resume_meta = HashMap::new();
@@ -2949,19 +3104,9 @@ fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> Rest
                     }
                 }
             },
-            DownloadKind::Torrent => match service.load_torrent_selection(id) {
-                Ok(Some(selected)) => {
-                    if let Some(src) = dl.source_url()
-                        && !src.starts_with("magnet:?")
-                        && let Ok(bytes) = std::fs::read(src)
-                        && let Ok(meta) = inspect_torrent_bytes(&bytes)
-                    {
-                        let mut entries = meta.files;
-                        for entry in &mut entries {
-                            entry.selected = selected.contains(&entry.index);
-                        }
-                        torrent_files.insert(id, entries);
-                    }
+            DownloadKind::Torrent => match restore_torrent_files(service, dl) {
+                Ok(Some(entries)) => {
+                    torrent_files.insert(id, entries);
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -4313,6 +4458,324 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    fn restart_fixture(dir: &Path) -> DesktopApp<crate::adapters::persistence::SqliteStore> {
+        let store = crate::adapters::persistence::SqliteStore::open(&dir.join("downloads.db"))
+            .expect("database");
+        let mut app = DesktopApp::new(AppService::new(store));
+        app.auto_fetch_artwork = false;
+        app.save_dir = dir.to_string_lossy().into_owned();
+        let adapter = app
+            .runtime
+            .as_ref()
+            .expect("runtime")
+            .block_on(TorrentAdapter::new(dir.to_owned(), true))
+            .expect("offline session");
+        assert!(app.torrent_adapter.set(adapter).is_ok());
+        app
+    }
+
+    #[test]
+    fn torrent_import_keeps_preview_for_invalid_selection_and_discards_it_on_cancel() {
+        let dir = std::env::temp_dir().join(format!("biotorrent-preview-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let bytes = make_synthetic_multifile_torrent("Series", &[("one", 8), ("two", 8)]);
+        app.preview_torrent_bytes(String::from("dropped.torrent"), bytes.clone());
+        for indices in [&[][..], &[0, 0], &[2]] {
+            app.confirm_pending_torrent(indices);
+            assert!(app.last_error.is_some());
+            assert!(app.pending_torrent.is_some());
+            assert_eq!(app.pending_torrent_bytes, bytes);
+            assert!(app.service.list_downloads().is_empty());
+            assert!(!dir.join("torrents").exists());
+        }
+        app.apply_command(DesktopCommand::CancelPendingTorrent);
+        assert!(app.pending_torrent.is_none());
+        assert!(app.pending_torrent_bytes.is_empty());
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_import_restarts_from_the_preview_after_the_original_disappears() {
+        let dir = std::env::temp_dir().join(format!("biotorrent-import-{}", std::process::id()));
+        let original = dir.join("external.torrent");
+        let data = make_synthetic_multifile_torrent("Series", &[("one", 8), ("two", 8)]);
+        let mut app = restart_fixture(&dir);
+        std::fs::write(&original, &data).expect("fixture");
+        app.open_torrent_preview(&original);
+        std::fs::remove_file(&original).expect("remove external file before confirmation");
+        app.confirm_pending_torrent(&[1]);
+        let id = app.service.list_downloads()[0].id();
+        let managed = dir
+            .join("torrents")
+            .join(format!("{}.torrent", id.as_u64()));
+        assert_eq!(std::fs::read(&managed).expect("managed copy"), data);
+        app.pause_one(id);
+        tick_until(&mut app, |app| app.torrent_workers.is_empty());
+        drop(app);
+
+        let mut app = restart_fixture(&dir);
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.downloads[0].files.len(), 2);
+        assert_eq!(snapshot.downloads[0].selected_bytes, Some(8));
+        assert!(!snapshot.downloads[0].files[0].selected);
+        app.start_task(id);
+        tick_until(&mut app, |app| {
+            app.torrent_adapter
+                .get()
+                .unwrap()
+                .stats_snapshot(id)
+                .is_some_and(|snap| !snap.is_checking)
+                && dir.join("two").exists()
+        });
+        assert!(dir.join("two").exists());
+        assert!(!dir.join("one").exists());
+        std::fs::write(&original, b"replacement").expect("user file");
+        app.remove_download(id, false);
+        tick_until(&mut app, |app| app.service.list_downloads().is_empty());
+        assert!(!managed.exists());
+        assert!(dir.join("two").exists());
+        assert_eq!(std::fs::read(&original).unwrap(), b"replacement");
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torrent_removal_clears_the_inspector_and_credentials_even_if_cache_cleanup_fails() {
+        use crate::adapters::secrets::{CredentialStore, FileSecretStore};
+
+        let dir = std::env::temp_dir().join(format!("biotorrent-cleanup-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let data = make_synthetic_multifile_torrent("Series", &[("one", 8), ("two", 8)]);
+        let id = app
+            .service
+            .import_torrent(Path::new("external.torrent"), "Series", &data, &[0], 8)
+            .unwrap();
+        drop(app);
+        let mut app = restart_fixture(&dir);
+        assert_eq!(app.selected_id, Some(id));
+        assert!(app.torrent_files.contains_key(&id));
+        let secrets = FileSecretStore::new(dir.join("secrets.json"));
+        let key = format!("download.{}.source_url", id.as_u64());
+        secrets.set(&key, "fixture").unwrap();
+        // A regular file in place of the cache prevents cleanup even for privileged users.
+        let cache = dir.join("torrents");
+        std::fs::rename(&cache, dir.join("moved")).unwrap();
+        std::fs::write(&cache, b"unrelated").unwrap();
+
+        app.handle_ipc_json(&format!(
+            r#"{{"cmd":"remove","id":{},"delete_files":false}}"#,
+            id.as_u64()
+        ));
+        assert!(app.service.list_downloads().is_empty());
+        assert_eq!(app.selected_id, None);
+        assert!(!app.torrent_files.contains_key(&id));
+        assert_eq!(secrets.get(&key).unwrap(), None);
+        assert_eq!(std::fs::read(&cache).unwrap(), b"unrelated");
+        let warning = app.last_error.as_deref().expect("cleanup warning");
+        assert!(
+            warning.contains("removed") && warning.contains("torrent cache"),
+            "{warning}"
+        );
+        drop(app);
+        assert!(restart_fixture(&dir).service.list_downloads().is_empty());
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn magnet_metadata_rolls_back_on_write_failure_and_never_reactivates_a_paused_task() {
+        let dir =
+            std::env::temp_dir().join(format!("biotorrent-magnet-late-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let uri = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=Placeholder";
+        let id = app.service.add_magnet_download(uri).expect("magnet");
+        app.service.pause_download(id).expect("pause");
+        let previous = app.service.list_downloads()[0].name().to_owned();
+        let raw = rusqlite::Connection::open(dir.join("downloads.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER reject_listing BEFORE INSERT ON torrent_selections
+             BEGIN SELECT RAISE(ABORT, 'listing failed'); END;",
+        )
+        .unwrap();
+        let resolved = || TorrentTelemetry::Resolved {
+            id,
+            saved: oneshot::channel().0,
+            name: String::from("New Title"),
+            files: vec![TorrentFileEntry {
+                index: 0,
+                relative_path: String::from("episode"),
+                length_bytes: 8,
+                selected: true,
+            }],
+        };
+        app.telemetry_tx.try_send(resolved()).unwrap();
+        assert!(app.drain_torrent_telemetry());
+        assert!(
+            app.last_error
+                .as_deref()
+                .unwrap()
+                .contains("listing failed")
+        );
+        assert!(!app.torrent_files.contains_key(&id));
+        assert_eq!(app.service.list_downloads()[0].name(), previous);
+        let saved_name: String = raw
+            .query_row("SELECT name FROM downloads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved_name, previous);
+
+        raw.execute_batch("DROP TRIGGER reject_listing;").unwrap();
+        app.telemetry_tx.try_send(resolved()).unwrap();
+        assert!(app.drain_torrent_telemetry());
+        assert_eq!(
+            app.service.list_downloads()[0].status(),
+            DownloadStatus::Paused
+        );
+        assert_eq!(app.service.list_downloads()[0].name(), "New Title");
+        app.set_all_torrent_files(id, false);
+        app.telemetry_tx.try_send(resolved()).unwrap();
+        assert!(!app.drain_torrent_telemetry());
+        assert!(!app.torrent_files[&id][0].selected);
+        app.remove_download(id, false);
+        assert_eq!(app.service.load_magnet_files(id).unwrap(), None);
+        drop(raw);
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    fn paused_resolved_magnet(
+        app: &mut DesktopApp<crate::adapters::persistence::SqliteStore>,
+        dir: &Path,
+    ) -> (DownloadId, String, TorrentAdapter) {
+        let source = dir.join("external.torrent");
+        let data = make_synthetic_multifile_torrent("Series", &[("one", 8), ("two", 8)]);
+        let hash = inspect_torrent_bytes(&data).expect("metadata").info_hash;
+        std::fs::write(&source, data).expect("fixture");
+        let magnet = format!("magnet:?xt=urn:btih:{hash}&dn=Placeholder&so=0");
+        let id = app.service.add_magnet_download(&magnet).expect("magnet");
+        app.service.pause_download(id).expect("hold the queue");
+        // Supply the matching resolved handle locally so no peer discovery is needed.
+        let adapter = app.torrent_adapter.get().unwrap().clone();
+        app.runtime
+            .as_ref()
+            .unwrap()
+            .block_on(adapter.add_torrent_file(id, &source, Some(vec![0])))
+            .expect("resolved handle");
+        tick_until(app, |_| !adapter.is_checking(id));
+        app.runtime
+            .as_ref()
+            .unwrap()
+            .block_on(adapter.pause(id))
+            .expect("pause resolved handle");
+        (id, magnet, adapter)
+    }
+
+    #[test]
+    fn magnet_metadata_pending_during_removal_does_not_repopulate_the_inspector() {
+        let dir =
+            std::env::temp_dir().join(format!("biotorrent-magnet-remove-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let (id, _, adapter) = paused_resolved_magnet(&mut app, &dir);
+        app.start_task(id);
+
+        // Hold the acknowledgement while removing. The worker must still honor cancellation.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pending = loop {
+            if let Ok(event) = app.telemetry_rx.try_recv() {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "expected resolved metadata");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(matches!(pending, TorrentTelemetry::Resolved { .. }));
+        app.remove_download(id, false);
+        tick_until(&mut app, |app| {
+            app.torrent_workers
+                .get(&id)
+                .is_some_and(|worker| worker.action == TorrentAction::Removing)
+        });
+        app.telemetry_tx.try_send(pending).unwrap();
+        assert!(!app.drain_torrent_telemetry());
+        assert!(!app.torrent_files.contains_key(&id));
+        assert!(app.service.load_magnet_files(id).unwrap().is_none());
+        tick_until(&mut app, |app| app.service.list_downloads().is_empty());
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        drop(adapter);
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn magnet_metadata_save_failure_stops_the_worker_and_resume_retries() {
+        let dir =
+            std::env::temp_dir().join(format!("biotorrent-magnet-retry-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let (id, _, adapter) = paused_resolved_magnet(&mut app, &dir);
+        let raw = rusqlite::Connection::open(dir.join("downloads.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER reject_listing BEFORE INSERT ON torrent_selections
+             BEGIN SELECT RAISE(ABORT, 'listing failed'); END;",
+        )
+        .unwrap();
+        app.start_task(id);
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        let dl = &app.service.list_downloads()[0];
+        assert_eq!(dl.status(), DownloadStatus::Failed);
+        assert!(dl.last_error().unwrap().contains("listing failed"));
+        assert!(!app.torrent_files.contains_key(&id));
+        assert!(app.service.load_magnet_files(id).unwrap().is_none());
+        assert!(app.torrent_file_progress.is_empty());
+
+        raw.execute_batch("DROP TRIGGER reject_listing;").unwrap();
+        app.handle_ipc_json(&format!(r#"{{"cmd":"start","id":{}}}"#, id.as_u64()));
+        tick_until(&mut app, |app| app.torrent_files.contains_key(&id));
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        assert_eq!(app.service.list_downloads()[0].name(), "Series");
+        assert_eq!(app.service.load_magnet_files(id).unwrap().unwrap().len(), 2);
+        assert_eq!(
+            app.service.load_torrent_selection(id).unwrap(),
+            Some(vec![0])
+        );
+        app.pause_one(id);
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        drop(raw);
+        drop(adapter);
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn magnet_metadata_populates_the_inspector_and_preserves_selection_after_restart() {
+        let dir = std::env::temp_dir().join(format!("biotorrent-magnet-{}", std::process::id()));
+        let mut app = restart_fixture(&dir);
+        let (id, magnet, adapter) = paused_resolved_magnet(&mut app, &dir);
+        app.start_task(id);
+        tick_until(&mut app, |app| {
+            app.torrent_files.contains_key(&id) && !adapter.is_checking(id)
+        });
+        let snap = app.snapshot();
+        assert_eq!(snap.downloads[0].name, "Series");
+        assert_eq!(snap.downloads[0].selected_bytes, Some(8));
+        assert_eq!(snap.downloads[0].full_bytes, Some(16));
+        assert!(!snap.downloads[0].files[1].selected);
+        app.pause_one(id);
+        tick_until(&mut app, |app| app.torrent_workers.is_empty());
+        app.toggle_torrent_file(id, 1, true);
+        drop(adapter);
+        drop(app);
+        std::fs::remove_file(dir.join("external.torrent")).expect("remove fixture");
+        let app = restart_fixture(&dir);
+        let dl = &app.service.list_downloads()[0];
+        assert_eq!(dl.name(), "Series");
+        assert_eq!(dl.source_url(), Some(magnet.as_str()));
+        assert_eq!(dl.bytes_total(), Some(16));
+        assert!(app.torrent_files[&id][0].selected);
+        assert!(app.torrent_files[&id][1].selected);
+        assert_eq!(app.torrent_files[&id][1].relative_path, "two");
+        assert!(!app.torrent_adapter.get().unwrap().is_managed(id));
+        drop(app);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
     #[test]
     fn torrent_file_edits_wait_for_a_starting_worker_to_register_its_handle() {
         use crate::adapters::persistence::SqliteStore;
@@ -5484,9 +5947,9 @@ mod tests {
         (app, id, dir)
     }
 
-    fn tick_until(
-        app: &mut DesktopApp<InMemoryStore>,
-        done: impl Fn(&DesktopApp<InMemoryStore>) -> bool,
+    fn tick_until<S: DownloadStore>(
+        app: &mut DesktopApp<S>,
+        done: impl Fn(&DesktopApp<S>) -> bool,
     ) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -66,12 +67,40 @@ pub struct TorrentStatsSnapshot {
     pub file_progress: Vec<u64>,
 }
 
+/// Bound both file-based and in-memory previews before parsing or persisting metainfo.
+pub(crate) const MAX_TORRENT_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn read_torrent_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let read_error = |err| format!("Failed to read .torrent file: {err}");
+    let metadata = std::fs::metadata(path).map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(String::from("Expected a regular .torrent file."));
+    }
+    check_torrent_size(metadata.len())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(read_error)?
+        .take(MAX_TORRENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    check_torrent_size(bytes.len() as u64)?;
+    Ok(bytes)
+}
+
+fn check_torrent_size(size: u64) -> Result<(), String> {
+    if size > MAX_TORRENT_BYTES as u64 {
+        return Err(String::from("The .torrent file exceeds 16 MiB."));
+    }
+    Ok(())
+}
+
 /// Parses raw `.torrent` bencode bytes locally without starting any network session.
 ///
 /// # Errors
 ///
 /// Returns an error string if the bencode payload is malformed or missing required info fields.
 pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
+    check_torrent_size(bytes.len() as u64)?;
     let parsed = torrent_from_bytes(bytes)
         .map_err(|err| format!("failed to parse .torrent metadata: {err}"))?;
     let info = &parsed.info.data;
@@ -130,6 +159,11 @@ pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentMetadata, String> {
 }
 
 type SharedSelectedFiles = Arc<Mutex<Option<HashSet<usize>>>>;
+
+// Resolve this before constructing storage so its selection matches the engine's.
+fn initial_magnet_selection(magnet: &Magnet, saved: Option<Vec<usize>>) -> Option<Vec<usize>> {
+    saved.or_else(|| magnet.get_select_only())
+}
 
 fn selection_unchanged(
     requested: &HashSet<usize>,
@@ -347,8 +381,8 @@ impl TorrentAdapter {
     ) -> Result<TorrentMetadata, String> {
         // librqbit resolves a magnet before detecting duplicates. Avoid peer discovery for
         // an existing torrent, including one originally added from a local file.
-        let hash = Magnet::parse(magnet)
-            .map_err(|_| String::from("invalid magnet link"))?
+        let parsed = Magnet::parse(magnet).map_err(|_| String::from("invalid magnet link"))?;
+        let hash = parsed
             .as_id20()
             .ok_or_else(|| String::from("magnet link requires a BitTorrent v1 info hash"))?;
         if let Some(handle) = self.session.get(hash.into()) {
@@ -358,7 +392,7 @@ impl TorrentAdapter {
             id,
             AddTorrent::from_url(magnet),
             &hash.as_string(),
-            only_files,
+            initial_magnet_selection(&parsed, only_files),
         )
         .await
     }
@@ -374,9 +408,10 @@ impl TorrentAdapter {
         path: &Path,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
-        let bytes = tokio::fs::read(path)
+        let path = path.to_owned();
+        let bytes = tokio::task::spawn_blocking(move || read_torrent_bytes(&path))
             .await
-            .map_err(|err| format!("failed to read .torrent file: {err}"))?;
+            .map_err(|_| String::from("Torrent metadata reader failed."))??;
         let meta = inspect_torrent_bytes(&bytes)?;
         let add = AddTorrent::from_bytes(bytes);
         let added = self.add_inner(id, add, &meta.info_hash, only_files).await?;
@@ -710,7 +745,9 @@ impl TorrentAdapter {
     pub fn file_entries(&self, id: DownloadId) -> Option<Vec<TorrentFileEntry>> {
         let rqbit_id = self.lookup_id(id)?;
         let handle = self.session.get(rqbit_id.into())?;
-        let only_files = handle.only_files();
+        let only_files = handle
+            .only_files()
+            .map(|files| files.into_iter().collect::<HashSet<_>>());
         handle
             .with_metadata(|meta| {
                 meta.file_infos
@@ -718,13 +755,23 @@ impl TorrentAdapter {
                     .enumerate()
                     .map(|(index, info)| TorrentFileEntry {
                         index,
-                        relative_path: sanitize_filename(&info.relative_filename.to_string_lossy()),
+                        relative_path: info
+                            .relative_filename
+                            .iter()
+                            .map(|part| sanitize_filename(&part.to_string_lossy()))
+                            .collect::<Vec<_>>()
+                            .join("/"),
                         length_bytes: info.len,
                         selected: only_files.as_ref().is_none_or(|sel| sel.contains(&index)),
                     })
                     .collect()
             })
             .ok()
+    }
+
+    pub(crate) fn resolved_name(&self, id: DownloadId) -> Option<String> {
+        let handle = self.session.get(self.lookup_id(id)?.into())?;
+        handle.name().map(|name| sanitize_filename(&name))
     }
 
     fn lookup_id(&self, id: DownloadId) -> Option<usize> {
@@ -1240,6 +1287,50 @@ impl SelectiveFilesystemStorage {
 #[cfg(test)]
 mod tests {
     use super::{Path, SelectiveFilesystemStorage, TorrentAdapter, TorrentStorage};
+
+    #[test]
+    fn magnet_initial_selection_uses_so_unless_a_saved_choice_exists() {
+        use super::{Magnet, initial_magnet_selection};
+
+        let uri = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000";
+        let plain = Magnet::parse(uri).unwrap();
+        let selective = Magnet::parse(&format!("{uri}&so=0,2-3")).unwrap();
+        assert_eq!(initial_magnet_selection(&plain, None), None);
+        assert_eq!(
+            initial_magnet_selection(&selective, None),
+            Some(vec![0, 2, 3])
+        );
+        for saved in [vec![1], Vec::new()] {
+            assert_eq!(
+                initial_magnet_selection(&selective, Some(saved.clone())),
+                Some(saved)
+            );
+        }
+    }
+
+    #[test]
+    fn torrent_import_rejects_non_files_and_oversized_previews() {
+        use super::{
+            MAX_TORRENT_BYTES, check_torrent_size, inspect_torrent_bytes, read_torrent_bytes,
+        };
+        let dir = std::env::temp_dir().join(format!("biotorrent-size-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture");
+        assert!(read_torrent_bytes(&dir).unwrap_err().contains("regular"));
+        let bytes = vec![0; MAX_TORRENT_BYTES + 1];
+        check_torrent_size(MAX_TORRENT_BYTES as u64).expect("inclusive limit");
+        assert!(
+            inspect_torrent_bytes(&bytes)
+                .unwrap_err()
+                .contains("16 MiB")
+        );
+        let path = dir.join("oversize.torrent");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(bytes.len() as u64)
+            .unwrap();
+        assert!(read_torrent_bytes(&path).unwrap_err().contains("16 MiB"));
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
 
     #[test]
     fn unchanged_selection_requires_agreement_with_both_engine_and_storage() {

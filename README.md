@@ -54,6 +54,10 @@ You can also drag an HTTP, HTTPS or magnet link into the window. A drop overlay 
 Dropped torrent metadata is copied into the application data directory before previewing. Confirming retains that copy for the queued task, so moving the original file does not invalidate its source. Canceling removes the unconfirmed copy. A web link ending in `.torrent` remains an HTTP download.
 Metadata left by a crashed preview or a removed task is reclaimed on the next accepted torrent drop. Saved task sources are preserved.
 
+After you confirm a new `.torrent` import, BioTorrent saves a copy in the `torrents` folder under its application data directory. You can then move or delete the original. Imports are limited to 16 MiB of metadata. Older tasks still use the original file.
+
+For a magnet link, the inspector shows the torrent name, size and file list once metadata resolves. BioTorrent saves the list and your file choices across restarts. If saving fails, fix the storage problem and choose **Resume** to retry. Resuming a magnet after a restart still requires peers to provide the metadata.
+
 You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
 
 ### Opening files and links from another app
@@ -91,7 +95,7 @@ Torrent uploading is off by default. Enable **Allow torrent uploading & seeding*
 
 For HTTP downloads, **Delete Files** uses the file recorded for that task, including numbered copies. Changing the default folder affects new downloads. If a file has changed, was replaced or belongs to an older task without a recorded path, you may need to use **Keep Files** and remove it manually. Resuming an old partial without a recorded path starts a fresh transfer and leaves the original partial untouched.
 
-When removing a torrent, **Delete Files** requires the current session to manage that torrent. If BioTorrent cannot identify the files after a restart, **Keep Files** removes the task and leaves the files on disk.
+When removing a torrent, **Delete Files** requires the current session to manage that torrent. If BioTorrent cannot identify the files after a restart, **Keep Files** removes the task and leaves the downloaded files on disk. Both choices remove BioTorrent’s own unchanged metadata copy and leave your original `.torrent` file alone. If cleanup fails, the task stays removed and a warning identifies any metadata or credentials that may remain.
 
 ### CLI Modes
 ```bash

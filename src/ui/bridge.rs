@@ -474,6 +474,7 @@ impl<S: DownloadStore> UiBridge<S> {
                 if self.selected_id == Some(target) {
                     self.selected_id = None;
                 }
+                self.last_error = self.service.take_removal_warning();
             }
             Err(err) => self.last_error = Some(err.to_string()),
         }

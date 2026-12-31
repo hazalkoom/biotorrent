@@ -38,6 +38,8 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 
 ## 4. Torrent safety
 
+- A confirmed desktop import saves up to 16 MiB of raw metainfo in `torrents/<task-id>.torrent` next to the database. This copy may contain tracker passkeys. Treat it as private and exclude it from diagnostic exports. On Unix, BioTorrent creates the directory with mode `0700` and files with mode `0600`.
+- Metadata cleanup derives the filename from the task ID. It skips links, replaced or modified files and tasks without an ownership record. File identity checks are best effort because timestamps can have limited resolution and inspection and deletion are separate operations. A crash between writing the copy and saving the task can leave an orphaned file.
 - Validate metadata size/depth/file count before allocating large structures where the engine permits.
 - Verify that the chosen engine enforces safe relative paths; add our own post-validation boundary if needed.
 - Bound peer connections, pending tasks, piece buffers and telemetry.

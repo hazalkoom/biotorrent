@@ -34,6 +34,12 @@ Suggested columns: `download_id` FK, `source_url`, `effective_url`, `etag`, `las
 
 Security: URLs can contain credentials or signed query parameters. Restrict access to local DB, redact from logs and avoid including them in diagnostic exports by default.
 
+### `torrent_selections`
+
+[Migration 0008](../migrations/0008_torrent_metadata.sql) extends the existing selection row with two nullable columns. New desktop file imports use `downloads.source_url` for the managed file path and `metadata_identity` for its file identity, size and modification time. Tasks from earlier versions retain their original paths with no ownership claim. The task, add event, initial selection and identity commit together.
+
+Resolved magnets store a JSON array of sanitized display paths and byte lengths in `magnet_files`, ordered by file index. The listing, initial `selected_indices`, resolved title and selected byte count commit together. Later file edits update `selected_indices` without replacing the listing or ownership data. Removing the task cascades to the selection row.
+
 ### `torrents`
 
 One-to-one extension of `downloads`.

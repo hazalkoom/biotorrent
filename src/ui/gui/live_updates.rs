@@ -123,10 +123,9 @@ impl ProgressBaseline {
         }
         let visible: Vec<_> = app.visible_downloads().collect();
         if visible.len() != self.cards.len()
-            || visible
-                .iter()
-                .zip(&self.cards)
-                .any(|(dl, old)| dl.id() != old.id)
+            || visible.iter().zip(&self.cards).any(|(dl, old)| {
+                dl.id() != old.id || old.sizes.is_some() != app.torrent_files.contains_key(&dl.id())
+            })
         {
             return None;
         }
@@ -531,6 +530,19 @@ mod tests {
     }
 
     #[test]
+    fn a_newly_resolved_file_list_forces_one_full_update() {
+        let (mut app, id) = fixture();
+        let files = app.torrent_files.remove(&id).unwrap();
+        let mut delivery = ProgressDelivery::default();
+        assert!(send(&mut delivery, &app, true).0);
+        app.torrent_files.insert(id, files);
+        let (full, state) = send(&mut delivery, &app, false);
+        assert!(full);
+        assert_eq!(state["downloads"][0]["files"].as_array().unwrap().len(), 2);
+        assert!(!send(&mut delivery, &app, false).0);
+    }
+
+    #[test]
     fn progress_omits_static_state_and_only_sends_changed_cards_and_files() {
         let (mut app, id) = fixture();
         let mut delivery = ProgressDelivery::default();
@@ -538,7 +550,7 @@ mod tests {
         advance(&mut app, id, 50);
         let sample = vec![0, 0, 20, 0, 0, 0, 0, 30];
         app.telemetry_tx
-            .try_send((id, 3, 11, sample))
+            .try_send(TorrentTelemetry::Sample(id, 3, 11, sample))
             .expect("telemetry");
         assert!(app.drain_transfer_events());
         let (full, patch) = send(&mut delivery, &app, false);
@@ -591,10 +603,10 @@ mod tests {
         let mut delivery = ProgressDelivery::default();
         send(&mut delivery, &app, true);
         app.telemetry_tx
-            .try_send((id, 0, 0, vec![0, 0, 60]))
+            .try_send(TorrentTelemetry::Sample(id, 0, 0, vec![0, 0, 60]))
             .expect("first");
         app.telemetry_tx
-            .try_send((id, 0, 0, vec![0, 0, 100]))
+            .try_send(TorrentTelemetry::Sample(id, 0, 0, vec![0, 0, 100]))
             .expect("second");
         app.drain_transfer_events();
         let (_, patch) = send(&mut delivery, &app, false);
@@ -606,7 +618,7 @@ mod tests {
         assert_eq!(files[1]["index"], 7);
         assert_eq!(files[1]["done_bytes"], 0);
         app.telemetry_tx
-            .try_send((id, 0, 0, vec![]))
+            .try_send(TorrentTelemetry::Sample(id, 0, 0, vec![]))
             .expect("empty");
         app.drain_transfer_events();
         let (_, patch) = send(&mut delivery, &app, false);

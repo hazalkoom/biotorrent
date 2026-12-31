@@ -211,6 +211,9 @@ Each HTTP download paces its own reads against the live download cap. Parallel r
 
 ## 8. Torrent adapter design
 
+- Desktop previews retain the exact metainfo bytes outside WebView state until confirmation or cancellation. On confirmation the SQLite adapter writes a task-specific copy next to the database before committing the task. A failed transaction cleans up the new copy. After committing a removal, the adapter independently attempts to delete the owned copy and any stored credential. The desktop clears the inspector and reports any cleanup failures as a warning.
+- The torrent worker sends the resolved magnet title and file listing once through the bounded telemetry channel. It waits for the desktop to confirm the save before reporting progress or completion. A failed save stops the worker so Resume can retry. Saved choices override the magnet’s initial `so` selection in both the engine and selective storage. Restoring the listing starts no network activity. The application queue and network policy still control when a worker can obtain metadata from peers.
+- Restarting a torrent still verifies selected payloads through the engine. Display metadata and saved selections provide no evidence that any piece is intact.
 - A single owned session per application process unless library constraints require isolation.
 - Adapter maps `librqbit` session/handle types into application-owned IDs, snapshots and commands.
 - Each managed torrent has one task ID and one info hash per session. The adapter supplies the task ID as the engine's preferred ID so concurrent adds compete under the same lock for both identifiers. A conflicting add fails without resuming the owner or changing its files. Retrying the same pair resumes a paused torrent and keeps its existing storage selection. Removing the owner frees the hash for a new task.
