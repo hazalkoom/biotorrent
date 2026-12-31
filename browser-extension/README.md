@@ -2,7 +2,14 @@
 
 Choose **Download with BioTorrent** on a link to queue it through Native Messaging. The [extension](src/background.js) forwards only `https://` and `magnet:?` links. The [native host](../src/adapters/browser/mod.rs) also accepts `http://` requests directly.
 
-The extension requests only `contextMenus` and `nativeMessaging` permissions. It never intercepts downloads automatically. The host saves requests to the local queue. If the desktop app is running, reopen it to see newly queued items.
+The extension requests only `contextMenus` and `nativeMessaging` permissions. It never intercepts downloads automatically.
+
+The host checks for a running BioTorrent desktop in the same data directory each time you send a link. You can leave the Remote API disabled.
+
+- With the desktop open, BioTorrent clears the search filter, selects the new task and starts it when your transfer settings allow.
+- With the desktop closed, the host queues the task without opening a window or starting a transfer. On your next launch, select **Resume** to start a waiting task.
+
+If the host times out waiting for the desktop, check the queue before sending the link again. The desktop may have already saved the task.
 
 ## Load the extension for development
 

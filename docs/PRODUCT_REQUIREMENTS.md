@@ -46,7 +46,9 @@ Rustorrent is a simple, lightweight desktop download manager for ordinary users 
 - Drag and drop `.torrent` files or supported URLs into the application.
 - Paste a direct HTTP/HTTPS URL.
 - Open a torrent or direct-download URL.
+- Reuse the open desktop for the same data directory. A second launch sends files and links to the existing window without interrupting active transfers. Local torrent files require preview confirmation.
 - Browser integration for Firefox and Chromium-family browsers (including Brave, subject to compatibility tests): an explicit “Download with BioTorrent” action. Automatic interception of every download is not required for the first extension release.
+- Show accepted browser links in the open desktop queue. When the desktop is closed, save them for the next launch without opening a window or starting a transfer.
 
 ### 4.4 Core controls
 

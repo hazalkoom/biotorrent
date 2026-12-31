@@ -117,7 +117,11 @@ At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs
 
 ### Executed tests and coverage publication
 
-CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in `tests/cli_smoke.rs` uses isolated per-process profile directories, closed stdin, bounded output and a ten-second process deadline. It exercises summary and manifest modes, invalid CLI input and native messaging across separate invocations. It does not open a desktop window or prove coexistence with a live desktop process.
+CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in `tests/cli_smoke.rs` uses isolated profiles, bounded output and a ten-second process deadline. It exercises summary and manifest modes, invalid CLI input, offline native messaging and recovery on the next desktop open.
+
+The [handoff tests](../tests/cli_smoke/handoff.rs) run compiled secondary processes against a headless desktop controller using the same profile. They check that links appear in the live queue, a local file opens a preview, active rows avoid recovery and a loopback HTTP transfer finishes across a browser submission. Run `cargo test --locked --test cli_smoke --test os_integration` to cover handoff and handler registration. Native smoke tests still need to check window activation, file associations, autostart and the installed browser extension on each platform that supports them.
+
+The same native host stays alive across desktop startup and shutdown in the lifecycle suite. A confirmed local torrent remains queued across shutdown and restart after its external source is deleted. The test checks the saved task and selected file indices. Actual payload recovery from managed metadata belongs to #63. Adapter tests cover malformed frames, capability and greeting mismatches, lost replies, listener cancellation and the single outstanding request limit.
 
 The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
 

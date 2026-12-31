@@ -61,10 +61,16 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 - Exact browser extension IDs/origins are allowlisted in host manifests.
 - Accept only a versioned JSON schema with a strict maximum frame size.
 - Validate URL scheme, length and payload fields.
-- Do not trust browser title/referrer; treat as display metadata.
+- The extension sends only the chosen link, protocol version and `add` action. The host accepts an optional HTTP filename and treats it as untrusted input.
 - stdout is reserved for native messaging frames; logs go to stderr.
-- Native Messaging itself is not a complete secure channel; the host must authenticate IPC with the running application and enforce command scope.
+- Browser launch arguments select stdio mode. Only the browser enforces the extension allowlist. A Native Messaging request can add an HTTP, HTTPS or magnet link and cannot open a local file or issue arbitrary desktop commands.
 - Test Firefox and Chromium manifest differences. Check Firefox Snap/Flatpak confinement limitations.
+
+### Local desktop handoff
+
+The desktop accepts bounded local requests over a Unix domain socket or a Windows named pipe. It authenticates requests with a 32-byte random secret for the user profile. Keep the profile private and exclude the secret, raw requests and source links from diagnostics. Processes that can read the secret are within the trust boundary. Handoff opens no TCP port and works with the Remote API disabled.
+
+The profile lock controls who can run desktop recovery. If another process owns it and forwarding fails, the caller reports an error. The native host may write directly to the queue only while it holds the lock. This avoids retrying a potentially successful submission through a second path.
 
 ## 7. Secrets and privacy
 
@@ -77,7 +83,7 @@ Sensitive data may include magnet links, tracker passkeys, signed URLs, proxy cr
 - Raw magnet URIs and signed HTTP source URLs are never stored in plaintext SQLite: only a redacted display form (scheme + host + path, or the magnet `xt` infohash) is persisted, while the raw value needed for authenticated resume is kept in the owner-only credential file. Existing plaintext rows are migrated on open (migration `0005`).
 - The TMDB API token lives in the owner-only credential file rather than the SQLite `settings` table.
 - Routine UI snapshots never contain raw source URLs or magnets; the value is revealed only in a single audited response to an explicit "Copy Source Link" request.
-- Store credentials in OS keychain/credential manager if/when proxy credentials are supported; until that adapter lands, secrets are confined to an owner-only (`0600`) credential file and never written to SQLite or included in routine snapshots.
+- Keep the handoff secret and application credentials out of SQLite and routine snapshots. Use the OS keychain or credential manager if support for proxy credentials is added.
 
 ## 8. Dependency and build security
 

@@ -3,17 +3,21 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustorrent::adapters::browser::{MAX_FRAME_BYTES, NativeResponse};
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::DownloadStore;
-use rustorrent::domain::{DownloadKind, DownloadStatus};
+use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
+
+#[path = "cli_smoke/handoff.rs"]
+mod handoff;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_biotorrent");
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -43,8 +47,12 @@ impl IsolatedProfile {
     }
 
     fn run(&self, arguments: &[&str], input: &[u8]) -> Output {
-        // Each input fits in an empty pipe so writing it cannot wait for the child to read.
-        assert!(input.len() <= 1024, "CLI fixture must stay small");
+        let mut cli = self.spawn(arguments);
+        cli.write_input(input);
+        cli.finish()
+    }
+
+    fn spawn(&self, arguments: &[&str]) -> CliProcess {
         let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let stdout_path = self.root.join(format!("stdout-{sequence}"));
         let stderr_path = self.root.join(format!("stderr-{sequence}"));
@@ -67,32 +75,12 @@ impl IsolatedProfile {
             command.env(variable, &self.profile);
         }
 
-        let started = Instant::now();
-        let mut child = ChildCleanup(command.spawn().expect("spawn compiled biotorrent"));
-        {
-            let mut stdin = child.0.stdin.take().expect("piped child stdin");
-            stdin.write_all(input).expect("write synthetic CLI input");
-        } // Closing stdin delivers EOF after the supplied frame, including empty input.
-
-        let status = loop {
-            if let Some(status) = child.0.try_wait().expect("poll CLI process") {
-                break status;
-            }
-            let output_too_large = [&stdout_path, &stderr_path]
-                .iter()
-                .any(|path| fs::metadata(path).expect("capture metadata").len() > MAX_OUTPUT_BYTES);
-            if started.elapsed() >= PROCESS_TIMEOUT || output_too_large {
-                let _ = child.0.kill();
-                child.0.wait().expect("reap terminated CLI process");
-                panic!("CLI {arguments:?} exceeded its time or output limit");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-
-        Output {
-            status,
-            stdout: read_bounded_output(&stdout_path),
-            stderr: read_bounded_output(&stderr_path),
+        CliProcess {
+            deadline: Instant::now() + PROCESS_TIMEOUT,
+            child: command.spawn().expect("spawn compiled biotorrent"),
+            stdout_path,
+            stderr_path,
+            consumed: 0,
         }
     }
 
@@ -110,13 +98,69 @@ impl Drop for IsolatedProfile {
     }
 }
 
-struct ChildCleanup(Child);
+struct CliProcess {
+    child: Child,
+    deadline: Instant,
+    stdout_path: PathBuf,
+    stderr_path: PathBuf,
+    consumed: usize,
+}
 
-impl Drop for ChildCleanup {
+impl CliProcess {
+    fn write_input(&mut self, input: &[u8]) {
+        // Send one small frame at a time so a stalled child cannot block this write.
+        assert!(input.len() <= 1024, "CLI fixture must stay small");
+        self.child
+            .stdin
+            .as_mut()
+            .expect("piped child stdin")
+            .write_all(input)
+            .expect("write synthetic CLI input");
+    }
+
+    fn poll(&mut self) -> Option<ExitStatus> {
+        assert!(Instant::now() < self.deadline, "CLI timed out");
+        for path in [&self.stdout_path, &self.stderr_path] {
+            let size = fs::metadata(path).expect("capture metadata").len();
+            assert!(size <= MAX_OUTPUT_BYTES, "CLI output limit");
+        }
+        self.child.try_wait().expect("poll CLI process")
+    }
+
+    fn next_native_id(&mut self) -> u64 {
+        loop {
+            assert!(self.poll().is_none(), "native host exited before EOF");
+            let bytes = read_bounded_output(&self.stdout_path);
+            if let Some(response) = decode_native_response(&bytes[self.consumed..]) {
+                self.consumed = bytes.len();
+                assert!(response.ok, "{}", response.message);
+                return response.id.expect("native host task ID");
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn finish(mut self) -> Output {
+        drop(self.child.stdin.take());
+        let status = loop {
+            if let Some(status) = self.poll() {
+                break status;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        };
+        Output {
+            status,
+            stdout: read_bounded_output(&self.stdout_path).split_off(self.consumed),
+            stderr: read_bounded_output(&self.stderr_path),
+        }
+    }
+}
+
+impl Drop for CliProcess {
     fn drop(&mut self) {
         // Also reap the process when an assertion or an I/O operation panics.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -166,16 +210,75 @@ fn native_request_frame(filename: &str) -> Vec<u8> {
 
 fn single_native_response(output: &Output) -> NativeResponse {
     assert_success(output);
-    let header: [u8; 4] = output
-        .stdout
-        .get(..4)
-        .expect("response has a length header")
+    decode_native_response(&output.stdout).expect("complete native response")
+}
+
+// The capture can end partway through a frame while the host is still running.
+fn decode_native_response(bytes: &[u8]) -> Option<NativeResponse> {
+    let header = bytes
+        .get(..4)?
         .try_into()
         .expect("four-byte response header");
     let length = u32::from_le_bytes(header) as usize;
     assert!((1..=MAX_FRAME_BYTES).contains(&length));
-    assert_eq!(output.stdout.len(), 4 + length, "exactly one frame");
-    serde_json::from_slice(&output.stdout[4..]).expect("valid native response JSON")
+    let payload = bytes.get(4..4 + length)?;
+    assert_eq!(bytes.len(), 4 + length, "exactly one frame");
+    Some(serde_json::from_slice(payload).expect("valid native response JSON"))
+}
+
+fn store_with_active_transfers(profile: &IsolatedProfile) -> SqliteStore {
+    let mut store = SqliteStore::open(&profile.db_path()).expect("create desktop database");
+    for status in [DownloadStatus::Checking, DownloadStatus::Downloading] {
+        let id = store.next_id().expect("active ID");
+        store
+            .save(Download::from_persisted(
+                id,
+                format!("active-{status:?}.bin"),
+                DownloadKind::Http,
+                status,
+                Priority::Normal,
+                None,
+                1,
+                Some(64),
+                None,
+            ))
+            .expect("save active transfer");
+    }
+    store
+}
+
+#[test]
+fn browser_host_preserves_active_transfers_until_desktop_recovery() {
+    let profile = IsolatedProfile::new();
+    let store = store_with_active_transfers(&profile);
+    let response =
+        single_native_response(&profile.run(&["--native-host"], &native_request_frame("new.bin")));
+    assert!(response.ok);
+    assert_eq!(store.event_count("recovered").expect("recovery count"), 0);
+    drop(store);
+    let reopened = SqliteStore::open(&profile.db_path()).expect("restart desktop");
+    assert_eq!(
+        reopened.event_count("recovered").expect("recovery count"),
+        2
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_entry_install_matches_printed_entry_without_opening_sqlite() {
+    let profile = IsolatedProfile::new();
+    let printed = profile.run(&["--print-desktop-entry"], &[]);
+    assert_success(&printed);
+    profile.assert_no_profile_writes();
+
+    let installed = profile.run(&["--install-desktop-entry"], &[]);
+    assert_success(&installed);
+    let entry = profile
+        .profile
+        .join("applications")
+        .join("biotorrent.desktop");
+    assert_eq!(fs::read(entry).expect("installed launcher"), printed.stdout);
+    assert!(!profile.db_path().exists(), "installation opened SQLite");
 }
 
 #[test]
@@ -261,12 +364,7 @@ fn native_host_accepts_empty_eof_without_protocol_output() {
     let output = profile.run(&["--native-host"], &[]);
     assert_success(&output);
     assert!(output.stdout.is_empty());
-    assert!(
-        profile.db_path().is_file(),
-        "native host opened its database"
-    );
-    let reopened = SqliteStore::open(&profile.db_path()).expect("reopen native host database");
-    assert!(reopened.list().is_empty());
+    assert!(!profile.db_path().exists(), "empty input opened SQLite");
 }
 
 #[test]
@@ -311,8 +409,6 @@ fn malformed_native_frames_fail_without_protocol_output_or_queued_tasks() {
         let profile = IsolatedProfile::new();
         let output = profile.run(&["--native-host"], &frame);
         assert_cli_error(&output, expected_message);
-        assert!(profile.db_path().is_file());
-        let reopened = SqliteStore::open(&profile.db_path()).expect("reopen rejected request DB");
-        assert!(reopened.list().is_empty());
+        assert!(!profile.db_path().exists(), "malformed frame opened SQLite");
     }
 }

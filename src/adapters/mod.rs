@@ -5,6 +5,7 @@
 
 pub mod artwork;
 pub mod browser;
+pub mod handoff;
 pub mod http;
 pub mod os;
 pub mod persistence;

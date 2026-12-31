@@ -66,7 +66,14 @@ Use cases and orchestration:
 - `os`: file associations, URI handler, tray, notifications, autostart.
   On desktop launch, a native `.torrent` path or a local `file:` URI opens the file-selection preview. The OS adapter decodes the URI once and leaves literal percent signs in native paths unchanged. It ignores file URIs with malformed percent escapes, remote hosts, queries, fragments or paths the preview cannot represent as UTF-8.
 - `remote`: local/LAN API and authentication; later secure internet access.
-- `browser`: Native Messaging host protocol and local IPC bridge.
+- `browser`: Native Messaging framing, manifest generation and validation of add requests.
+- `handoff`: per-profile desktop ownership and bounded, authenticated local requests over a Unix domain socket or a Windows named pipe.
+
+The Linux installer and Settings use `biotorrent.desktop` for the application launcher and MIME defaults. Opt-in autostart uses the same filename in the separate XDG autostart directory. Updating an entry removes a matching generated `rustorrent.desktop` in that directory only after writing its replacement. Disabling autostart removes generated login entries under either name. BioTorrent preserves customized entries and symlinks.
+
+Migration recognizes an exact historical template with an executable named `biotorrent` or `rustorrent`. Added fields, wrapper commands and symlinks are preserved. A path change to another executable with the same name remains indistinguishable from a previous installation location.
+
+The Windows installer and portable registry generator both use the `BioTorrent.TorrentFile` ProgID for `.torrent` files and the `magnet` protocol key for links.
 
 ### Presentation (`ui/`)
 
@@ -119,6 +126,7 @@ rustorrent/
 │   │   ├── persistence/
 │   │   ├── filesystem/
 │   │   ├── os/
+│   │   ├── handoff/
 │   │   ├── remote/
 │   │   └── browser/
 │   └── ui/
@@ -238,6 +246,8 @@ See `DATABASE_DESIGN.md`.
 
 ## 10. Remote management
 
+The opt-in `--remote-api` process has its own application service and view of stored tasks. It skips desktop recovery. Remote commands can change persisted task state, but they do not control desktop workers or refresh an open window.
+
 - Reuse application services; remote routes must not call engines directly.
 - Start with localhost/LAN. Default bind address is loopback.
 - Explicit opt-in to LAN binding, authenticated requests, per-token permissions, request size limits, rate limits and audit events.
@@ -247,17 +257,24 @@ See `DATABASE_DESIGN.md`.
 
 ## 11. Browser-native host
 
-- Extension offers an explicit context-menu/toolbar action and submits the URL/title/referrer only when user requests it.
-- Native host accepts only a small versioned JSON schema with a maximum message size and strict URL validation.
+- The extension sends the selected HTTPS or magnet link only when the user chooses **Download with BioTorrent**. The host accepts version 1 `add` requests for HTTP, HTTPS and magnet links with an optional HTTP filename. Each Native Messaging payload is limited to 64 KiB.
 - The generated manifests point to the BioTorrent executable. Firefox supplies the absolute `com.rustorrent.host.json` path and add-on ID. Chromium supplies the extension origin and an optional Windows parent window handle. These argument forms and `--native-host` select the same stdio loop before GUI startup.
 - The browser enforces the manifest's exact extension ID or origin. Command-line arguments select the process mode and cannot authenticate the caller.
-- The host queues accepted requests in SQLite. The desktop reads the queue on startup. Live updates would require a separate IPC mechanism.
+- For each request, the host checks desktop ownership. It forwards the request to a running desktop and returns the desktop's response, including the task ID on success. With the desktop closed, the host acquires the profile lock, opens a fresh auxiliary store and queues the task without starting workers. It releases the lock before waiting for another frame.
 - Host protocol writes only protocol frames to stdout; diagnostics to stderr/log file.
 
 ## 12. Startup/shutdown and recovery
 
-- Startup: resolve config/data directories, open DB, apply migrations, recover interrupted states, validate paths, start engines and UI.
-- Shutdown: stop accepting new commands, persist final snapshots, cancel workers, await bounded graceful shutdown, close DB, flush tracing.
+The first desktop process takes an exclusive file lock in its data directory before opening SQLite for [crash recovery](DATABASE_DESIGN.md#desktop-ownership-and-recovery). A second desktop launch forwards files and links to the owner, or requests focus if launched without arguments. If forwarding fails, the caller reports the error without opening SQLite. A timeout can occur after the owner has accepted the request, so users should check the queue before retrying.
+
+[ADR 0006](adr/0006-desktop-ownership.md) records ownership and delivery guarantees. The listener retains a single queue slot in each outstanding GUI request, including an expired event, so a stalled GUI cannot accumulate requests indefinitely.
+
+The desktop controller handles startup arguments and incoming requests through the same command path. A local torrent opens a preview and requires confirmation before adding the task. A second file cannot replace a pending preview. HTTP and HTTPS URLs, including those ending in `.torrent`, create HTTP tasks. Magnet links create torrent tasks.
+
+When a link is accepted, the controller selects the new task, clears the search filter and runs the usual queue, schedule, quota and VPN checks. A successful reply acknowledges registration even if the transfer must wait.
+
+On shutdown the desktop rejects new requests, cancels workers, drains events for a bounded time and saves final state before releasing the lock.
+
 - A hard crash must not mark partial files complete. On next startup, validate the part file and resume validators before continuing.
 - Migration failure must preserve the original database (backup/copy before risky migration where needed); fail with a clear recovery message.
 

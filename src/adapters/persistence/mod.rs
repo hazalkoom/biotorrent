@@ -4,8 +4,8 @@
 //! - Think of [`SqliteStore`] as your `better-sqlite3` repository/DAO.
 //! - On startup (`SqliteStore::open`), it enables WAL mode, applies any pending `.sql` migrations
 //!   inside a `BEGIN IMMEDIATE` transaction (serializing concurrent processes), recovers any tasks
-//!   that were interrupted mid-download (`Downloading` -> `Paused`), and loads all tasks into
-//!   memory.
+//!   left in `Checking` or `Downloading` as `Paused`, and loads all tasks into memory.
+//! - [`SqliteStore::open_auxiliary`] skips recovery because the desktop may still own active workers.
 //! - Download IDs come from the `download_id_sequence` table via an atomic
 //!   `UPDATE ... RETURNING`, so multiple processes sharing one database never allocate duplicates.
 
@@ -45,6 +45,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (7, MIGRATION_0007),
 ];
 
+enum OpenMode {
+    DesktopStartup,
+    Auxiliary,
+}
+
 /// SQLite-backed [`DownloadStore`] implementation.
 pub struct SqliteStore {
     conn: Connection,
@@ -64,15 +69,21 @@ impl SqliteStore {
     /// Returns an error string if the database cannot be opened, a migration fails, or persisted
     /// rows contain invalid enum encodings.
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_with_credentials(
-            path,
-            Box::new(FileSecretStore::new(default_secrets_path(path))),
-        )
+        Self::open_with_credentials(path, default_credentials(path))
     }
 
-    /// Opens the database using an explicit [`CredentialStore`] for secrets that must not live in
-    /// SQLite. Production uses the file-backed [`FileSecretStore`]; tests and OS keychain
-    /// deployments can inject their own implementation.
+    /// Opens or creates the database for a helper process that may run alongside the desktop.
+    /// Runs migrations and loads the queue without pausing active transfers or logging recovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if database setup, credential migration or loading the queue fails.
+    pub fn open_auxiliary(path: &Path) -> Result<Self, String> {
+        Self::open_in_mode(path, default_credentials(path), OpenMode::Auxiliary)
+    }
+
+    /// Opens the database and recovers interrupted transfers as in [`Self::open`].
+    /// Uses the supplied [`CredentialStore`] in place of the default [`FileSecretStore`].
     ///
     /// # Errors
     ///
@@ -80,6 +91,14 @@ impl SqliteStore {
     pub fn open_with_credentials(
         path: &Path,
         credentials: Box<dyn CredentialStore>,
+    ) -> Result<Self, String> {
+        Self::open_in_mode(path, credentials, OpenMode::DesktopStartup)
+    }
+
+    fn open_in_mode(
+        path: &Path,
+        credentials: Box<dyn CredentialStore>,
+        mode: OpenMode,
     ) -> Result<Self, String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -94,7 +113,9 @@ impl SqliteStore {
 
         apply_migrations(&mut conn)?;
         scrub_plaintext_source_urls(&mut conn, credentials.as_ref())?;
-        recover_interrupted_downloads(&mut conn)?;
+        if matches!(mode, OpenMode::DesktopStartup) {
+            recover_interrupted_downloads(&mut conn)?;
+        }
         let downloads = load_downloads(&conn, credentials.as_ref())?;
 
         Ok(Self {
@@ -988,9 +1009,8 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(|error| format!("failed to commit migrations: {error}"))
 }
 
-/// Crash-recovery invariant: any task left in `Downloading` when the process terminated
-/// unexpectedly must be downgraded to `Paused` (never `Completed`) so the user/app validates
-/// `.part` and server validators before resuming.
+/// Only desktop startup can assume tasks left in `Downloading` or `Checking` were interrupted.
+/// Pause them so the worker can validate files and resume metadata before transferring again.
 fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
     let tx = conn
         .transaction()
@@ -1138,9 +1158,9 @@ fn store_source_url(
     Ok(redacted)
 }
 
-/// Default credential file location, alongside the SQLite database.
-fn default_secrets_path(db_path: &Path) -> std::path::PathBuf {
-    db_path.with_file_name("secrets.json")
+/// Both desktop and auxiliary processes use the credential file alongside the SQLite database.
+fn default_credentials(db_path: &Path) -> Box<dyn CredentialStore> {
+    Box::new(FileSecretStore::new(db_path.with_file_name("secrets.json")))
 }
 
 /// Idempotently moves secret-bearing `downloads.source_url` values into the credential store and

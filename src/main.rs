@@ -1,18 +1,20 @@
 //! Binary entry point for BioTorrent.
 //!
 //! Explicit CLI modes and browser Native Messaging launches are handled before
-//! desktop startup. Ordinary URLs, magnets and torrent files go to the GUI.
+//! desktop startup. Only the desktop owner runs recovery for a profile.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
 use rustorrent::adapters::browser::{
-    handle_request, is_browser_host_launch, read_frame, render_chromium_host_manifest,
-    render_firefox_host_manifest, write_frame,
+    NativeRequest, NativeResponse, handle_request, is_browser_host_launch, read_frame,
+    render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
 };
+use rustorrent::adapters::handoff::{DesktopRoute, HandoffCommand, route};
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
 use rustorrent::adapters::os::{
     AppPaths, LaunchIntent, parse_launch_intent, render_linux_desktop_entry,
@@ -59,6 +61,17 @@ fn run() -> Result<(), String> {
     if args.iter().any(|arg| arg == "--print-desktop-entry") {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rustorrent"));
         print!("{}", render_linux_desktop_entry(&exe));
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    if args.iter().any(|arg| arg == "--install-desktop-entry") {
+        let exe = std::env::current_exe()
+            .map_err(|err| format!("failed to locate desktop executable: {err}"))?;
+        rustorrent::adapters::os::install_linux_desktop_entry(
+            &AppPaths::linux_applications_dir(),
+            &exe,
+        )?;
         return Ok(());
     }
 
@@ -136,32 +149,50 @@ fn run() -> Result<(), String> {
         return run_cli_download(url, save_dir);
     }
 
-    let paths = AppPaths::resolve();
-    let store = SqliteStore::open(&paths.db_path)?;
-    let mut service = AppService::new(store);
+    run_desktop(&args)
+}
 
-    let mut initial_torrent: Option<PathBuf> = None;
-    for arg in &args {
-        if let Some(intent) = parse_launch_intent(arg) {
-            match intent {
-                LaunchIntent::OpenHttpUrl(url) => {
-                    service
-                        .add_http_download(&url, None)
-                        .map_err(|err| err.to_string())?;
-                }
-                LaunchIntent::OpenMagnet(magnet) => {
-                    service
-                        .add_magnet_download(&magnet)
-                        .map_err(|err| err.to_string())?;
-                }
-                LaunchIntent::OpenTorrentFile(path) => {
-                    initial_torrent = Some(path);
-                }
+fn run_desktop(args: &[String]) -> Result<(), String> {
+    let paths = AppPaths::resolve();
+    let mut pending = VecDeque::new();
+    for mut intent in args.iter().filter_map(|arg| parse_launch_intent(arg)) {
+        if let LaunchIntent::OpenTorrentFile(path) = &mut intent {
+            // The running desktop can have a different working directory.
+            *path = std::path::absolute(path.as_path())
+                .map_err(|err| format!("failed to resolve torrent path: {err}"))?;
+            if path.to_str().is_none() {
+                return Err("torrent path must be valid UTF-8".into());
             }
         }
+        pending.push_back(intent);
     }
 
-    ui::gui::launch_window_with_torrent(service, initial_torrent).map_err(|err| err.to_string())
+    let mut rejected = false;
+    loop {
+        let command = pending
+            .pop_front()
+            .map_or(HandoffCommand::Focus, HandoffCommand::Open);
+        match route(&paths.data_dir, &command)? {
+            DesktopRoute::Primary(owner) => {
+                // Only the current and remaining arguments still need to be processed.
+                if let HandoffCommand::Open(intent) = command {
+                    pending.push_front(intent);
+                }
+                let store = SqliteStore::open(&paths.db_path)?;
+                return ui::gui::launch_desktop(AppService::new(store), pending.into(), owner);
+            }
+            DesktopRoute::Forwarded(response) => rejected |= !response.ok,
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    if rejected {
+        return Err(
+            "Desktop rejected a request. Check the torrent preview or download queue.".into(),
+        );
+    }
+    Ok(())
 }
 
 // A relative fallback or lossy conversion can point the browser at a different binary.
@@ -243,24 +274,42 @@ fn run_cli_download(url: &str, save_dir: PathBuf) -> Result<(), String> {
 
 /// Runs the Native Messaging host loop over `stdin`/`stdout`.
 ///
-/// `stdout` is strictly reserved for 4-byte length-prefixed JSON frames;
-/// any operational error is returned to `main()` and printed to `stderr`.
+/// Only length-prefixed JSON frames go to stdout. Framing errors terminate the
+/// host, while request errors get a framed reply.
 fn run_native_host() -> Result<(), String> {
     let paths = AppPaths::resolve();
-    let store = SqliteStore::open(&paths.db_path)?;
-    let mut service = AppService::new(store);
-
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
 
     while let Some(request) = read_frame(&mut reader)? {
-        let response = handle_request(&mut service, request);
+        let response = route_browser_request(&paths, request);
         write_frame(&mut writer, &response)?;
     }
 
     Ok(())
+}
+
+fn route_browser_request(paths: &AppPaths, request: NativeRequest) -> NativeResponse {
+    let command = HandoffCommand::Browser(request);
+    let unavailable = || NativeResponse {
+        ok: false,
+        id: None,
+        message: "Could not confirm the request. Check the queue before retrying.".into(),
+    };
+    // A missing reply can mean the desktop accepted the request. Never replay it locally.
+    match (route(&paths.data_dir, &command), command) {
+        (Ok(DesktopRoute::Forwarded(response)), _) => response,
+        (Ok(DesktopRoute::Primary(_owner)), HandoffCommand::Browser(request)) => {
+            // Keep ownership through the write, then release it before waiting on stdio.
+            match SqliteStore::open_auxiliary(&paths.db_path) {
+                Ok(store) => handle_request(&mut AppService::new(store), request),
+                Err(_) => unavailable(),
+            }
+        }
+        _ => unavailable(),
+    }
 }
 
 /// Credential-store key for the Remote API control-scope bearer token.
@@ -307,7 +356,7 @@ fn run_remote_api(bind_override: Option<&str>) -> Result<(), String> {
     }
 
     let paths = AppPaths::resolve();
-    let store = SqliteStore::open(&paths.db_path)?;
+    let store = SqliteStore::open_auxiliary(&paths.db_path)?;
     let service = AppService::new(store);
 
     let secret_store = FileSecretStore::new(paths.secrets_file());

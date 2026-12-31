@@ -20,6 +20,33 @@ fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn auxiliary_open_preserves_active_transfers_until_desktop_restart() {
+    let (directory, db_path) = temp_db_path("auxiliary_open");
+    {
+        let mut desktop = SqliteStore::open(&db_path).expect("open desktop database");
+        for kind in [DownloadKind::Torrent, DownloadKind::Http] {
+            let id = desktop.next_id().expect("allocate ID");
+            let mut task = Download::new(id, format!("active-{kind:?}"), kind).expect("task");
+            task.start().expect("start");
+            task.set_checking(kind == DownloadKind::Torrent);
+            desktop.save(task).expect("save active task");
+        }
+
+        let auxiliary = SqliteStore::open_auxiliary(&db_path).expect("open alongside desktop");
+        assert_eq!(auxiliary.list()[0].status(), DownloadStatus::Checking);
+        assert_eq!(auxiliary.list()[1].status(), DownloadStatus::Downloading);
+        assert_eq!(desktop.event_count("recovered").expect("recovery count"), 0);
+    }
+    {
+        let desktop = SqliteStore::open(&db_path).expect("restart desktop");
+        assert_eq!(desktop.event_count("recovered").expect("recovery count"), 2);
+        assert_eq!(desktop.list()[0].status(), DownloadStatus::Paused);
+        assert_eq!(desktop.list()[1].status(), DownloadStatus::Paused);
+    }
+    std::fs::remove_dir_all(directory).expect("remove fixture directory");
+}
+
+#[test]
 fn recovery_preserves_other_states_and_logs_each_interrupted_download_once() {
     let (directory, db_path) = temp_db_path("recovery_status_matrix");
     let mut expected = Vec::new();
@@ -165,7 +192,7 @@ fn persists_downloads_priorities_resume_meta_and_settings_across_restarts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Read the live database because reopening the store would pause active downloads.
+// Read the live database directly to verify the persisted state independently of the store cache.
 fn persisted_status(raw: &rusqlite::Connection, name: &str) -> String {
     raw.query_row(
         "SELECT status FROM downloads WHERE name = ?1",

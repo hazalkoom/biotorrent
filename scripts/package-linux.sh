@@ -47,11 +47,10 @@ if [[ ${XDG_DATA_HOME:-} != /* ]]; then
 fi
 apps_dir="$XDG_DATA_HOME/applications"
 bin_dir="$HOME/.local/bin"
-mkdir -p "$bin_dir" "$apps_dir"
+mkdir -p "$bin_dir"
 install -m 755 "$DIR/biotorrent" "$bin_dir/biotorrent"
-# Render with the final executable path before overwriting an existing launcher.
-entry="$("$bin_dir/biotorrent" --print-desktop-entry)"
-printf '%s\n' "$entry" > "$apps_dir/biotorrent.desktop"
+# Use the installed path and the same legacy launcher migration as Settings.
+"$bin_dir/biotorrent" --install-desktop-entry
 command -v xdg-mime >/dev/null 2>&1 && xdg-mime default biotorrent.desktop application/x-bittorrent x-scheme-handler/magnet || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" || true
 echo "Installed BioTorrent to $bin_dir/biotorrent"

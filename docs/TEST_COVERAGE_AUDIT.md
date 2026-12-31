@@ -1,12 +1,13 @@
 # Test coverage audit
 
-This audit compares the open GitHub issues with main commit `caab36ff` on December 30, 2026. The test-focused change preserves application behavior, persistence formats, adapters and runtime dependencies. Pending bug-fix PRs remain separate.
+The original audit compared open GitHub issues with main commit `caab36ff` on December 30, 2026. The December 31 follow-up adds desktop handoff and coexistence regressions for #61 alongside its implementation.
 
 ## Added automated coverage
 
 | Boundary | Successful and boundary behavior | Failure and recovery behavior |
 | --- | --- | --- |
 | Compiled CLI | Summary and exact browser manifests without profile writes, clean native EOF, one framed response | Invalid arguments and torrent bytes, oversized and truncated frames, separate invocations retaining queued tasks and increasing IDs |
+| Desktop handoff | Compiled secondary processes update the same controller and profile, one native host spans desktop startup and shutdown, confirmed torrent task and selected indices survive source deletion | Live HTTP transfer survives browser submission, auxiliary opens preserve active rows, expired requests cannot accumulate, lost replies cannot replay, malformed frames and mismatched credentials are rejected |
 | Native messaging I/O | Short reads and writes, interrupted reads, adjacent frame boundaries, one flush | Truncated header/body, invalid JSON and request schema, injected read/header-write/body-write/flush failures, oversized response rejected before output |
 | Remote API | Valid control transitions between queued, downloading, paused and stopped states | Read-only tokens cannot start/pause/stop existing tasks, absent IDs return 404, repeated transitions return 409 without changing state |
 | HTTP adapter | Last-Modified resume, ETag precedence, exact output bytes, empty and unknown-length downloads | Missing/malformed/wrong-start Content-Range preserves existing partial bytes, 408/429/503 retries stop after the configured attempt count |
@@ -30,14 +31,14 @@ The [#65 review rules](../AGENTS.md#required-regression-coverage) require lifecy
 
 | Open issue | Remaining work |
 | --- | --- |
-| #61 and #66 | Concurrent live desktop/secondary CLI/native-host ownership, handoff and state visibility, crash recovery while another process remains active, full native-window lifecycle gates |
+| #66 | Native-window activation, installed browser and file-association behavior, and full desktop lifecycle gates beyond the headless controller |
 | #63 and #66 | Managed torrent metadata after source deletion, resolved magnet file lists and verified-piece restart behavior |
 
-These issues remain open. The new tests provide additional coverage for supported behavior and do not claim those acceptance criteria are complete.
+These gaps remain tracked by #63 and #66. The #61 tests establish the controller and process behavior described above. They do not establish native-window activation or payload resume after deleting external torrent metadata.
 
 ## Measurement limits
 
-Rust, Python and JavaScript report production-source line coverage. Python additionally collects branches and subprocess execution. Shell and PowerShell execution, native WebView layout/focus, real browser installation and a live desktop alongside auxiliary processes need their own platform-specific evidence. jsdom assertions establish DOM text and attribute behavior for the tested payloads. They do not establish arbitrary-script, URL-scheme or native browser security.
+Rust, Python and JavaScript report production-source line coverage. Python additionally collects branches and subprocess execution. Shell and PowerShell execution, native WebView layout/focus, real browser installation and a native window alongside auxiliary processes need their own platform-specific evidence. jsdom assertions establish DOM text and attribute behavior for the tested payloads. They do not establish arbitrary-script, URL-scheme or native browser security.
 
 The Python PDF-guide generator remains untested. Coverage reports include its unexecuted lines. Existing dependency/advisory and CodeQL jobs continue unchanged. Coverage instrumentation and the Codecov client run only during development/CI.
 

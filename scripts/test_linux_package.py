@@ -53,9 +53,17 @@ class LinuxInstallerTests(unittest.TestCase):
         executable(
             binary,
             r"""
-            [ "$1" = --print-desktop-entry ]
+            case "$1" in
+                --print-desktop-entry) ;;
+                --install-desktop-entry)
+                    [ ! -f "$HOME/fail-install" ] || exit 1
+                    printf '%s\n' "$0" > "$HOME/installer-command"
+                    mkdir -p "$XDG_DATA_HOME/applications"
+                    exec > "$XDG_DATA_HOME/applications/biotorrent.desktop" ;;
+                *) exit 2 ;;
+            esac
             echo '[Desktop Entry]'
-            if [ -f "$HOME/fail-render" ]; then exit 1; fi
+            echo 'Name=BioTorrent'
             printf 'Exec="%s" %%U\n' "$0"
             echo 'MimeType=application/x-bittorrent;x-scheme-handler/magnet;'
             """,
@@ -88,6 +96,10 @@ class LinuxInstallerTests(unittest.TestCase):
         home = self.root / "Music & Movies"
         result = self.install(HOME=str(home))
         self.assertEqual(result.returncode, 0, result.stderr)
+        # The installed executable owns the same legacy migration as the Settings action.
+        self.assertEqual(
+            (home / "installer-command").read_text().strip(), str(home / ".local/bin/biotorrent")
+        )
         entry = home / ".local/share/applications/biotorrent.desktop"
         lines = entry.read_text().splitlines()
         self.assertIn(f'Exec="{home}/.local/bin/biotorrent" %U', lines)
@@ -118,11 +130,11 @@ class LinuxInstallerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((home / ".local/share/applications/biotorrent.desktop").is_file())
 
-    def test_failed_render_preserves_existing_launcher_and_skips_hooks(self) -> None:
+    def test_failed_install_preserves_existing_launcher_and_skips_hooks(self) -> None:
         entry = self.home / ".local/share/applications/biotorrent.desktop"
         entry.parent.mkdir(parents=True)
         entry.write_text("previous launcher")
-        (self.home / "fail-render").touch()
+        (self.home / "fail-install").touch()
         result = self.install()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(entry.read_text(), "previous launcher")
