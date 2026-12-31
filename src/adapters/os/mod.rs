@@ -317,7 +317,9 @@ fn linux_entry_state(path: &Path, render: fn(&Path) -> String) -> Result<EntrySt
         .strip_suffix(" %U")
         .unwrap_or(command)
         .trim_matches('"');
-    let executable = Path::new(exec).file_name().and_then(|name| name.to_str());
+    let executable = Path::new(exec)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
     if !matches!(executable, Some("biotorrent" | "rustorrent"))
         || exec.contains('"')
         || bytes.len() as u64 > LIMIT

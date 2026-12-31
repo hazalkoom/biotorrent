@@ -291,32 +291,34 @@ pub fn route(directory: &Path, command: &HandoffCommand) -> Result<DesktopRoute,
     if let Some(owner) = DesktopOwner::try_acquire(directory)? {
         return Ok(DesktopRoute::Primary(owner));
     }
-    runtime()?.block_on(async {
-        let discovery = directory.join(DISCOVERY);
-        let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(endpoint) = File::open(&discovery).and_then(Endpoint::read)
-                && let Ok(Ok(mut stream)) =
-                    tokio::time::timeout_at(deadline, platform::connect(&endpoint.name())).await
-            {
+    let runtime = runtime()?;
+    let discovery = directory.join(DISCOVERY);
+    let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(endpoint) = File::open(&discovery).and_then(Endpoint::read)
+            && let Ok(Ok(mut stream)) = runtime.block_on(async {
+                tokio::time::timeout_at(deadline, platform::connect(&endpoint.name())).await
+            })
+        {
+            return runtime.block_on(async {
                 // From here on, no retry is safe. Delivery may precede a lost reply.
-                return timeout(REQUEST_WAIT, forward(&mut stream, &endpoint, command))
+                timeout(REQUEST_WAIT, forward(&mut stream, &endpoint, command))
                     .await
                     .map_err(|_| "Desktop timed out. Check the queue before retrying.")?
                     .map(DesktopRoute::Forwarded)
                     .map_err(|_| {
                         "Could not confirm desktop delivery. Check the queue before retrying."
                             .into()
-                    });
-            }
-            // A short-lived offline browser writer can release the lock without listening.
-            sleep(Duration::from_millis(40)).await;
-            if let Some(owner) = DesktopOwner::try_acquire(directory)? {
-                return Ok(DesktopRoute::Primary(owner));
-            }
+                    })
+            });
         }
-        Err("Desktop is busy or unavailable.".into())
-    })
+        // A short-lived offline browser writer can release the lock without listening.
+        thread::sleep(Duration::from_millis(40));
+        if let Some(owner) = DesktopOwner::try_acquire(directory)? {
+            return Ok(DesktopRoute::Primary(owner));
+        }
+    }
+    Err("Desktop is busy or unavailable.".into())
 }
 
 #[cfg(test)]
