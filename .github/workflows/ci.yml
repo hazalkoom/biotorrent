@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,6 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # All pushes run the DOM and benchmark gates. Keep the full matrix,
+  # supply-chain checks and coverage publication on main, PRs and manual runs.
   ui-tests:
     name: WebView DOM tests
     runs-on: ubuntu-latest
@@ -28,6 +29,9 @@ jobs:
         with:
           node-version: '22.23.4'
           package-manager-cache: false
+
+      - name: Require the WebView DOM suite
+        run: python3 scripts/check-budgets.py ui
 
       - name: Check JavaScript syntax
         run: |
@@ -51,6 +55,7 @@ jobs:
           if-no-files-found: error
 
   quality-and-tests:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     name: Quality & Tests (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -120,6 +125,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   security-audit:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     name: Supply-Chain Security (cargo-deny & cargo-audit)
     runs-on: ubuntu-latest
     steps:
@@ -143,6 +149,7 @@ jobs:
         run: cargo audit --ignore RUSTSEC-2026-0293
 
   coverage:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     name: Code Coverage (LLVM)
     needs: ui-tests
     runs-on: ubuntu-latest
@@ -245,7 +252,7 @@ jobs:
           set -euo pipefail
           cargo bench --bench core_benchmarks --locked -- --json > bench-results.json
 
-      - name: Enforce benchmark budgets
+      - name: Enforce desktop snapshot and core benchmark budgets
         shell: bash
         run: |
           set -euo pipefail
@@ -279,6 +286,7 @@ jobs:
           if-no-files-found: warn
 
   release-build:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     name: Release Binary Check (${{ matrix.os }})
     strategy:
       fail-fast: false

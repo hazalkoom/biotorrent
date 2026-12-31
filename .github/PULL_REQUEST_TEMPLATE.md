@@ -20,6 +20,13 @@ Explain the approach, key alternatives, important invariants, and any architectu
 - [ ] Docs validation
 - [ ] Linux and Windows build/test coverage considered
 
+For each applicable rule, name the tests or report the measurement below. Explain any rule marked N/A.
+
+- [ ] UI or snapshot/command changes extend and pass the DOM suite for every status, disabled controls and preserved focus, drafts, selections and scrolling across 200 ms ticks.
+- [ ] Persistence, launch, native messaging, remote API or transfer changes test an active app with a second CLI or `--native-host` process and a full restart after moving or deleting the external source.
+- [ ] `desktop_snapshot_json` passes its ceiling locally and in CI with 50 downloads including multi-file torrents.
+- [ ] Each form or endpoint showing a redacted secret has a round-trip test proving that an unrelated save preserves the stored secret.
+
 Commands run and results:
 
 ## Risk and recovery

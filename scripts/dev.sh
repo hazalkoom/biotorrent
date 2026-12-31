@@ -56,13 +56,13 @@ Commands:
   lint      Run Clippy with warnings denied
   test      Run tests (nextest if installed, otherwise cargo test)
   ui        Run WebView DOM tests
-  bench     Run performance benchmarks (core_benchmarks)
-  budgets   Run static architecture checks and benchmark ns/op ceiling gates
+  bench     Run core benchmarks and enforce all ns/op ceilings
+  budgets   Check Rust architecture and DOM test files, then run bench
   docs      Build rustdoc without dependencies
   check     Run cargo check for all workspace targets
   security  Run cargo-audit and cargo-deny (both required)
   deps      Check for unused dependencies (cargo-machete)
-  all       Run fmt, lint, check, Rust and UI tests, docs and docs validation
+  all       Run fmt, lint, check, Rust and UI tests, docs, budgets and link validation
 
 Before ui or all, install the UI test dependencies from the repository root.
   npm --prefix tests/ui ci --ignore-scripts
@@ -96,6 +96,7 @@ run_tests() {
 }
 
 run_ui_tests() {
+    run_step "WebView DOM test files" python3 scripts/check-budgets.py ui
     run_step "WebView DOM tests" npm --prefix tests/ui test
 }
 
@@ -107,9 +108,13 @@ run_lint() {
     cargo clippy --workspace --all-targets -- -D warnings -D clippy::dbg_macro -D clippy::todo -D clippy::unimplemented -D clippy::exit
 }
 
+run_benchmark_gate() {
+    cargo bench --bench core_benchmarks --locked -- --json | python3 scripts/check-budgets.py bench --input -
+}
+
 run_budgets() {
-    python3 scripts/check-budgets.py static || return "$?"
-    cargo bench --bench core_benchmarks -- --json | python3 scripts/check-budgets.py bench --input -
+    run_step "Static architecture and DOM checks" python3 scripts/check-budgets.py static
+    run_step "Core benchmark budgets" run_benchmark_gate
 }
 
 cmd="${1:-}"
@@ -131,11 +136,11 @@ case "$cmd" in
         ;;
     bench)
         need_cargo
-        run_step "Core benchmarks" cargo bench --bench core_benchmarks
+        run_step "Core benchmark budgets" run_benchmark_gate
         ;;
     budgets)
         need_cargo
-        run_step "Performance and static architecture budgets" run_budgets
+        run_budgets
         ;;
     docs)
         need_cargo
@@ -165,7 +170,7 @@ case "$cmd" in
         run_step "Workspace & doc tests" run_tests
         run_ui_tests
         run_step "Rustdoc build" run_docs
-        run_step "Static architecture budgets" python3 scripts/check-budgets.py static
+        run_budgets
         run_step "Documentation link validation" python3 scripts/validate-docs.py
         ;;
     -h|--help|help)

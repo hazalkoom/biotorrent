@@ -9,7 +9,7 @@
 
 ## 2. Pull-request CI
 
-Recommended workflow stages (`.github/workflows/ci.yml` runs on `pull_request`, `push` to `main`, and `workflow_dispatch` to avoid duplicate feature-branch runs):
+Every branch or tag push and pull request runs the WebView DOM tests and core benchmark budgets in `.github/workflows/ci.yml`. Pull requests, pushes to `main` and manual runs also run the full matrix, supply-chain checks and coverage publication. A push to an open PR runs the two gates on the branch commit and again on the PR merge commit.
 
 1. Checkout exact commit.
 2. Install pinned stable Rust toolchain; use `Cargo.lock` and locked dependency resolution.
@@ -24,7 +24,9 @@ Recommended workflow stages (`.github/workflows/ci.yml` runs on `pull_request`, 
 11. **Benchmark budget gate:** `cargo bench --bench core_benchmarks --locked -- --json > bench-results.json` followed by `python3 scripts/check-budgets.py bench --input bench-results.json --summary-out bench-summary.md` (no `tee` pipeline masking failures; raw JSON + summary archived as artifacts).
 12. **Coverage baseline:** `cargo llvm-cov --workspace --locked --lcov --output-path lcov.info` with a minimum `50.0%` line-coverage floor.
 
-The separate **WebView DOM tests** job on Ubuntu checks JavaScript syntax for the desktop and browser extension, installs the locked test dependencies, then runs `bash scripts/dev.sh ui`. The local `all` command includes the [DOM suite](TESTING_STRATEGY.md#gui-component-tests). Run the syntax checks separately to reproduce CI.
+The **WebView DOM tests** job checks that required test files exist, checks JavaScript syntax, installs locked dependencies and runs the [DOM suite](TESTING_STRATEGY.md#gui-component-tests) once with coverage. Each `*.test.mjs` module must register at least one case through `harness.mjs`. Keep the required file list in `scripts/check-budgets.py` current when adding or renaming DOM modules. Locally, `bash scripts/dev.sh ui` checks the files and runs the suite without coverage.
+
+The local `bench`, `budgets` and `all` commands enforce the same benchmark ceilings as CI. A failed benchmark process or a missing, invalid or over-budget result fails the check. Reviewers verify that the 50-download `desktop_snapshot_json` fixture still exercises full snapshot construction. They also check the PR's test evidence for new UI behavior, cross-process recovery and redacted fields against [the review rules](../AGENTS.md#required-regression-coverage).
 
 ```bash
 cargo fmt --all -- --check
@@ -33,7 +35,6 @@ node --check assets/ui/app.js
 node --check browser-extension/src/background.js
 npm --prefix tests/ui ci --ignore-scripts
 bash scripts/dev.sh all
-bash scripts/dev.sh budgets
 ```
 
 Initial matrix: `ubuntu-latest` and `windows-latest`, x86-64. Do not claim ARM64 support based only on Linux cross-compilation; test real native runners or reliable target environments before release.
@@ -70,7 +71,7 @@ The supplied YAML files under `templates/workflows/` are starter templates. Revi
 - Performance benchmark trend report; alert on large changes for stable benchmarks.
 - Dependency/license inventory and unused dependency checks.
 
-These jobs can be scheduled; do not burden every small documentation PR with expensive fuzzing or full benchmarks.
+Schedule extended performance runs and fuzzing separately. The core benchmark ceilings still apply to every PR.
 
 ## 6. Release pipeline
 

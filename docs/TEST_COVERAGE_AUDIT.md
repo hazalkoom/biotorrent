@@ -24,14 +24,14 @@ The native messaging benchmark previously encoded a response and passed it to th
 
 The original snapshot benchmark measures serialization of four prebuilt torrent DTOs containing 512 file entries. The [#64 follow-up](TESTING_STRATEGY.md#runtime-benchmark-budgets) adds controller snapshot construction, UI IPC, SQLite WAL writes, selective storage I/O and artwork processing. A fixed workload can expose timing regressions but cannot establish asymptotic scaling behavior.
 
+The [#65 review rules](../AGENTS.md#required-regression-coverage) require lifecycle and secret-preservation evidence on relevant PRs. CI checks that the DOM tests are present and pass and that snapshots stay within budget. Reviewers assess whether the tests exercise each changed behavior.
+
 ## Remaining issue-linked gaps
 
 | Open issue | Remaining work |
 | --- | --- |
 | #61 and #66 | Concurrent live desktop/secondary CLI/native-host ownership, handoff and state visibility, crash recovery while another process remains active, full native-window lifecycle gates |
 | #63 and #66 | Managed torrent metadata after source deletion, resolved magnet file lists and verified-piece restart behavior |
-| #65 | Full cross-process lifecycle enforcement and the remaining governance/template requirements |
-| #68 through #91 with open fix PRs | Their issue-specific regressions remain on the corresponding branches and require independent integration and verification |
 
 These issues remain open. The new tests provide additional coverage for supported behavior and do not claim those acceptance criteria are complete.
 
