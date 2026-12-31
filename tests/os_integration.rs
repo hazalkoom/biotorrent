@@ -20,42 +20,184 @@ fn temp_os_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rustorrent_os_{label}_{nanos}"))
 }
 
+// Earlier versions wrote these entries even after the binary was renamed to biotorrent.
+const OLD_HANDLER: &str = "[Desktop Entry]\n\
+    Type=Application\n\
+    Name=Rustorrent\n\
+    Comment=HTTP/HTTPS and BitTorrent download manager\n\
+    Exec=\"/opt/old location/biotorrent\" %U\n\
+    Terminal=false\n\
+    Categories=Network;FileTransfer;P2P;\n\
+    MimeType=application/x-bittorrent;x-scheme-handler/magnet;\n";
+const OLD_AUTOSTART: &str = "[Desktop Entry]\n\
+    Type=Application\n\
+    Name=Rustorrent\n\
+    Exec=\"/opt/v1/rustorrent\"\n\
+    Terminal=false\n\
+    X-GNOME-Autostart-enabled=true\n";
+
 #[test]
 fn linux_desktop_entry_install_upgrade_and_autostart_toggle() {
     let dir = temp_os_dir("linux_handlers");
     let apps_dir = dir.join("applications");
     let autostart_dir = dir.join("autostart");
+    let exe = Path::new("/opt/v2/biotorrent");
+    let old_handler = apps_dir.join("rustorrent.desktop");
+    let old_autostart = autostart_dir.join("rustorrent.desktop");
+    std::fs::create_dir_all(&apps_dir).expect("applications");
+    std::fs::create_dir_all(&autostart_dir).expect("autostart");
+    std::fs::write(&old_handler, OLD_HANDLER).expect("old handler");
+    std::fs::write(&old_autostart, OLD_AUTOSTART).expect("old autostart");
 
-    // Install v1
-    let installed = install_linux_desktop_entry(&apps_dir, Path::new("/opt/v1/rustorrent"))
-        .expect("install v1");
-    let v1 = std::fs::read_to_string(&installed).expect("read v1");
-    assert!(v1.contains("/opt/v1/rustorrent"));
+    let installed = install_linux_desktop_entry(&apps_dir, exe).expect("upgrade handler");
+    assert_eq!(installed, apps_dir.join("biotorrent.desktop"));
+    let entry = std::fs::read_to_string(&installed).expect("read handler");
+    assert!(entry.lines().any(|line| line == "Name=BioTorrent"));
+    assert!(entry.contains("Exec=\"/opt/v2/biotorrent\" %U"));
+    assert!(!old_handler.exists());
+    assert!(old_autostart.exists());
 
-    // Upgrade v2 (overwrites .desktop cleanly)
-    install_linux_desktop_entry(&apps_dir, Path::new("/opt/v2/rustorrent")).expect("upgrade v2");
-    let v2 = std::fs::read_to_string(&installed).expect("read v2");
-    assert!(v2.contains("/opt/v2/rustorrent"));
-    assert!(!v2.contains("/opt/v1/rustorrent"));
+    install_linux_desktop_entry(&apps_dir, Path::new("/opt/v3/biotorrent")).expect("update");
+    let updated = std::fs::read_to_string(&installed).expect("read updated handler");
+    assert!(updated.contains("/opt/v3/biotorrent"));
+    assert!(!updated.contains("/opt/v2/biotorrent"));
 
-    // Enable & disable autostart
-    set_linux_autostart(&autostart_dir, Path::new("/opt/v2/rustorrent"), true).expect("enable");
-    let autostart_file = autostart_dir.join("rustorrent.desktop");
-    assert!(autostart_file.exists());
+    set_linux_autostart(&autostart_dir, exe, true).expect("enable");
+    let autostart_file = autostart_dir.join("biotorrent.desktop");
+    let entry = std::fs::read_to_string(&autostart_file).expect("read autostart");
+    assert!(entry.lines().any(|line| line == "Name=BioTorrent"));
+    assert!(
+        entry
+            .lines()
+            .any(|line| line == "Exec=\"/opt/v2/biotorrent\"")
+    );
+    assert!(!old_autostart.exists());
 
-    set_linux_autostart(&autostart_dir, Path::new("/opt/v2/rustorrent"), false).expect("disable");
+    set_linux_autostart(&autostart_dir, exe, false).expect("disable");
     assert!(!autostart_file.exists());
+    assert!(installed.exists());
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
 
-    let _ = std::fs::remove_dir_all(&dir);
+#[test]
+fn old_packaged_launcher_is_upgraded_in_place() {
+    let dir = temp_os_dir("old_package");
+    std::fs::create_dir_all(&dir).expect("applications");
+    let target = dir.join("biotorrent.desktop");
+    let old = OLD_HANDLER.replace(
+        "\"/opt/old location/biotorrent\"",
+        "/home/dev/.local/bin/biotorrent",
+    );
+    std::fs::write(&target, old).expect("old package");
+    install_linux_desktop_entry(&dir, Path::new("/opt/biotorrent")).expect("update");
+    let entry = std::fs::read_to_string(&target).expect("updated handler");
+    assert!(entry.contains("Name=BioTorrent\n"));
+    assert!(entry.contains("Exec=\"/opt/biotorrent\" %U"));
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn disabling_autostart_removes_a_legacy_entry_without_enabling_it_first() {
+    let dir = temp_os_dir("disable_old");
+    let exe = Path::new("/opt/new/biotorrent");
+    set_linux_autostart(&dir, exe, false).expect("already disabled");
+    assert!(!dir.exists());
+    std::fs::create_dir_all(&dir).expect("autostart");
+    let legacy = dir.join("rustorrent.desktop");
+    std::fs::write(&legacy, OLD_AUTOSTART).expect("old autostart");
+    set_linux_autostart(&dir, exe, false).expect("disable legacy autostart");
+    assert!(!legacy.exists());
+    assert!(!dir.join("biotorrent.desktop").exists());
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn linux_upgrade_preserves_unrelated_entries_and_customizations() {
+    let dir = temp_os_dir("customized");
+    std::fs::create_dir_all(&dir).expect("test directory");
+    let exe = Path::new("/opt/biotorrent");
+    let legacy = dir.join("rustorrent.desktop");
+    let custom = format!("{OLD_HANDLER}Hidden=true\n");
+    std::fs::write(&legacy, &custom).expect("custom handler");
+    install_linux_desktop_entry(&dir, exe).expect("install");
+    assert_eq!(
+        std::fs::read_to_string(&legacy).expect("custom entry"),
+        custom
+    );
+
+    let login = dir.join("autostart");
+    std::fs::create_dir(&login).expect("autostart directory");
+    let legacy = login.join("rustorrent.desktop");
+    let unrelated = "[Desktop Entry]\nName=Other App\nExec=other\n";
+    std::fs::write(&legacy, unrelated).expect("unrelated entry");
+    set_linux_autostart(&login, exe, true).expect("enable");
+    set_linux_autostart(&login, exe, false).expect("disable");
+    assert_eq!(
+        std::fs::read_to_string(&legacy).expect("other entry"),
+        unrelated
+    );
+    let current = login.join("biotorrent.desktop");
+    std::fs::write(&current, unrelated).expect("unrelated entry");
+    assert!(set_linux_autostart(&login, exe, true).is_err());
+    assert!(set_linux_autostart(&login, exe, false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(current).expect("other entry"),
+        unrelated
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_upgrade_leaves_symlinks_and_their_targets_alone() {
+    let dir = temp_os_dir("linked");
+    std::fs::create_dir_all(&dir).expect("test directory");
+    let other = dir.join("other.desktop");
+    let legacy = dir.join("rustorrent.desktop");
+    let current = dir.join("biotorrent.desktop");
+    std::fs::write(&other, OLD_HANDLER).expect("original entry");
+    std::os::unix::fs::symlink(&other, &legacy).expect("linked legacy entry");
+    std::os::unix::fs::symlink(&other, &current).expect("linked current entry");
+    let exe = Path::new("/opt/biotorrent");
+    assert!(install_linux_desktop_entry(&dir, exe).is_err());
+    assert!(current.is_symlink());
+    std::fs::remove_file(current).expect("remove fixture link");
+    install_linux_desktop_entry(&dir, exe).expect("install");
+    assert!(legacy.is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&other).expect("linked file"),
+        OLD_HANDLER
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn failed_linux_upgrade_preserves_the_working_legacy_entry() {
+    let dir = temp_os_dir("failed_upgrade");
+    std::fs::create_dir_all(dir.join("biotorrent.desktop")).expect("block destination");
+    let legacy = dir.join("rustorrent.desktop");
+    std::fs::write(&legacy, OLD_HANDLER).expect("old handler");
+    assert!(install_linux_desktop_entry(&dir, Path::new("/opt/biotorrent")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&legacy).expect("old entry"),
+        OLD_HANDLER
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
 }
 
 #[test]
 fn windows_reg_script_registers_torrent_and_magnet_under_hkcu() {
-    let reg = render_windows_reg_file(Path::new(r"C:\Users\Dev\rustorrent\rustorrent.exe"));
+    let reg = render_windows_reg_file(Path::new(r"C:\Users\Dev\Bio Torrent\biotorrent.exe"));
     assert!(reg.starts_with("Windows Registry Editor Version 5.00"));
-    assert!(reg.contains(r"[HKEY_CURRENT_USER\Software\Classes\.torrent]"));
-    assert!(reg.contains(r"[HKEY_CURRENT_USER\Software\Classes\magnet]"));
-    assert!(reg.contains(r"C:\\Users\\Dev\\rustorrent\\rustorrent.exe"));
+    assert!(reg.contains(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\.torrent]\r\n@=\"BioTorrent.TorrentFile\""
+    ));
+    assert!(!reg.contains("Rustorrent.Torrent"));
+    let command = r#"@="\"C:\\Users\\Dev\\Bio Torrent\\biotorrent.exe\" \"%1\"""#;
+    for handler in ["BioTorrent.TorrentFile", "magnet"] {
+        let key = format!(r"[HKEY_CURRENT_USER\Software\Classes\{handler}\shell\open\command]");
+        assert!(reg.contains(&format!("{key}\r\n{command}\r\n")));
+    }
 }
 
 #[test]

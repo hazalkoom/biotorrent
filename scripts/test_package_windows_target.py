@@ -84,7 +84,7 @@ echo installer > dist/{PACKAGE}-setup.exe
         executable(binary, r'''
 [ "$1" = --print-windows-reg ] || exit 2
 echo 'Windows Registry Editor Version 5.00'
-for handler in Rustorrent.Torrent magnet; do
+for handler in BioTorrent.TorrentFile magnet; do
     printf '%s\n' '[HKEY_CURRENT_USER\Software\Classes\'"$handler"'\shell\open\command]'
     printf '@="\\"%s\\" \\"%%1\\""\n' "$0"
 done

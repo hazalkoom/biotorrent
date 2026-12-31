@@ -21,7 +21,7 @@ try {
 
     $expected = '@="\"{0}\" \"%1\""' -f $exe.Replace('\', '\\')
     $lines = Get-Content -LiteralPath $reg -Encoding Unicode
-    foreach ($handler in 'Rustorrent.Torrent', 'magnet') {
+    foreach ($handler in 'BioTorrent.TorrentFile', 'magnet') {
         $key = "[HKEY_CURRENT_USER\Software\Classes\$handler\shell\open\command]"
         $inKey = $false
         $commands = @(foreach ($line in $lines) {

@@ -6,6 +6,7 @@
 //! - All OS registration helpers are strictly opt-in and accept explicit target directories so
 //!   automated tests never touch the user's real `$HOME` or registry.
 
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use crate::domain::network::{NetworkInterfaceInfo, is_vpn_interface_name};
@@ -92,8 +93,8 @@ impl AppPaths {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let xdg_data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".local").join("share"));
         xdg_data.join("applications")
     }
@@ -104,8 +105,8 @@ impl AppPaths {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".config"));
         xdg_config.join("autostart")
     }
@@ -168,13 +169,16 @@ pub fn parse_launch_intent(arg: &str) -> Option<LaunchIntent> {
     None
 }
 
+/// Desktop file ID shared by the Linux installer, MIME defaults and opt-in autostart.
+pub const LINUX_DESKTOP_FILE: &str = "biotorrent.desktop";
+
 /// Renders a FreeDesktop `.desktop` entry registering `.torrent` and `magnet:` handlers.
 pub fn render_linux_desktop_entry(exec_path: &Path) -> String {
     let exec = exec_path.display();
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Rustorrent\n\
+         Name=BioTorrent\n\
          Comment=HTTP/HTTPS and BitTorrent download manager\n\
          Exec=\"{exec}\" %U\n\
          Terminal=false\n\
@@ -189,7 +193,7 @@ pub fn render_linux_autostart_entry(exec_path: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Rustorrent\n\
+         Name=BioTorrent\n\
          Exec=\"{exec}\"\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n"
@@ -203,8 +207,10 @@ pub fn render_windows_reg_file(exec_path: &Path) -> String {
     format!(
         "Windows Registry Editor Version 5.00\r\n\r\n\
          [HKEY_CURRENT_USER\\Software\\Classes\\.torrent]\r\n\
-         @=\"Rustorrent.Torrent\"\r\n\r\n\
-         [HKEY_CURRENT_USER\\Software\\Classes\\Rustorrent.Torrent\\shell\\open\\command]\r\n\
+         @=\"BioTorrent.TorrentFile\"\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\BioTorrent.TorrentFile]\r\n\
+         @=\"BitTorrent Metadata File\"\r\n\r\n\
+         [HKEY_CURRENT_USER\\Software\\Classes\\BioTorrent.TorrentFile\\shell\\open\\command]\r\n\
          @=\"\\\"{escaped}\\\" \\\"%1\\\"\"\r\n\r\n\
          [HKEY_CURRENT_USER\\Software\\Classes\\magnet]\r\n\
          @=\"URL:Magnet Protocol\"\r\n\
@@ -214,42 +220,118 @@ pub fn render_windows_reg_file(exec_path: &Path) -> String {
     )
 }
 
-/// Installs or updates `rustorrent.desktop` inside `apps_dir`.
+/// Installs or updates `biotorrent.desktop` inside `apps_dir`, then retires the old generated launcher.
 ///
 /// # Errors
 ///
-/// Returns an error string if the directory cannot be created or the `.desktop` file cannot be
-/// written.
+/// Returns an error if the target is unrelated or customized, writing fails or a legacy entry
+/// cannot be examined or removed.
 pub fn install_linux_desktop_entry(apps_dir: &Path, exec_path: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(apps_dir)
-        .map_err(|err| format!("failed to create desktop apps dir: {err}"))?;
-    let target = apps_dir.join("rustorrent.desktop");
-    std::fs::write(&target, render_linux_desktop_entry(exec_path))
-        .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
-    Ok(target)
+    update_linux_entry(apps_dir, Some(exec_path), render_linux_desktop_entry)
 }
 
-/// Enables or disables the XDG autostart `.desktop` entry inside `autostart_dir`.
+/// Enables or disables BioTorrent at login, including removal of its generated legacy entry.
 ///
 /// # Errors
 ///
-/// Returns an error string if writing or removing the autostart file fails.
+/// Returns an error if the target is unrelated or customized, or a file operation fails.
 pub fn set_linux_autostart(
     autostart_dir: &Path,
     exec_path: &Path,
     enabled: bool,
 ) -> Result<(), String> {
-    let target = autostart_dir.join("rustorrent.desktop");
-    if enabled {
-        std::fs::create_dir_all(autostart_dir)
-            .map_err(|err| format!("failed to create autostart dir: {err}"))?;
-        std::fs::write(&target, render_linux_autostart_entry(exec_path))
-            .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
-    } else if target.exists() {
-        std::fs::remove_file(&target)
-            .map_err(|err| format!("failed to remove {}: {err}", target.display()))?;
-    }
+    update_linux_entry(
+        autostart_dir,
+        enabled.then_some(exec_path),
+        render_linux_autostart_entry,
+    )?;
     Ok(())
+}
+
+fn update_linux_entry(
+    dir: &Path,
+    exec_path: Option<&Path>,
+    render: fn(&Path) -> String,
+) -> Result<PathBuf, String> {
+    let target = dir.join(LINUX_DESKTOP_FILE);
+    let current = linux_entry_state(&target, render)?;
+    if current == EntryState::Other {
+        return Err(format!(
+            "refusing to change unrecognized entry {}",
+            target.display()
+        ));
+    }
+    if let Some(exec) = exec_path {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+        std::fs::write(&target, render(exec))
+            .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
+    } else if current == EntryState::Generated {
+        remove_linux_entry(&target)?;
+    }
+
+    // Only retire the previous launcher once its replacement was written successfully.
+    let legacy = dir.join("rustorrent.desktop");
+    if linux_entry_state(&legacy, render)? == EntryState::Generated {
+        remove_linux_entry(&legacy)?;
+    }
+    Ok(target)
+}
+
+fn remove_linux_entry(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to remove {}: {err}", path.display())),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum EntryState {
+    Missing,
+    Generated,
+    Other,
+}
+
+fn linux_entry_state(path: &Path, render: fn(&Path) -> String) -> Result<EntryState, String> {
+    // Keep links, special files and customized entries out of the migration.
+    const LIMIT: u64 = 8192;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() || meta.len() > LIMIT => return Ok(EntryState::Other),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(EntryState::Missing),
+        Err(err) => return Err(format!("failed to inspect {}: {err}", path.display())),
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let Ok(entry) = std::str::from_utf8(&bytes) else {
+        return Ok(EntryState::Other);
+    };
+    // Compare against the generated template using the executable's previous location.
+    let Some(command) = entry.lines().find_map(|line| line.strip_prefix("Exec=")) else {
+        return Ok(EntryState::Other);
+    };
+    let exec = command
+        .strip_suffix(" %U")
+        .unwrap_or(command)
+        .trim_matches('"');
+    if exec.is_empty() || exec.contains('"') || bytes.len() as u64 > LIMIT {
+        return Ok(EntryState::Other);
+    }
+    let expected = render(Path::new(exec));
+    let legacy = expected.replacen("Name=BioTorrent", "Name=Rustorrent", 1);
+    // The first BioTorrent installer rewrote this line without quoting the installed path.
+    if entry == expected
+        || entry == legacy
+        || (exec.ends_with("/.local/bin/biotorrent")
+            && entry == legacy.replace(&format!("Exec=\"{exec}\" %U"), &format!("Exec={exec} %U")))
+    {
+        Ok(EntryState::Generated)
+    } else {
+        Ok(EntryState::Other)
+    }
 }
 
 /// Best-effort registration of `desktop_file` as the default handler for `.torrent` files
@@ -511,14 +593,14 @@ mod tests {
 
     #[test]
     fn desktop_entry_and_windows_reg_contain_expected_handlers() {
-        let desktop = render_linux_desktop_entry(Path::new("/usr/local/bin/rustorrent"));
+        let desktop = render_linux_desktop_entry(Path::new("/usr/local/bin/biotorrent"));
         assert!(desktop.contains("MimeType=application/x-bittorrent;x-scheme-handler/magnet;"));
-        assert!(desktop.contains("Exec=\"/usr/local/bin/rustorrent\" %U"));
+        assert!(desktop.contains("Exec=\"/usr/local/bin/biotorrent\" %U"));
 
-        let reg = render_windows_reg_file(Path::new(r"C:\Program Files\Rustorrent\rustorrent.exe"));
+        let reg = render_windows_reg_file(Path::new(r"C:\Program Files\BioTorrent\biotorrent.exe"));
         assert!(reg.contains(r"HKEY_CURRENT_USER\Software\Classes\.torrent"));
         assert!(reg.contains(r"HKEY_CURRENT_USER\Software\Classes\magnet"));
-        assert!(reg.contains(r"C:\\Program Files\\Rustorrent\\rustorrent.exe"));
+        assert!(reg.contains(r"C:\\Program Files\\BioTorrent\\biotorrent.exe"));
     }
 
     #[test]
