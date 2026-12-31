@@ -4,6 +4,8 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+- Reuse the desktop window for opened files, links and browser submissions, and keep auxiliary processes from recovering active downloads.
+- Use consistent BioTorrent file-association names and preserve customized legacy launchers during updates.
 - Preserve desktop form drafts, focused controls, modal selections and file scrolling during transfer updates.
 - Send compact background progress and preserve saved proxy settings unless explicitly replaced or cleared.
 

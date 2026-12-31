@@ -71,6 +71,8 @@ Use cases and orchestration:
 
 The Linux installer and Settings use `biotorrent.desktop` for the application launcher and MIME defaults. Opt-in autostart uses the same filename in the separate XDG autostart directory. Updating an entry removes a matching generated `rustorrent.desktop` in that directory only after writing its replacement. Disabling autostart removes generated login entries under either name. BioTorrent preserves customized entries and symlinks.
 
+Migration recognizes an exact historical template with an executable named `biotorrent` or `rustorrent`. Added fields, wrapper commands and symlinks are preserved. A path change to another executable with the same name remains indistinguishable from a previous installation location.
+
 The Windows installer and portable registry generator both use the `BioTorrent.TorrentFile` ProgID for `.torrent` files and the `magnet` protocol key for links.
 
 ### Presentation (`ui/`)
@@ -264,6 +266,8 @@ The opt-in `--remote-api` process has its own application service and view of st
 ## 12. Startup/shutdown and recovery
 
 The first desktop process takes an exclusive file lock in its data directory before opening SQLite for [crash recovery](DATABASE_DESIGN.md#desktop-ownership-and-recovery). A second desktop launch forwards files and links to the owner, or requests focus if launched without arguments. If forwarding fails, the caller reports the error without opening SQLite. A timeout can occur after the owner has accepted the request, so users should check the queue before retrying.
+
+[ADR 0006](adr/0006-desktop-ownership.md) records ownership and delivery guarantees. The listener retains a single queue slot in each outstanding GUI request, including an expired event, so a stalled GUI cannot accumulate requests indefinitely.
 
 The desktop controller handles startup arguments and incoming requests through the same command path. A local torrent opens a preview and requires confirmation before adding the task. A second file cannot replace a pending preview. HTTP and HTTPS URLs, including those ending in `.torrent`, create HTTP tasks. Magnet links create torrent tasks.
 
