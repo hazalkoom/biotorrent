@@ -47,6 +47,12 @@ python3() {
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Requires POSIX Bash")
 class DevScriptTests(unittest.TestCase):
+    def test_ci_runs_desktop_gates_for_all_pushes_and_pull_requests(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for event in ("push", "pull_request"):
+            # A branches filter would silently exclude tags from the push gate.
+            self.assertRegex(workflow, rf"(?m)^  {event}:\n(?!    )")
+
     def run_dev(self, command, expected, **statuses):
         with tempfile.TemporaryDirectory() as tmp:
             stubs = Path(tmp) / "stubs.sh"
@@ -133,7 +139,8 @@ class DomDiscoveryTests(unittest.TestCase):
             # Exercise the real discovery loop without jsdom or a browser.
             (root / "harness.mjs").write_text(
                 'import { test as nodeTest } from "node:test";\n'
-                'export let registeredTests = 0;\n'
+                'let registeredTests = 0;\n'
+                'export function registeredTestCount() { return registeredTests; }\n'
                 'export function test(body) { registeredTests += 1; nodeTest("case", body); }\n',
                 encoding="utf-8",
             )

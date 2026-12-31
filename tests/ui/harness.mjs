@@ -45,7 +45,10 @@ function snapshot(fields) {
 }
 
 // The discovery loop checks that each imported module registers at least one case.
-export let registeredTests = 0;
+let registeredTests = 0;
+export function registeredTestCount() {
+  return registeredTests;
+}
 
 // Bound each case independently of dependency loading and suite startup.
 export function test(name, body) {

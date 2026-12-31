@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -14,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Branch pushes run the DOM and benchmark gates. Keep the full matrix,
+  # All pushes run the DOM and benchmark gates. Keep the full matrix,
   # supply-chain checks and coverage publication on main, PRs and manual runs.
   ui-tests:
     name: WebView DOM tests

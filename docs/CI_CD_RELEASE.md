@@ -9,7 +9,7 @@
 
 ## 2. Pull-request CI
 
-Every branch push and pull request runs the WebView DOM tests and core benchmark budgets in `.github/workflows/ci.yml`. Pull requests, pushes to `main` and manual runs also run the full matrix, supply-chain checks and coverage publication. A push to an open PR runs the two gates on the branch commit and again on the PR merge commit.
+Every branch or tag push and pull request runs the WebView DOM tests and core benchmark budgets in `.github/workflows/ci.yml`. Pull requests, pushes to `main` and manual runs also run the full matrix, supply-chain checks and coverage publication. A push to an open PR runs the two gates on the branch commit and again on the PR merge commit.
 
 1. Checkout exact commit.
 2. Install pinned stable Rust toolchain; use `Cargo.lock` and locked dependency resolution.
