@@ -22,12 +22,14 @@
 Open the [GitHub Releases](https://github.com/hazalkoom/biotorrent/releases) page and download the package for your OS:
 
 - **Windows 10/11 (Installer — recommended):**
-  Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. It installs `biotorrent.exe` into `Program Files\BioTorrent`, adds a Start Menu shortcut, and registers `.torrent` and `magnet:` handlers cleanly.
+  Download `biotorrent-<version>-windows-x86_64-setup.exe` and run it. Leave **Register .torrent files and magnet: links with BioTorrent** selected to open those items in BioTorrent.
 - **Windows 10/11 (Portable `.zip`):**
   Download `biotorrent-<version>-windows-x86_64.zip`, extract, and double-click `biotorrent.exe`.
   To register `.torrent` files and `magnet:` links for your Windows account, open PowerShell in the extracted folder and run `.\generate-handlers.ps1`. Review the generated `register-handlers.reg` in a text editor, then double-click it to import. If you move the folder, regenerate and import the file again.
 - **Linux (Fedora / x86-64 `.zip`):**
   Download `biotorrent-<version>-linux-x86_64.zip`, extract, and run `./biotorrent`. To install for the current user, run `./install-linux.sh` inside the extracted folder. It copies the executable to `~/.local/bin/biotorrent` and writes the launcher to `$XDG_DATA_HOME/applications/biotorrent.desktop`. If `XDG_DATA_HOME` is unset, empty, or relative, the installer uses `~/.local/share`. It also tries to set BioTorrent as the default handler for `.torrent` files and magnet links.
+
+On Linux, **Settings → OS Integration** lets you reinstall the file and link handlers or enable **Start with OS** separately. The launcher and the optional autostart entry both use `biotorrent.desktop` in their respective directories. Updating either entry removes the matching generated `rustorrent.desktop` in that directory. BioTorrent leaves customized entries alone.
 
 ### Build from Source
 Requirements: Rust toolchain (`rustup` / `cargo` stable) and standard system C build tools.
@@ -48,6 +50,19 @@ Launch `biotorrent` (or `cargo run --release`):
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
 You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
+
+### Opening files and links from another app
+
+BioTorrent opens one desktop window per data directory. Launching it again asks the existing window to come to the front. Open an associated file or link, or pass it directly to the executable.
+
+```bash
+biotorrent "./example file.torrent"
+biotorrent "https://example.com/file.iso"
+```
+
+A local `.torrent` file opens the file picker. Confirm or cancel the current preview before opening another. HTTP, HTTPS and magnet links enter the live queue and start when your transfer settings allow. A web URL ending in `.torrent` downloads the metadata file over HTTP. Open the saved file to choose its contents.
+
+If a request times out, check the queue before trying again. BioTorrent may have accepted the request before the reply was lost.
 
 ### Desktop transfer settings
 
@@ -96,8 +111,10 @@ biotorrent --print-chromium-manifest "chrome-extension://<EXTENSION_ID>/"
 biotorrent --summary
 ```
 
+`--remote-api` runs separately. Its commands change stored tasks without controlling workers or refreshing the open desktop window.
+
 ### Browser Extension
-See [browser-extension/README.md](browser-extension/README.md) for Firefox and Chromium installation steps.
+After [installing the extension and registering its host](browser-extension/README.md), right-click an HTTPS or magnet link and choose **Download with BioTorrent**. If the desktop is open, it selects the new task in the queue. Otherwise the host saves it for the next desktop launch. Select **Resume** to start a waiting task.
 
 ## Development & Testing
 
@@ -126,7 +143,7 @@ npm --prefix tests/ui run coverage
 BioTorrent follows a ports-and-adapters (hexagonal) layout:
 - `src/domain/` — Pure domain entities, state transitions, filename sanitization, quotas, and schedules.
 - `src/application/` — `AppService` use cases and `DownloadStore` port trait.
-- `src/adapters/` — `http` (`reqwest`), `torrent` (`librqbit` + `SelectiveFilesystemStorage`), `persistence` (`rusqlite` + migrations), `os`, `browser`, and `remote` (`axum`).
+- `src/adapters/` — `http` (`reqwest`), `torrent` (`librqbit` + `SelectiveFilesystemStorage`), `persistence` (`rusqlite` + migrations), `os`, `browser`, `handoff` (local desktop requests), and `remote` (`axum`).
 - `src/ui/` — Desktop shell using `tao` and `wry` with the web interface in `assets/ui/`.
 
 Additional engineering docs live under `docs/` ([architecture](docs/TECHNICAL_DESIGN.md), [database](docs/DATABASE_DESIGN.md), [security](docs/SECURITY_PRIVACY.md), [roadmap](docs/ROADMAP.md), [testing](docs/TESTING_STRATEGY.md)). See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contribution and vulnerability reporting guidelines.

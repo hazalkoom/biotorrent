@@ -108,6 +108,14 @@ remote_credentials (later, optional)
 - Download IDs: allocated atomically from a durable `download_id_sequence` row (`UPDATE ... RETURNING`) so processes sharing one database never issue duplicate IDs.
 - Migrations: run before engines start inside a `BEGIN IMMEDIATE` transaction so concurrent openers serialize; re-check each version inside the lock and fail closed with a recoverable diagnostic if migration cannot complete.
 
+### Desktop ownership and recovery
+
+The desktop takes an exclusive file lock for the data directory before opening the database for recovery. In one transaction, recovery moves interrupted `Checking` and `Downloading` rows to `Paused` and records one `recovered` event per affected task. It leaves queued tasks and saved progress intact. The desktop holds the lock through its final save.
+
+Each store loads its own in-memory task list. A second launch or a browser request therefore goes directly to the running desktop so it can update both the queue and SQLite. If the desktop is closed, the native host holds the same lock while it opens a fresh auxiliary store and saves one request. The next desktop sees that task on startup. A host waiting for browser input holds no lock.
+
+Both the offline host and the separate Remote API use `SqliteStore::open_auxiliary`. This still applies migrations and loads the queue, but skips recovery and its events. The Remote API maintains its own task list independently of the desktop.
+
 ## 5. Retention and maintenance
 
 - User can clear history without deleting downloaded files.
