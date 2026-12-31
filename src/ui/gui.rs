@@ -21,10 +21,13 @@ use wry::http::{Response, StatusCode, header};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
 use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
+use crate::adapters::browser::{self, NativeRequest, NativeResponse, PROTOCOL_VERSION};
+use crate::adapters::handoff::{DesktopOwner, HandoffCommand, HandoffRequest};
 use crate::adapters::http::{HttpConfig, HttpDownloader};
 use crate::adapters::os::{
-    AppPaths, install_linux_desktop_entry, list_network_interfaces, open_folder_in_file_manager,
-    register_linux_mime_defaults, set_linux_autostart,
+    AppPaths, LINUX_DESKTOP_FILE, LaunchIntent, install_linux_desktop_entry,
+    list_network_interfaces, open_folder_in_file_manager, register_linux_mime_defaults,
+    set_linux_autostart,
 };
 use crate::adapters::torrent::{
     MIN_TORRENT_RATE_BPS, TorrentAdapter, inspect_torrent_bytes, torrent_rate_too_low,
@@ -87,6 +90,7 @@ enum TorrentAction {
 #[derive(Debug)]
 enum UserEvent {
     Ipc(String),
+    Handoff(HandoffRequest),
     FileDrop(PathBuf),
     BrowseResult(PathBuf),
     ArtworkReady(DownloadId),
@@ -582,11 +586,106 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.revealed_source_url = None;
     }
 
+    fn handle_launch_intents(&mut self, intents: Vec<LaunchIntent>) {
+        // Process every argument but keep the first failure visible at startup.
+        let mut first_error = self.last_error.take();
+        for intent in intents {
+            self.handle_handoff(HandoffCommand::Open(intent));
+            first_error = first_error.or_else(|| self.last_error.take());
+        }
+        self.last_error = first_error;
+    }
+
+    fn handle_live_handoff(&mut self, request: HandoffRequest) -> bool {
+        // A timeout can leave a queued event behind while the desktop is busy.
+        if request.reply.is_closed() {
+            return false;
+        }
+        let show_rejection = matches!(&request.command, HandoffCommand::Open(_));
+        let response = self.handle_handoff(request.command);
+        let activate = !self.shutting_down && (response.ok || show_rejection);
+        // The caller may have gone away during submission. The desktop still
+        // needs to render any changes that were already committed.
+        let _ = request.reply.send(response);
+        activate
+    }
+
+    /// Applies a launch or browser request to the desktop's live queue.
+    /// A successful add acknowledges registration even when policy defers the transfer.
+    /// A local file only opens a preview until the user confirms their selection.
+    pub fn handle_handoff(&mut self, command: HandoffCommand) -> NativeResponse {
+        if self.shutting_down {
+            return NativeResponse {
+                ok: false,
+                id: None,
+                message: "Desktop is shutting down.".into(),
+            };
+        }
+        let from_browser = matches!(&command, HandoffCommand::Browser(_));
+        let request = match command {
+            HandoffCommand::Focus => {
+                return NativeResponse {
+                    ok: true,
+                    id: None,
+                    message: "Desktop activated.".into(),
+                };
+            }
+            HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path)) => {
+                self.status_message = None;
+                if self.pending_torrent.is_some() {
+                    self.last_error = Some(
+                        "Finish the current torrent preview before opening another file.".into(),
+                    );
+                } else {
+                    self.open_torrent_preview(&path);
+                }
+                return NativeResponse {
+                    ok: self.last_error.is_none(),
+                    id: None,
+                    message: self
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| "Torrent preview opened.".into()),
+                };
+            }
+            // Preserve the OS classification of HTTP links ending in .torrent.
+            HandoffCommand::Open(
+                LaunchIntent::OpenHttpUrl(url) | LaunchIntent::OpenMagnet(url),
+            ) => NativeRequest {
+                version: PROTOCOL_VERSION,
+                action: "add".into(),
+                url,
+                filename: None,
+            },
+            HandoffCommand::Browser(request) => request,
+        };
+        let response = browser::handle_request(&mut self.service, request);
+        // Browser errors can include untrusted action text. Return them only
+        // to the caller, keeping the desktop's copyable diagnostics unchanged.
+        if from_browser && !response.ok {
+            return response;
+        }
+        self.status_message = None;
+        if let Some(id) = response.id {
+            // An external add should be visible even from Settings or a filtered list.
+            self.active_section = "all".into();
+            self.search_query.clear();
+            self.download_added(DownloadId::new(id));
+        } else {
+            self.last_error = Some(response.message.clone());
+        }
+        response
+    }
+
     /// Parses and runs a single JSON command string received from the WebView.
     pub fn handle_ipc_json(&mut self, raw_json: &str) {
-        self.last_error = None;
-        self.status_message = None;
-        match serde_json::from_str::<DesktopCommand>(raw_json) {
+        let command = serde_json::from_str::<DesktopCommand>(raw_json);
+        // The first state request must still show launch errors and policy feedback.
+        if !matches!(command, Ok(DesktopCommand::GetState)) {
+            self.last_error = None;
+            self.status_message = None;
+        }
+        match command {
             Ok(cmd) => self.apply_command(cmd),
             Err(err) => {
                 self.last_error = Some(format!("Invalid UI command: {err}"));
@@ -818,15 +917,17 @@ impl<S: DownloadStore> DesktopApp<S> {
             self.service.add_http_download(trimmed, None)
         };
         match res {
-            Ok(id) => {
-                self.sync_artwork_title(id);
-                self.select_download(Some(id));
-                self.last_error = None;
-                self.start_next_queued();
-                self.spawn_artwork_fetch(id, false);
-            }
+            Ok(id) => self.download_added(id),
             Err(err) => self.last_error = Some(err.to_string()),
         }
+    }
+
+    fn download_added(&mut self, id: DownloadId) {
+        self.sync_artwork_title(id);
+        self.select_download(Some(id));
+        self.last_error = None;
+        self.start_next_queued();
+        self.spawn_artwork_fetch(id, false);
     }
 
     /// Confirms the pending `.torrent` selection modal and starts transferring selected files.
@@ -2548,7 +2649,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         let apps_dir = AppPaths::linux_applications_dir();
         match install_linux_desktop_entry(&apps_dir, &exe) {
             Ok(path) => {
-                register_linux_mime_defaults("rustorrent.desktop");
+                register_linux_mime_defaults(LINUX_DESKTOP_FILE);
                 self.status_message = Some(format!(
                     "Installed {} and registered .torrent/magnet handlers.",
                     path.display()
@@ -2893,13 +2994,35 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
     service: AppService<S>,
     initial_torrent: Option<PathBuf>,
 ) -> Result<(), String> {
+    let intents = initial_torrent
+        .into_iter()
+        .map(LaunchIntent::OpenTorrentFile)
+        .collect();
+    run_window(service, intents, None)
+}
+
+/// Opens the primary desktop and routes startup and subsequent requests to the same queue.
+///
+/// # Errors
+///
+/// Returns an error if window, WebView or handoff listener setup fails.
+pub fn launch_desktop<S: DownloadStore + 'static>(
+    service: AppService<S>,
+    intents: Vec<LaunchIntent>,
+    owner: DesktopOwner,
+) -> Result<(), String> {
+    run_window(service, intents, Some(owner))
+}
+
+fn run_window<S: DownloadStore + 'static>(
+    service: AppService<S>,
+    intents: Vec<LaunchIntent>,
+    owner: Option<DesktopOwner>,
+) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let mut app = DesktopApp::new(service);
     app.set_event_proxy(proxy.clone());
-    if let Some(path) = initial_torrent {
-        app.open_torrent_preview(&path);
-    }
 
     let window = WindowBuilder::new()
         .with_title("BioTorrent")
@@ -2959,6 +3082,15 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
         .build(&window)
         .map_err(|err| format!("failed to build WebView: {err}"))?;
 
+    let mut listener = owner
+        .map(|owner| {
+            let proxy = event_loop.create_proxy();
+            owner.listen(move |request| {
+                let _ = proxy.send_event(UserEvent::Handoff(request));
+            })
+        })
+        .transpose()?;
+    app.handle_launch_intents(intents);
     let mut delivery = ProgressDelivery::default();
 
     let _web_context = web_context;
@@ -2969,6 +3101,13 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
                 push_state(&mut app, &webview, &mut delivery, true);
                 // Consume the one-shot source reveal so it is never re-sent on later ticks.
                 app.clear_revealed_source();
+            }
+            Event::UserEvent(UserEvent::Handoff(request)) => {
+                if app.handle_live_handoff(request) {
+                    window.set_minimized(false);
+                    window.set_focus();
+                    push_state(&mut app, &webview, &mut delivery, true);
+                }
             }
             Event::UserEvent(UserEvent::FileDrop(path))
             | Event::UserEvent(UserEvent::BrowseResult(path)) => {
@@ -2998,6 +3137,8 @@ pub fn launch_window_with_torrent<S: DownloadStore + 'static>(
             } => {
                 let _ = &_web_context;
                 app.shutdown();
+                // Keep exclusive ownership through the final persistence pass.
+                drop(listener.take());
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -3605,6 +3746,31 @@ mod schedule_tests {
     }
 
     #[test]
+    fn handoff_respects_schedule_and_vpn_before_starting() {
+        let mut app = DesktopApp::new(all_day_service(ScheduleAction::Pause));
+        app.auto_fetch_artwork = false;
+        let http = LaunchIntent::OpenHttpUrl("http://127.0.0.1:1/held.bin".into());
+        let response = app.handle_handoff(HandoffCommand::Open(http.clone()));
+        assert!(response.ok);
+        assert_eq!(app.snapshot().counts.queued, 1);
+        assert_eq!(app.status_message.as_deref(), Some(SCHEDULE_PAUSE_MESSAGE));
+        assert!(!app.has_active_transfers());
+
+        app.apply_network_policy(true, "missing-test-interface".into(), None, true);
+        for id in [1, 2] {
+            app.apply_command(DesktopCommand::ToggleSchedule { id });
+        }
+        assert!(app.handle_handoff(HandoffCommand::Open(http)).ok);
+        assert_eq!(app.snapshot().counts.queued, 2);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("missing-test-interface"))
+        );
+        assert!(!app.has_active_transfers());
+    }
+
+    #[test]
     fn resume_all_keeps_paused_tasks_on_hold_during_schedule_or_vpn_block() {
         let mut app = DesktopApp::new(all_day_service(ScheduleAction::Pause));
         let id = app
@@ -3842,6 +4008,140 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime")
+    }
+
+    #[test]
+    fn handoff_starts_cold_links_and_queues_browser_overflow_in_the_live_view() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.auto_fetch_artwork = false;
+        // Register workers without polling either transfer or contacting any peers.
+        app.runtime = Some(manual_runtime());
+        assert!(app.service.set_max_concurrent(2));
+        app.handle_launch_intents(vec![
+            LaunchIntent::OpenHttpUrl("https://example.invalid/archive.torrent".into()),
+            LaunchIntent::OpenMagnet(format!("magnet:?xt=urn:btih:{}", "ab".repeat(20))),
+        ]);
+        assert!(app.pending_torrent.is_none());
+        assert_eq!(app.service.list_downloads()[0].kind(), DownloadKind::Http);
+        assert!(app.active_cancels.contains_key(&DownloadId::new(1)));
+        assert!(app.torrent_workers.contains_key(&DownloadId::new(2)));
+
+        app.active_section = "completed".into();
+        app.search_query = "old filter".into();
+        let response = app.handle_handoff(HandoffCommand::Browser(NativeRequest {
+            version: PROTOCOL_VERSION,
+            action: "add".into(),
+            url: "https://example.invalid/new?private=value".into(),
+            filename: Some("browser.bin".into()),
+        }));
+        assert!(response.ok);
+        assert_eq!(response.id, Some(3));
+        let state = app.snapshot();
+        assert_eq!(state.selected_id, response.id);
+        assert_eq!(state.downloads[2].name, "browser.bin");
+        assert_eq!(state.downloads[2].status, "Queued");
+        assert_eq!(state.counts.active, 2);
+        assert!(!app.snapshot_json().contains("private=value"));
+    }
+
+    #[test]
+    fn handoff_skips_expired_requests_and_replies_to_live_callers() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.runtime = Some(manual_runtime());
+        app.auto_fetch_artwork = false;
+        let submit = |reply| HandoffRequest {
+            command: HandoffCommand::Open(LaunchIntent::OpenHttpUrl(
+                "https://example.invalid/retry.bin".into(),
+            )),
+            reply,
+        };
+
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        assert!(!app.handle_live_handoff(submit(reply)));
+        assert!(app.service.list_downloads().is_empty());
+        assert!(!app.has_active_transfers());
+
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        assert!(app.handle_live_handoff(submit(reply)));
+        let response = receiver.try_recv().expect("live reply");
+        assert!(response.ok);
+        assert_eq!(response.id, Some(1));
+        assert_eq!(response.message, "queued http download");
+        assert!(app.has_active_transfers());
+
+        app.shutting_down = true;
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        assert!(!app.handle_live_handoff(submit(reply)));
+        assert!(!receiver.try_recv().expect("shutdown reply").ok);
+        assert_eq!(app.service.list_downloads().len(), 1);
+    }
+
+    #[test]
+    fn handoff_focus_and_rejected_browser_requests_leave_the_queue_alone() {
+        let mut app = artwork_app();
+        app.auto_fetch_artwork = false;
+        app.search_query = "one".into();
+        app.last_error = Some("Earlier queue error".into());
+        assert!(app.handle_handoff(HandoffCommand::Focus).ok);
+        assert_eq!(app.search_query, "one");
+        let response = app.handle_handoff(HandoffCommand::Browser(NativeRequest {
+            version: PROTOCOL_VERSION + 1,
+            action: "add".into(),
+            url: "https://example.invalid/new".into(),
+            filename: None,
+        }));
+        assert!(!response.ok);
+        assert_eq!(response.id, None);
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        let request = HandoffRequest {
+            command: HandoffCommand::Browser(NativeRequest {
+                version: PROTOCOL_VERSION,
+                action: "untrusted-action".into(),
+                url: "https://example.invalid/new".into(),
+                filename: None,
+            }),
+            reply,
+        };
+        assert!(!app.handle_live_handoff(request));
+        assert!(!receiver.try_recv().expect("browser rejection").ok);
+        assert_eq!(app.last_error.as_deref(), Some("Earlier queue error"));
+        assert_eq!(app.snapshot().counts.all, 2);
+        assert_eq!(app.snapshot().selected_id, Some(1));
+        assert_eq!(app.search_query, "one");
+        assert!(!app.has_active_transfers());
+    }
+
+    #[test]
+    fn handoff_previews_local_files_and_preserves_an_unconfirmed_selection() {
+        let path =
+            std::env::temp_dir().join(format!("biotorrent-handoff-{}.torrent", std::process::id()));
+        std::fs::write(
+            &path,
+            make_synthetic_multifile_torrent("sample", &[("data.bin", 64)]),
+        )
+        .expect("fixture");
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let open = |path| HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path));
+        let response = app.handle_handoff(open(path.clone()));
+        assert!(response.ok);
+        assert_eq!(response.id, None);
+        std::fs::remove_file(&path).expect("remove fixture");
+        let rejected = app.handle_handoff(open(path.with_file_name("another.torrent")));
+        assert!(!rejected.ok);
+        assert!(rejected.message.contains("preview"));
+        assert_eq!(app.snapshot().pending_torrent.unwrap().name, "sample");
+        app.apply_command(DesktopCommand::CancelPendingTorrent);
+        app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(path)]);
+        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|s| s.contains("read"))
+        );
+        assert!(app.pending_torrent.is_none());
+        assert!(app.service.list_downloads().is_empty());
+        assert!(!app.has_active_transfers());
     }
 
     #[test]

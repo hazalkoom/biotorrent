@@ -3556,6 +3556,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "getrandom 0.4.4",
  "jiff 1.1.1",
  "librqbit",
  "reqwest",

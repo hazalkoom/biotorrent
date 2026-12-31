@@ -10,7 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustorrent::adapters::browser::{MAX_FRAME_BYTES, NativeResponse};
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::DownloadStore;
-use rustorrent::domain::{DownloadKind, DownloadStatus};
+use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
+
+#[path = "cli_smoke/handoff.rs"]
+mod handoff;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_biotorrent");
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -176,6 +179,61 @@ fn single_native_response(output: &Output) -> NativeResponse {
     assert!((1..=MAX_FRAME_BYTES).contains(&length));
     assert_eq!(output.stdout.len(), 4 + length, "exactly one frame");
     serde_json::from_slice(&output.stdout[4..]).expect("valid native response JSON")
+}
+
+fn store_with_active_transfers(profile: &IsolatedProfile) -> SqliteStore {
+    let mut store = SqliteStore::open(&profile.db_path()).expect("create desktop database");
+    for status in [DownloadStatus::Checking, DownloadStatus::Downloading] {
+        let id = store.next_id().expect("active ID");
+        store
+            .save(Download::from_persisted(
+                id,
+                format!("active-{status:?}.bin"),
+                DownloadKind::Http,
+                status,
+                Priority::Normal,
+                None,
+                1,
+                Some(64),
+                None,
+            ))
+            .expect("save active transfer");
+    }
+    store
+}
+
+#[test]
+fn browser_host_preserves_active_transfers_until_desktop_recovery() {
+    let profile = IsolatedProfile::new();
+    let store = store_with_active_transfers(&profile);
+    let response =
+        single_native_response(&profile.run(&["--native-host"], &native_request_frame("new.bin")));
+    assert!(response.ok);
+    assert_eq!(store.event_count("recovered").expect("recovery count"), 0);
+    drop(store);
+    let reopened = SqliteStore::open(&profile.db_path()).expect("restart desktop");
+    assert_eq!(
+        reopened.event_count("recovered").expect("recovery count"),
+        2
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_entry_install_matches_printed_entry_without_opening_sqlite() {
+    let profile = IsolatedProfile::new();
+    let printed = profile.run(&["--print-desktop-entry"], &[]);
+    assert_success(&printed);
+    profile.assert_no_profile_writes();
+
+    let installed = profile.run(&["--install-desktop-entry"], &[]);
+    assert_success(&installed);
+    let entry = profile
+        .profile
+        .join("applications")
+        .join("biotorrent.desktop");
+    assert_eq!(fs::read(entry).expect("installed launcher"), printed.stdout);
+    assert!(!profile.db_path().exists(), "installation opened SQLite");
 }
 
 #[test]
