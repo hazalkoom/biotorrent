@@ -117,11 +117,24 @@ At minimum: formatter, Clippy with warnings denied, unit/integration tests, docs
 
 ### Executed tests and coverage publication
 
-CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in `tests/cli_smoke.rs` uses isolated profiles, bounded output and a ten-second process deadline. It exercises summary and manifest modes, invalid CLI input, offline native messaging and recovery on the next desktop open.
+CI runs workspace unit, integration and documentation tests on Linux, Windows and macOS. The compiled-binary suite in [cli_smoke.rs](../tests/cli_smoke.rs) uses isolated profiles, bounded output and a ten-second deadline for each headless invocation. It exercises summary and manifest modes, invalid CLI input, offline native messaging and recovery on the next desktop open.
 
 The [handoff tests](../tests/cli_smoke/handoff.rs) run compiled secondary processes against a headless desktop controller using the same profile. They check that links appear in the live queue, a local file opens a preview, active rows avoid recovery and a loopback HTTP transfer finishes across a browser submission. Run `cargo test --locked --test cli_smoke --test os_integration` to cover handoff and handler registration. Native smoke tests still need to check window activation, file associations, autostart and the installed browser extension on each platform that supports them.
 
-The same native host stays alive across desktop startup and shutdown in the lifecycle suite. A confirmed local torrent remains queued across shutdown and restart after its external source is deleted. The test checks the saved task and selected file indices. Actual payload recovery from managed metadata belongs to #63. Adapter tests cover malformed frames, capability and greeting mismatches, lost replies, listener cancellation and the single outstanding request limit.
+The same native host stays alive across desktop startup and shutdown in the handoff suite. A confirmed local torrent remains queued across shutdown and restart after its external source is deleted, verifying the saved task, managed metadata copy and selected file indices. Adapter tests cover malformed frames, capability and greeting mismatches, lost replies, listener cancellation and the single outstanding request limit.
+
+The [lifecycle tests](../tests/cli_smoke/lifecycle.rs) run two compiled HTTP downloads against a loopback server and check both outputs after a filename collision. A separate desktop controller test interrupts a real HTTP stream at the monthly quota, reopens SQLite, checks the paused checkpoint and resumes only the missing bytes after a reset. The server checks the range and validator. Controller tests also simulate cumulative BitTorrent upload and download counters alongside HTTP progress, step through schedule boundaries with pending workers, and disconnect and restore a synthetic VPN interface during a live loopback request. These fixtures need no public peers or changes to the host network.
+
+Linux CI also starts the compiled desktop on a private Xvfb display. The test sends Space to the visible BioTorrent window and retries only while a read-only SQLite connection shows the task as paused. It allows 30 seconds for startup and the first request. The harness waits for the desktop to persist the completed status and byte counts, checks the file contents, then terminates the desktop. CI requires the named test to pass so an empty test filter cannot silently succeed. Windows and macOS run the headless lifecycle cases. Native window layout and graceful GUI shutdown still need manual checks.
+
+To repeat the checks locally, install the normal build dependencies. The last command also needs Xvfb, xauth, xdotool and dbus-run-session on Linux. Keep the keyboard test on a private display.
+
+```bash
+cargo test --locked --test cli_smoke lifecycle
+cargo test --locked --lib lifecycle_
+timeout 90s xvfb-run -a dbus-run-session -- env BIOTORRENT_TEST_XVFB=1 \
+  cargo test --locked --test cli_smoke lifecycle::linux_webview_resumes_a_paused_download -- --ignored --exact
+```
 
 The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
 
