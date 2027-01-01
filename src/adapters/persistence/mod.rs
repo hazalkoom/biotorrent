@@ -77,7 +77,8 @@ impl SqliteStore {
     }
 
     /// Opens the database and recovers interrupted transfers as in [`Self::open`].
-    /// Uses the supplied [`CredentialStore`] in place of the default [`FileSecretStore`].
+    /// Uses the supplied [`CredentialStore`] in place of the default
+    /// [`crate::adapters::secrets::FileSecretStore`].
     ///
     /// # Errors
     ///
