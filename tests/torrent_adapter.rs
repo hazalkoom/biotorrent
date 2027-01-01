@@ -7,6 +7,239 @@ use std::path::PathBuf;
 use rustorrent::adapters::torrent::{TorrentAdapter, inspect_torrent_bytes};
 use rustorrent::domain::DownloadId;
 
+async fn wait_for_initial_check(
+    adapter: &TorrentAdapter,
+    id: DownloadId,
+) -> rustorrent::adapters::torrent::TorrentStatsSnapshot {
+    for _ in 0..200 {
+        if let Some(snapshot) = adapter.stats_snapshot(id)
+            && !snapshot.is_checking
+        {
+            return snapshot;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("initial torrent verification timed out");
+}
+
+async fn paused_checkpoint_fixture(label: &str) -> (PathBuf, PathBuf, DownloadId) {
+    let dir = temp_torrent_dir(label);
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).expect("create output");
+    let source = dir.join("zeros.torrent");
+    std::fs::write(
+        &source,
+        synthetic_zero_torrent_bytes(SYNTHETIC_PIECE_LENGTH),
+    )
+    .expect("metainfo");
+    std::fs::write(
+        out.join("zeros.bin"),
+        vec![0; SYNTHETIC_PIECE_LENGTH as usize],
+    )
+    .expect("payload");
+    let adapter = TorrentAdapter::new(out, true)
+        .await
+        .expect("session")
+        .with_resume_cache(dir.join("resume"));
+    let id = DownloadId::new(63);
+    adapter
+        .add_torrent_file(id, &source, Some(vec![0]))
+        .await
+        .expect("add");
+    assert!(wait_for_initial_check(&adapter, id).await.finished);
+    adapter.pause(id).await.expect("pause with checkpoint");
+    adapter.cancel_session();
+    drop(adapter);
+    (dir, source, id)
+}
+
+#[tokio::test]
+async fn pause_saves_verified_checkpoint_and_restart_consumes_it() {
+    let (dir, source, id) = paused_checkpoint_fixture("checkpoint-restart").await;
+    let cache = dir.join("resume/63.json");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache).expect("checkpoint")).expect("JSON");
+    assert_eq!(saved["task_id"], 63);
+    assert_eq!(saved["piece_count"], 1);
+    assert_eq!(saved["verified_pieces"], serde_json::json!([128]));
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("restarted session")
+        .with_resume_cache(dir.join("resume"));
+    adapter
+        .add_torrent_file(id, &source, Some(vec![0]))
+        .await
+        .expect("restore");
+    assert!(wait_for_initial_check(&adapter, id).await.finished);
+    assert_eq!(
+        std::fs::metadata(&cache)
+            .expect("consumed checkpoint")
+            .len(),
+        0
+    );
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn corrupted_sample_is_rechecked_even_when_payload_identity_and_timestamp_match() {
+    let (dir, source, id) = paused_checkpoint_fixture("checkpoint-sampled-corruption").await;
+    let payload = dir.join("out/zeros.bin");
+    let modified = std::fs::metadata(&payload)
+        .expect("payload metadata")
+        .modified()
+        .unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&payload)
+        .unwrap();
+    std::io::Write::write_all(&mut file, &vec![1; SYNTHETIC_PIECE_LENGTH as usize]).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    assert_eq!(
+        std::fs::metadata(&payload).unwrap().modified().unwrap(),
+        modified
+    );
+
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("restarted session")
+        .with_resume_cache(dir.join("resume"));
+    adapter
+        .add_torrent_file(id, &source, Some(vec![0]))
+        .await
+        .expect("sample fallback");
+    let snapshot = wait_for_initial_check(&adapter, id).await;
+    assert!(
+        !snapshot.finished,
+        "a corrupt verified sample must be rejected"
+    );
+    assert_eq!(snapshot.bytes_done, 0);
+    assert_eq!(adapter.session_payload_bytes(), (0, 0));
+    assert_eq!(
+        std::fs::metadata(dir.join("resume/63.json")).unwrap().len(),
+        0
+    );
+    adapter.remove(id, false).await.expect("remove");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn checkpoint_rejects_missing_changed_truncated_and_enlarged_payloads_before_init() {
+    for case in ["missing", "changed", "truncated", "enlarged"] {
+        let (dir, source, id) = paused_checkpoint_fixture(case).await;
+        let payload = dir.join("out/zeros.bin");
+        match case {
+            "missing" => std::fs::remove_file(&payload).expect("remove payload"),
+            "changed" => std::fs::write(&payload, vec![1; SYNTHETIC_PIECE_LENGTH as usize])
+                .expect("change payload"),
+            "truncated" => std::fs::File::options()
+                .write(true)
+                .open(&payload)
+                .expect("open")
+                .set_len(1)
+                .expect("truncate"),
+            "enlarged" => std::fs::File::options()
+                .write(true)
+                .open(&payload)
+                .expect("open")
+                .set_len(SYNTHETIC_PIECE_LENGTH + 1)
+                .expect("enlarge"),
+            _ => unreachable!(),
+        }
+        let adapter = TorrentAdapter::new(dir.join("out"), true)
+            .await
+            .expect("session")
+            .with_resume_cache(dir.join("resume"));
+        adapter
+            .add_torrent_file(id, &source, Some(vec![0]))
+            .await
+            .expect("restore");
+        let snapshot = wait_for_initial_check(&adapter, id).await;
+        if case != "enlarged" {
+            assert!(!snapshot.finished, "{case} payload trusted");
+            assert_eq!(snapshot.bytes_done, 0, "{case} payload trusted");
+        }
+        assert_eq!(
+            std::fs::metadata(dir.join("resume/63.json"))
+                .expect("invalidated cache")
+                .len(),
+            0
+        );
+        adapter.remove(id, false).await.expect("remove");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[tokio::test]
+async fn invalid_checkpoint_falls_back_and_removal_invalidates_a_clean_checkpoint() {
+    let (dir, source, id) = paused_checkpoint_fixture("checkpoint-invalid").await;
+    let cache = dir.join("resume/63.json");
+    std::fs::write(&cache, b"{broken").expect("corrupt cache");
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("session")
+        .with_resume_cache(dir.join("resume"));
+    adapter
+        .add_torrent_file(id, &source, Some(vec![0]))
+        .await
+        .expect("fallback");
+    assert!(wait_for_initial_check(&adapter, id).await.finished);
+    adapter.pause(id).await.expect("save clean checkpoint");
+    assert!(std::fs::metadata(&cache).expect("cache").len() > 0);
+    adapter.remove(id, false).await.expect("remove");
+    assert!(
+        !cache.exists(),
+        "removed tasks release the checkpoint inode"
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn failed_checkpoint_invalidation_prevents_payload_initialization() {
+    let dir = temp_torrent_dir("checkpoint-dirty-failure");
+    std::fs::create_dir_all(dir.join("resume/63.json")).expect("invalid checkpoint directory");
+    let source = dir.join("hello.torrent");
+    std::fs::write(&source, synthetic_torrent_bytes()).expect("metainfo");
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("session")
+        .with_resume_cache(dir.join("resume"));
+    let error = adapter
+        .add_torrent_file(DownloadId::new(63), &source, None)
+        .await
+        .expect_err("unsafe startup must stop");
+    assert!(error.contains("checkpoint"), "{error}");
+    assert!(!dir.join("out/hello.txt").exists());
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn failed_payload_initialization_leaves_no_reusable_checkpoint() {
+    let (dir, source, id) = paused_checkpoint_fixture("checkpoint-prior-error").await;
+    let payload = dir.join("out/zeros.bin");
+    std::fs::remove_file(&payload).expect("remove old file");
+    std::fs::create_dir(&payload).expect("force storage error");
+    let adapter = TorrentAdapter::new(dir.join("out"), true)
+        .await
+        .expect("session")
+        .with_resume_cache(dir.join("resume"));
+    adapter
+        .add_torrent_file(id, &source, Some(vec![0]))
+        .await
+        .expect_err("directory is not writable payload storage");
+    assert_eq!(
+        std::fs::metadata(dir.join("resume/63.json"))
+            .expect("invalidated checkpoint")
+            .len(),
+        0
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
 /// Builds a tiny valid v1 `.torrent` byte buffer for `hello.txt` (11 bytes: `"hello world"`).
 ///
 /// SHA-1("hello world") = 2aae6c35c94fcfb415dbe95f408b9ce91ee846ed.

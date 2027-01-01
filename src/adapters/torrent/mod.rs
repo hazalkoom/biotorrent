@@ -7,18 +7,21 @@
 //! - Never hold a `Mutex` guard across `.await`.
 //! - Never log magnet URIs or tracker URLs.
 
+mod resume;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ListenerMode,
     ListenerOptions, Magnet, ManagedTorrent, ManagedTorrentShared, ManagedTorrentState,
     PeerConnectionOptions, Session, SessionOptions, TorrentMetadata as RqbitTorrentMetadata,
     TorrentStatsState, torrent_from_bytes,
@@ -26,6 +29,7 @@ use librqbit::{
 
 use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
 use crate::domain::{DownloadId, TorrentFileEntry, sanitize_filename};
+use resume::{LoadedCheckpoint, ResumeCache, ResumeValidation};
 
 /// Pure metadata extracted from a `.torrent` file or added magnet/torrent handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +72,7 @@ pub struct TorrentStatsSnapshot {
 }
 
 /// Bound both file-based and in-memory previews before parsing or persisting metainfo.
-pub(crate) const MAX_TORRENT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_TORRENT_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn read_torrent_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let read_error = |err| format!("Failed to read .torrent file: {err}");
@@ -89,7 +93,7 @@ pub(crate) fn read_torrent_bytes(path: &Path) -> Result<Vec<u8>, String> {
 
 fn check_torrent_size(size: u64) -> Result<(), String> {
     if size > MAX_TORRENT_BYTES as u64 {
-        return Err(String::from("The .torrent file exceeds 16 MiB."));
+        return Err(String::from("The .torrent file exceeds 8 MiB."));
     }
     Ok(())
 }
@@ -191,7 +195,36 @@ pub struct TorrentAdapter {
     output_dir: PathBuf,
     handles: Arc<Mutex<HashMap<DownloadId, usize>>>,
     selected_sets: Arc<Mutex<HashMap<DownloadId, SharedSelectedFiles>>>,
+    write_failures: Arc<Mutex<HashMap<DownloadId, Arc<AtomicBool>>>>,
     upload_disabled: bool,
+    resume_cache: Option<ResumeCache>,
+    operations: Arc<Mutex<HashSet<DownloadId>>>,
+    operation_notify: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Clone)]
+struct TaskOperation {
+    _lease: Arc<TaskOperationLease>,
+}
+
+enum TorrentRegistration {
+    Added(Arc<ManagedTorrent>),
+    Existing(Arc<ManagedTorrent>),
+}
+
+struct TaskOperationLease {
+    id: DownloadId,
+    operations: Arc<Mutex<HashSet<DownloadId>>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for TaskOperationLease {
+    fn drop(&mut self) {
+        if let Ok(mut operations) = self.operations.lock() {
+            operations.remove(&self.id);
+        }
+        self.notify.notify_waiters();
+    }
 }
 
 /// librqbit 9.1 requests a full 16 KiB block at once. Its limiter's burst
@@ -213,6 +246,180 @@ fn to_nonzero_u32(bps: Option<u64>) -> Option<NonZeroU32> {
 }
 
 impl TorrentAdapter {
+    /// Enables bounded verified-piece checkpoints under the application profile.
+    ///
+    /// Configure this before cloning the adapter or adding tasks. Successful pauses
+    /// save a checkpoint. Startup validates and consumes it before payload storage
+    /// opens files. Existing constructors keep checkpoints disabled by default.
+    pub fn with_resume_cache(mut self, checkpoint_dir: PathBuf) -> Self {
+        self.resume_cache = Some(ResumeCache::new(checkpoint_dir));
+        self
+    }
+
+    /// Invalidates the saved checkpoint for an offline task before removing its state.
+    ///
+    /// Call this only when the task has no worker. Active tasks use [Self::remove].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the checkpoint cannot be durably invalidated.
+    pub async fn discard_resume_checkpoint(
+        checkpoint_dir: PathBuf,
+        id: DownloadId,
+    ) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || ResumeCache::new(checkpoint_dir).discard(id))
+            .await
+            .map_err(|_| String::from("Torrent resume checkpoint worker failed."))?
+    }
+
+    fn try_reserve_operation(&self, id: DownloadId) -> Result<Option<TaskOperation>, String> {
+        let mut operations = self
+            .operations
+            .lock()
+            .map_err(|_| String::from("torrent operation map lock poisoned"))?;
+        if !operations.insert(id) {
+            return Ok(None);
+        }
+        Ok(Some(TaskOperation {
+            _lease: Arc::new(TaskOperationLease {
+                id,
+                operations: Arc::clone(&self.operations),
+                notify: Arc::clone(&self.operation_notify),
+            }),
+        }))
+    }
+
+    async fn reserve_operation(&self, id: DownloadId) -> Result<TaskOperation, String> {
+        let cancellation = self.session.cancellation_token();
+        let wait = async {
+            loop {
+                let notified = self.operation_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(operation) = self.try_reserve_operation(id)? {
+                    return Ok(operation);
+                }
+                tokio::select! {
+                    () = notified => {}
+                    () = cancellation.cancelled() => return Err(String::from("torrent session was canceled")),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .map_err(|_| format!("timed out waiting for torrent {id} operation"))?
+    }
+
+    async fn invalidate_checkpoint(
+        &self,
+        id: DownloadId,
+        operation: &TaskOperation,
+    ) -> Result<(), String> {
+        let Some(cache) = self.resume_cache.clone() else {
+            return Ok(());
+        };
+        let operation = operation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _operation = operation;
+            cache.invalidate(id)
+        })
+        .await
+        .map_err(|_| String::from("Torrent resume checkpoint worker failed."))?
+    }
+
+    async fn consume_checkpoint(
+        &self,
+        id: DownloadId,
+        info_hash: &str,
+        only_files: Option<&[usize]>,
+        operation: &TaskOperation,
+    ) -> Result<Option<LoadedCheckpoint>, String> {
+        let Some(cache) = self.resume_cache.clone() else {
+            return Ok(None);
+        };
+        let output = self.output_dir.clone();
+        let hash = info_hash.to_owned();
+        let selection = only_files.map(<[usize]>::to_vec);
+        let operation = operation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _operation = operation;
+            cache.consume(id, &hash, &output, selection.as_deref())
+        })
+        .await
+        .map_err(|_| String::from("Torrent resume checkpoint worker failed."))?
+    }
+
+    async fn discard_checkpoint(
+        &self,
+        id: DownloadId,
+        operation: &TaskOperation,
+    ) -> Result<(), String> {
+        let Some(cache) = self.resume_cache.clone() else {
+            return Ok(());
+        };
+        let operation = operation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _operation = operation;
+            cache.discard(id)
+        })
+        .await
+        .map_err(|_| String::from("Torrent resume checkpoint worker failed."))?
+    }
+
+    async fn save_checkpoint(
+        &self,
+        id: DownloadId,
+        handle: &Arc<ManagedTorrent>,
+        operation: &TaskOperation,
+    ) -> Result<(), String> {
+        let Some(cache) = self.resume_cache.clone() else {
+            return Ok(());
+        };
+        if !handle.with_state(|state| matches!(state, ManagedTorrentState::Paused(_))) {
+            // Pausing an initial check only sets its pause intention. No verified
+            // checkpoint is available until that check has fully quiesced.
+            return self.invalidate_checkpoint(id, operation).await;
+        }
+        let failed = self
+            .write_failures
+            .lock()
+            .map_err(|_| String::from("torrent storage map lock poisoned"))?
+            .get(&id)
+            .cloned();
+        let Some(failed) = failed else {
+            self.invalidate_checkpoint(id, operation).await?;
+            return Err(String::from("torrent payload storage state is missing"));
+        };
+        if failed.load(Ordering::Acquire) {
+            self.invalidate_checkpoint(id, operation).await?;
+            return Err(String::from(
+                "torrent payload write failed before pause; resume will verify existing files",
+            ));
+        }
+        let (bits, piece_count) = Api::new(Arc::clone(&self.session), None)
+            .api_dump_haves(handle.id().into())
+            .map_err(|error| format!("failed to export verified torrent pieces: {error}"))?;
+        let metadata = handle
+            .with_metadata(Arc::clone)
+            .map_err(|error| format!("failed to read torrent metadata: {error}"))?;
+        if metadata.lengths().total_pieces() != piece_count {
+            return self.invalidate_checkpoint(id, operation).await;
+        }
+        let bits = bits.into_boxed_slice().into_vec();
+        let selection = handle.only_files();
+        let hash = handle.info_hash().as_string();
+        let output = self.output_dir.clone();
+        let operation = operation.clone();
+        tokio::task::spawn_blocking(move || {
+            // Keep the reservation until this blocking operation actually exits,
+            // including when the async caller is canceled while it is running.
+            let _operation = operation;
+            cache.save(id, &hash, &output, &metadata, selection.as_deref(), bits)
+        })
+        .await
+        .map_err(|_| String::from("Torrent resume checkpoint worker failed."))?
+    }
+
     /// Initializes a new `librqbit` session writing payloads into `output_dir`.
     ///
     /// When `disable_dht` is `true` (used by deterministic local tests), DHT and tracker
@@ -326,6 +533,7 @@ impl TorrentAdapter {
             opts.disable_upload = !cfg.allow_upload_and_seeding;
             opts.fastresume = false;
             opts.persistence = None;
+            opts.disable_local_service_discovery = disable_dht || proxy_normalized.is_some();
             opts
         };
 
@@ -354,7 +562,11 @@ impl TorrentAdapter {
             output_dir,
             handles: Arc::new(Mutex::new(HashMap::new())),
             selected_sets: Arc::new(Mutex::new(HashMap::new())),
+            write_failures: Arc::new(Mutex::new(HashMap::new())),
             upload_disabled: !cfg.allow_upload_and_seeding,
+            resume_cache: None,
+            operations: Arc::new(Mutex::new(HashSet::new())),
+            operation_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -379,6 +591,7 @@ impl TorrentAdapter {
         magnet: &str,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
+        let operation = self.reserve_operation(id).await?;
         // librqbit resolves a magnet before detecting duplicates. Avoid peer discovery for
         // an existing torrent, including one originally added from a local file.
         let parsed = Magnet::parse(magnet).map_err(|_| String::from("invalid magnet link"))?;
@@ -386,13 +599,14 @@ impl TorrentAdapter {
             .as_id20()
             .ok_or_else(|| String::from("magnet link requires a BitTorrent v1 info hash"))?;
         if let Some(handle) = self.session.get(hash.into()) {
-            return self.reuse_torrent(id, &handle).await;
+            return self.reuse_torrent(id, &handle, &operation).await;
         }
         self.add_inner(
             id,
             AddTorrent::from_url(magnet),
             &hash.as_string(),
             initial_magnet_selection(&parsed, only_files),
+            &operation,
         )
         .await
     }
@@ -408,13 +622,16 @@ impl TorrentAdapter {
         path: &Path,
         only_files: Option<Vec<usize>>,
     ) -> Result<TorrentMetadata, String> {
+        let operation = self.reserve_operation(id).await?;
         let path = path.to_owned();
         let bytes = tokio::task::spawn_blocking(move || read_torrent_bytes(&path))
             .await
             .map_err(|_| String::from("Torrent metadata reader failed."))??;
         let meta = inspect_torrent_bytes(&bytes)?;
         let add = AddTorrent::from_bytes(bytes);
-        let added = self.add_inner(id, add, &meta.info_hash, only_files).await?;
+        let added = self
+            .add_inner(id, add, &meta.info_hash, only_files, &operation)
+            .await?;
         Ok(TorrentMetadata {
             name: meta.name,
             info_hash: added.info_hash,
@@ -429,7 +646,32 @@ impl TorrentAdapter {
         add: AddTorrent<'_>,
         info_hash: &str,
         only_files: Option<Vec<usize>>,
+        operation: &TaskOperation,
     ) -> Result<TorrentMetadata, String> {
+        let checkpoint = self
+            .consume_checkpoint(id, info_hash, only_files.as_deref(), operation)
+            .await?;
+        match self
+            .add_fresh_torrent(id, add, only_files, checkpoint)
+            .await?
+        {
+            TorrentRegistration::Added(handle) => Ok(Self::handle_metadata(&handle)),
+            TorrentRegistration::Existing(handle) => {
+                if handle.info_hash().as_string() != info_hash {
+                    return Err(format!("task {id} already manages a different torrent"));
+                }
+                self.reuse_torrent(id, &handle, operation).await
+            }
+        }
+    }
+
+    async fn add_fresh_torrent(
+        &self,
+        id: DownloadId,
+        add: AddTorrent<'_>,
+        only_files: Option<Vec<usize>>,
+        checkpoint: Option<LoadedCheckpoint>,
+    ) -> Result<TorrentRegistration, String> {
         // librqbit checks both the preferred ID and the info hash under its session
         // write lock, before creating storage. This also covers racing adapter clones.
         let preferred_id = usize::try_from(id.as_u64())
@@ -438,28 +680,61 @@ impl TorrentAdapter {
             .as_ref()
             .map(|indices| indices.iter().copied().collect::<HashSet<usize>>());
         let shared_selected = Arc::new(Mutex::new(initial_set));
-        let storage_factory = Some(
-            SelectiveFilesystemStorageFactory::new(
-                self.output_dir.clone(),
-                Arc::clone(&shared_selected),
+        let write_failed = Arc::new(AtomicBool::new(false));
+        let checkpoint_rejected = Arc::new(AtomicBool::new(false));
+        let (initial_verified_pieces, validation) = match checkpoint {
+            Some(checkpoint) => (
+                Some(checkpoint.verified_pieces),
+                Some(checkpoint.validation),
+            ),
+            None => (None, None),
+        };
+        let storage_factory = |validation| {
+            Some(
+                SelectiveFilesystemStorageFactory::new(
+                    self.output_dir.clone(),
+                    Arc::clone(&shared_selected),
+                    Arc::clone(&write_failed),
+                    validation,
+                    Arc::clone(&checkpoint_rejected),
+                )
+                .boxed(),
             )
-            .boxed(),
-        );
+        };
+        let retry_add = match &add {
+            AddTorrent::Url(url) => AddTorrent::Url(url.clone()),
+            AddTorrent::TorrentFileBytes(bytes) => AddTorrent::TorrentFileBytes(bytes.clone()),
+        };
+        let retry_selection = only_files.clone();
         let opts = AddTorrentOptions {
             preferred_id: Some(preferred_id),
             overwrite: true,
             only_files,
-            storage_factory,
+            storage_factory: storage_factory(validation),
+            initial_verified_pieces,
             ..Default::default()
         };
 
-        let resp = self
-            .session
-            .add_torrent(add, Some(opts))
-            .await
-            .map_err(|err| format!("failed to add torrent: {err}"))?;
+        let response = self.session.add_torrent(add, Some(opts)).await;
+        let resp = match response {
+            Err(_) if checkpoint_rejected.load(Ordering::Acquire) => {
+                // Magnet metadata resolution can outlive the first file-stat check.
+                // Rejected storage has opened no payload files. Retry once with the
+                // full checker and the same bounded source and selection.
+                let strict = AddTorrentOptions {
+                    preferred_id: Some(preferred_id),
+                    overwrite: true,
+                    only_files: retry_selection,
+                    storage_factory: storage_factory(None),
+                    ..Default::default()
+                };
+                self.session.add_torrent(retry_add, Some(strict)).await
+            }
+            response => response,
+        }
+        .map_err(|err| format!("failed to add torrent: {err}"))?;
 
-        let handle = match resp {
+        match resp {
             AddTorrentResponse::Added(rid, handle) => {
                 let mut map = self
                     .handles
@@ -471,34 +746,92 @@ impl TorrentAdapter {
                     .map_err(|_| String::from("torrent selection map lock poisoned"))?;
                 map.insert(id, rid);
                 sets.insert(id, shared_selected);
-                handle
+                self.write_failures
+                    .lock()
+                    .map_err(|_| String::from("torrent storage map lock poisoned"))?
+                    .insert(id, write_failed);
+                Ok(TorrentRegistration::Added(handle))
             }
             AddTorrentResponse::AlreadyManaged(_, handle) => {
-                if handle.info_hash().as_string() != info_hash {
-                    return Err(format!("task {id} already manages a different torrent"));
-                }
-                return self.reuse_torrent(id, &handle).await;
+                Ok(TorrentRegistration::Existing(handle))
             }
             AddTorrentResponse::ListOnly(_) => {
-                return Err(String::from("unexpected ListOnly response from librqbit"));
+                Err(String::from("unexpected ListOnly response from librqbit"))
             }
-        };
-        Ok(Self::handle_metadata(&handle))
+        }
+    }
+
+    fn payload_write_failed(&self, id: DownloadId) -> Result<bool, String> {
+        self.write_failures
+            .lock()
+            .map_err(|_| String::from("torrent storage map lock poisoned"))?
+            .get(&id)
+            .map(|failed| failed.load(Ordering::Acquire))
+            .ok_or_else(|| String::from("torrent payload storage state is missing"))
+    }
+
+    async fn rebuild_failed_torrent(
+        &self,
+        id: DownloadId,
+        handle: &Arc<ManagedTorrent>,
+        operation: &TaskOperation,
+    ) -> Result<Arc<ManagedTorrent>, String> {
+        self.invalidate_checkpoint(id, operation).await?;
+        let bytes = handle
+            .with_metadata(|metadata| metadata.torrent_bytes.clone())
+            .map_err(|error| format!("failed to read torrent metadata: {error}"))?;
+        let selected = handle.only_files();
+        // A write can fail after the old tracker marked its piece verified. Its
+        // paused tracker cannot be trusted again, so rebuild from resolved metadata
+        // under this task's existing reservation and run the full checker.
+        self.session
+            .delete(handle.id().into(), false)
+            .await
+            .map_err(|error| {
+                format!("failed to rebuild torrent after payload write error: {error}")
+            })?;
+        self.handles
+            .lock()
+            .map_err(|_| String::from("torrent handle map lock poisoned"))?
+            .remove(&id);
+        self.selected_sets
+            .lock()
+            .map_err(|_| String::from("torrent selection map lock poisoned"))?
+            .remove(&id);
+        self.write_failures
+            .lock()
+            .map_err(|_| String::from("torrent storage map lock poisoned"))?
+            .remove(&id);
+        match self
+            .add_fresh_torrent(id, AddTorrent::from_bytes(bytes), selected, None)
+            .await?
+        {
+            TorrentRegistration::Added(handle) => Ok(handle),
+            TorrentRegistration::Existing(_) => Err(String::from(
+                "torrent was registered by another task during payload write recovery",
+            )),
+        }
     }
 
     async fn reuse_torrent(
         &self,
         id: DownloadId,
         handle: &Arc<ManagedTorrent>,
+        operation: &TaskOperation,
     ) -> Result<TorrentMetadata, String> {
         // Only the successful add owns the storage factory and its shared selection.
         // A concurrent add can see the engine handle before its owner registers it.
         if self.lookup_id(id) != Some(handle.id()) {
             return Err(String::from("torrent is already managed by another task"));
         }
+        if self.payload_write_failed(id)? {
+            let handle = self.rebuild_failed_torrent(id, handle, operation).await?;
+            return Ok(Self::handle_metadata(&handle));
+        }
         // A failed check leaves the pause flag clear. Unpause restarts verification
         // with this handle's storage factory and selected files.
         if handle.is_paused() || handle.with_state(|s| matches!(s, ManagedTorrentState::Error(_))) {
+            self.invalidate_checkpoint(id, operation).await?;
             self.session
                 .unpause(handle)
                 .await
@@ -539,8 +872,10 @@ impl TorrentAdapter {
     ///
     /// # Errors
     ///
-    /// Returns an error string if the torrent handle is unknown or `librqbit` fails to pause.
+    /// Returns an error if the handle is unknown, the engine fails to pause, or a
+    /// checkpoint cannot be saved. A checkpoint error leaves the engine paused.
     pub async fn pause(&self, id: DownloadId) -> Result<(), String> {
+        let operation = self.reserve_operation(id).await?;
         let rqbit_id = self
             .lookup_id(id)
             .ok_or_else(|| format!("torrent {id} is not registered in session"))?;
@@ -548,18 +883,22 @@ impl TorrentAdapter {
             .session
             .get(rqbit_id.into())
             .ok_or_else(|| format!("torrent {id} handle missing from session"))?;
-        self.session
-            .pause(&handle)
-            .await
-            .map_err(|err| format!("failed to pause torrent: {err}"))
+        if let Err(error) = self.session.pause(&handle).await {
+            self.invalidate_checkpoint(id, &operation).await?;
+            return Err(format!("failed to pause torrent: {error}"));
+        }
+        self.save_checkpoint(id, &handle, &operation).await
     }
 
     /// Resumes a paused torrent transfer.
     ///
     /// # Errors
     ///
-    /// Returns an error string if the torrent handle is unknown or `librqbit` fails to unpause.
+    /// Returns an error if the handle is unknown, its saved checkpoint cannot be
+    /// invalidated, or the engine cannot resume or rebuild failed payload storage.
+    /// Payload write failures force verification with fresh storage and piece state.
     pub async fn resume(&self, id: DownloadId) -> Result<(), String> {
+        let operation = self.reserve_operation(id).await?;
         let rqbit_id = self
             .lookup_id(id)
             .ok_or_else(|| format!("torrent {id} is not registered in session"))?;
@@ -567,6 +906,11 @@ impl TorrentAdapter {
             .session
             .get(rqbit_id.into())
             .ok_or_else(|| format!("torrent {id} handle missing from session"))?;
+        self.invalidate_checkpoint(id, &operation).await?;
+        if self.payload_write_failed(id)? {
+            self.rebuild_failed_torrent(id, &handle, &operation).await?;
+            return Ok(());
+        }
         self.session
             .unpause(&handle)
             .await
@@ -588,12 +932,17 @@ impl TorrentAdapter {
     ///
     /// # Errors
     ///
-    /// Returns an error string if `librqbit` fails to delete the torrent.
+    /// Returns an error if checkpoint invalidation or engine deletion fails.
     pub async fn remove(&self, id: DownloadId, delete_files: bool) -> Result<(), String> {
+        let operation = self.reserve_operation(id).await?;
+        self.discard_checkpoint(id, &operation).await?;
         let rqbit_id = self.lookup_id(id);
         let Some(rqbit_id) = rqbit_id else {
             if let Ok(mut sets) = self.selected_sets.lock() {
                 sets.remove(&id);
+            }
+            if let Ok(mut failures) = self.write_failures.lock() {
+                failures.remove(&id);
             }
             return Ok(());
         };
@@ -608,6 +957,9 @@ impl TorrentAdapter {
         }
         if let Ok(mut sets) = self.selected_sets.lock() {
             sets.remove(&id);
+        }
+        if let Ok(mut failures) = self.write_failures.lock() {
+            failures.remove(&id);
         }
         Ok(())
     }
@@ -627,6 +979,7 @@ impl TorrentAdapter {
         id: DownloadId,
         selected: &[usize],
     ) -> Result<(), String> {
+        let operation = self.reserve_operation(id).await?;
         let rqbit_id = self
             .lookup_id(id)
             .ok_or_else(|| format!("torrent {id} is not registered in session"))?;
@@ -662,6 +1015,7 @@ impl TorrentAdapter {
             ));
         }
 
+        self.invalidate_checkpoint(id, &operation).await?;
         *shared
             .lock()
             .map_err(|_| String::from("torrent selection lock poisoned"))? =
@@ -786,13 +1140,25 @@ impl TorrentAdapter {
 struct SelectiveFilesystemStorageFactory {
     output_folder: PathBuf,
     selected_files: SharedSelectedFiles,
+    write_failed: Arc<AtomicBool>,
+    resume_validation: Arc<Mutex<Option<ResumeValidation>>>,
+    checkpoint_rejected: Arc<AtomicBool>,
 }
 
 impl SelectiveFilesystemStorageFactory {
-    fn new(output_folder: PathBuf, selected_files: SharedSelectedFiles) -> Self {
+    fn new(
+        output_folder: PathBuf,
+        selected_files: SharedSelectedFiles,
+        write_failed: Arc<AtomicBool>,
+        resume_validation: Option<ResumeValidation>,
+        checkpoint_rejected: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             output_folder,
             selected_files,
+            write_failed,
+            resume_validation: Arc::new(Mutex::new(resume_validation)),
+            checkpoint_rejected,
         }
     }
 }
@@ -803,11 +1169,27 @@ impl StorageFactory for SelectiveFilesystemStorageFactory {
     fn create(
         &self,
         _shared: &ManagedTorrentShared,
-        _metadata: &RqbitTorrentMetadata,
+        metadata: &RqbitTorrentMetadata,
     ) -> anyhow::Result<Self::Storage> {
+        let validation = self
+            .resume_validation
+            .lock()
+            .map_err(|_| anyhow::anyhow!("torrent resume validation lock poisoned"))?
+            .take();
+        if validation.as_ref().is_some_and(|validation| {
+            !validation.validate_before_storage(&self.output_folder, metadata)
+        }) {
+            self.checkpoint_rejected.store(true, Ordering::Release);
+            return Err(anyhow::anyhow!(
+                "torrent resume checkpoint changed before storage initialization"
+            ));
+        }
         Ok(SelectiveFilesystemStorage {
             output_folder: self.output_folder.clone(),
             selected_files: Arc::clone(&self.selected_files),
+            write_failed: Arc::clone(&self.write_failed),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Mutex::new(Vec::new()),
             slots: Mutex::new(Vec::new()),
         })
@@ -947,7 +1329,10 @@ fn read_covered_boundary(boundary: &HashMap<u64, Vec<u8>>, offset: u64, buf: &mu
 struct SelectiveFilesystemStorage {
     output_folder: PathBuf,
     selected_files: SharedSelectedFiles,
+    write_failed: Arc<AtomicBool>,
+    retired: AtomicBool,
     file_paths: Mutex<Vec<Option<PathBuf>>>,
+    io_gate: Arc<Mutex<()>>,
     slots: Mutex<Vec<FileSlot>>,
 }
 
@@ -962,6 +1347,9 @@ pub fn selective_storage_benchmark_fixture(
     let storage = SelectiveFilesystemStorage {
         output_folder: directory.to_owned(),
         selected_files: Arc::new(Mutex::new(Some(HashSet::from([0])))),
+        write_failed: Default::default(),
+        retired: Default::default(),
+        io_gate: Default::default(),
         file_paths: Mutex::new(vec![
             Some(directory.join("selected.bin")),
             Some(directory.join("skipped.bin")),
@@ -1087,6 +1475,10 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        let _io = self
+            .io_gate
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage I/O gate poisoned"))?;
         let selected_and_path = if self.is_file_selected(file_id) {
             self.file_path_for(file_id)
         } else {
@@ -1125,59 +1517,76 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
-        let selected_and_path = if self.is_file_selected(file_id) {
-            self.file_path_for(file_id)
-        } else {
-            None
-        };
-        let disk_file = {
-            let mut guard = self
-                .slots
-                .lock()
-                .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
-            let slot = guard
-                .get_mut(file_id)
-                .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
-            if matches!(slot, FileSlot::Skipped { .. }) && selected_and_path.is_some() {
-                drop(guard);
-                // Re-check and promote cleanly using single helper without nested locks.
-                return self.promote_and_write(file_id, offset, buf);
-            }
-            match slot {
-                FileSlot::Disk { file } => Some(Arc::clone(file)),
-                FileSlot::Skipped {
-                    boundary,
-                    cached_bytes,
-                } => {
-                    if buf.len() > MAX_SKIPPED_BOUNDARY_BYTES {
-                        return Ok(());
-                    }
-                    if let Some(prev) = boundary.remove(&offset) {
-                        *cached_bytes = cached_bytes.saturating_sub(prev.len());
-                    }
-                    while boundary.len() >= MAX_SKIPPED_BOUNDARY_ENTRIES
-                        || cached_bytes.saturating_add(buf.len()) > MAX_SKIPPED_BOUNDARY_BYTES
-                    {
-                        let Some(&evict_key) = boundary.keys().min() else {
-                            break;
-                        };
-                        if let Some(evicted) = boundary.remove(&evict_key) {
-                            *cached_bytes = cached_bytes.saturating_sub(evicted.len());
-                        }
-                    }
-                    *cached_bytes = cached_bytes.saturating_add(buf.len());
-                    boundary.insert(offset, buf.to_vec());
-                    None
-                }
-            }
-        };
-        if let Some(file) = disk_file {
-            write_all_at(&file, offset, buf)?;
+        let _io = self
+            .io_gate
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage I/O gate poisoned"))?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err(anyhow::anyhow!("selective storage was retired by pause"));
         }
-        Ok(())
+        let result = (|| -> anyhow::Result<()> {
+            let selected_and_path = if self.is_file_selected(file_id) {
+                self.file_path_for(file_id)
+            } else {
+                None
+            };
+            let disk_file = {
+                let mut guard = self
+                    .slots
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+                let slot = guard
+                    .get_mut(file_id)
+                    .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+                if matches!(slot, FileSlot::Skipped { .. }) && selected_and_path.is_some() {
+                    drop(guard);
+                    // Re-check and promote cleanly using single helper without nested locks.
+                    return self.promote_and_write(file_id, offset, buf);
+                }
+                match slot {
+                    FileSlot::Disk { file } => Some(Arc::clone(file)),
+                    FileSlot::Skipped {
+                        boundary,
+                        cached_bytes,
+                    } => {
+                        if buf.len() > MAX_SKIPPED_BOUNDARY_BYTES {
+                            return Ok(());
+                        }
+                        if let Some(prev) = boundary.remove(&offset) {
+                            *cached_bytes = cached_bytes.saturating_sub(prev.len());
+                        }
+                        while boundary.len() >= MAX_SKIPPED_BOUNDARY_ENTRIES
+                            || cached_bytes.saturating_add(buf.len()) > MAX_SKIPPED_BOUNDARY_BYTES
+                        {
+                            let Some(&evict_key) = boundary.keys().min() else {
+                                break;
+                            };
+                            if let Some(evicted) = boundary.remove(&evict_key) {
+                                *cached_bytes = cached_bytes.saturating_sub(evicted.len());
+                            }
+                        }
+                        *cached_bytes = cached_bytes.saturating_add(buf.len());
+                        boundary.insert(offset, buf.to_vec());
+                        None
+                    }
+                }
+            };
+            if let Some(file) = disk_file {
+                write_all_at(&file, offset, buf)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.write_failed.store(true, Ordering::Release);
+        }
+        result
     }
 
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        let _io = self
+            .io_gate
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage I/O gate poisoned"))?;
         let mut guard = self
             .slots
             .lock()
@@ -1223,28 +1632,45 @@ impl TorrentStorage for SelectiveFilesystemStorage {
     }
 
     fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
-        let selected_and_path = if self.is_file_selected(file_id) {
-            self.file_path_for(file_id)
-        } else {
-            None
-        };
-        let mut guard = self
-            .slots
+        let _io = self
+            .io_gate
             .lock()
-            .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
-        let slot = guard
-            .get_mut(file_id)
-            .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
-        if let Some(full_path) = selected_and_path {
-            Self::promote_slot(slot, &full_path)?;
+            .map_err(|_| anyhow::anyhow!("selective storage I/O gate poisoned"))?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err(anyhow::anyhow!("selective storage was retired by pause"));
         }
-        if let FileSlot::Disk { file } = slot {
-            file.set_len(length)?;
+        let result = (|| -> anyhow::Result<()> {
+            let selected_and_path = if self.is_file_selected(file_id) {
+                self.file_path_for(file_id)
+            } else {
+                None
+            };
+            let mut guard = self
+                .slots
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
+            let slot = guard
+                .get_mut(file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing file slot {file_id}"))?;
+            if let Some(full_path) = selected_and_path {
+                Self::promote_slot(slot, &full_path)?;
+            }
+            if let FileSlot::Disk { file } = slot {
+                file.set_len(length)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.write_failed.store(true, Ordering::Release);
         }
-        Ok(())
+        result
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        let _io = self
+            .io_gate
+            .lock()
+            .map_err(|_| anyhow::anyhow!("selective storage I/O gate poisoned"))?;
         let taken_paths = self
             .file_paths
             .lock()
@@ -1255,9 +1681,13 @@ impl TorrentStorage for SelectiveFilesystemStorage {
             .lock()
             .map_err(|_| anyhow::anyhow!("selective storage lock poisoned"))?;
         let taken = std::mem::take(&mut *guard);
+        self.retired.store(true, Ordering::Release);
         Ok(Box::new(Self {
             output_folder: self.output_folder.clone(),
             selected_files: Arc::clone(&self.selected_files),
+            write_failed: Arc::clone(&self.write_failed),
+            retired: Default::default(),
+            io_gate: Arc::clone(&self.io_gate),
             file_paths: Mutex::new(taken_paths),
             slots: Mutex::new(taken),
         }))
@@ -1287,6 +1717,317 @@ impl SelectiveFilesystemStorage {
 #[cfg(test)]
 mod tests {
     use super::{Path, SelectiveFilesystemStorage, TorrentAdapter, TorrentStorage};
+
+    #[tokio::test]
+    async fn task_operation_reservation_survives_canceled_callers() {
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .expect("session");
+        let id = crate::domain::DownloadId::new(63);
+        let operation = adapter.reserve_operation(id).await.expect("reserve");
+        let blocking_operation = operation.clone();
+        drop(operation);
+        assert!(adapter.try_reserve_operation(id).unwrap().is_none());
+        let unrelated = adapter
+            .reserve_operation(crate::domain::DownloadId::new(64))
+            .await
+            .expect("unrelated task remains available");
+        drop(blocking_operation);
+        assert!(adapter.try_reserve_operation(id).unwrap().is_some());
+        drop(unrelated);
+    }
+
+    #[tokio::test]
+    async fn task_operation_waits_for_draining_work_and_cancels_without_reserving() {
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .unwrap();
+        let id = crate::domain::DownloadId::new(63);
+        let operation = adapter.reserve_operation(id).await.unwrap();
+        let other = adapter.clone();
+        let waiting = tokio::spawn(async move { other.reserve_operation(id).await });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        drop(operation);
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let other = adapter.clone();
+        let canceled = tokio::spawn(async move { other.reserve_operation(id).await.map(|_| ()) });
+        tokio::task::yield_now().await;
+        canceled.abort();
+        assert!(canceled.await.unwrap_err().is_cancelled());
+        assert!(adapter.try_reserve_operation(id).unwrap().is_none());
+        drop(next);
+        assert!(adapter.try_reserve_operation(id).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn session_cancellation_wakes_operation_waiters() {
+        let adapter = TorrentAdapter::new(std::env::temp_dir(), true)
+            .await
+            .unwrap();
+        let id = crate::domain::DownloadId::new(63);
+        let operation = adapter.reserve_operation(id).await.unwrap();
+        let other = adapter.clone();
+        let waiting = tokio::spawn(async move { other.reserve_operation(id).await.map(|_| ()) });
+        tokio::task::yield_now().await;
+        adapter.cancel_session();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect_err("canceled session");
+        assert!(error.contains("canceled"));
+        drop(operation);
+    }
+
+    #[test]
+    fn storage_take_waits_for_io_and_rejects_writes_through_retired_storage() {
+        let storage = std::sync::Arc::new(SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
+            file_paths: Default::default(),
+            slots: std::sync::Mutex::new(vec![super::FileSlot::Skipped {
+                boundary: Default::default(),
+                cached_bytes: 0,
+            }]),
+        });
+        let gate = storage.io_gate.lock().expect("in-flight I/O");
+        let other = std::sync::Arc::clone(&storage);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (finished_tx, finished_rx) = std::sync::mpsc::sync_channel(1);
+        let taker = std::thread::spawn(move || {
+            started_tx.send(()).expect("started");
+            let taken = other.take().expect("take");
+            finished_tx.send(taken).expect("finished");
+        });
+        started_rx.recv().expect("start take");
+        assert!(finished_rx.try_recv().is_err());
+        drop(gate);
+        let taken = finished_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("quiescent take");
+        taker.join().expect("join");
+        assert!(storage.pwrite_all(0, 0, b"stale").is_err());
+        assert!(!storage.write_failed.load(super::Ordering::Acquire));
+        taken
+            .pwrite_all(0, 0, b"fresh")
+            .expect("moved storage writes");
+        let mut bytes = [0; 5];
+        taken
+            .pread_exact(0, 0, &mut bytes)
+            .expect("moved storage reads");
+        assert_eq!(&bytes, b"fresh");
+    }
+
+    #[test]
+    fn payload_write_failure_survives_storage_transfer_to_pause() {
+        let storage = SelectiveFilesystemStorage {
+            output_folder: std::env::temp_dir(),
+            selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
+            file_paths: Default::default(),
+            slots: Default::default(),
+        };
+        assert!(storage.pwrite_all(0, 0, b"payload").is_err());
+        assert!(storage.write_failed.load(super::Ordering::Acquire));
+        storage.take().expect("pause transfer");
+        assert!(storage.write_failed.load(super::Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn prior_payload_write_error_prevents_clean_pause_checkpoint() {
+        use crate::domain::DownloadId;
+
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-pause-write-error-{}",
+            std::process::id()
+        ));
+        let output = dir.join("out");
+        std::fs::create_dir_all(&output).unwrap();
+        let path = dir.join("test.torrent");
+        let mut bytes = b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:".to_vec();
+        bytes.extend_from_slice(&[0; 20]);
+        bytes.extend_from_slice(b"ee");
+        std::fs::write(&path, bytes).unwrap();
+        let adapter = TorrentAdapter::new(output, true)
+            .await
+            .unwrap()
+            .with_resume_cache(dir.join("resume"));
+        let id = DownloadId::new(63);
+        adapter.add_torrent_file(id, &path, None).await.unwrap();
+        for _ in 0..200 {
+            if adapter
+                .stats_snapshot(id)
+                .is_some_and(|snapshot| !snapshot.is_checking)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        adapter
+            .write_failures
+            .lock()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .store(true, super::Ordering::Release);
+        let error = adapter
+            .pause(id)
+            .await
+            .expect_err("prior write failure is reported");
+        assert!(error.contains("payload write failed"));
+        assert!(!dir.join("resume/63.json").exists());
+        adapter.remove(id, false).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn failed_write_recovery_checks_payload(reuse: bool) {
+        use crate::domain::DownloadId;
+
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-write-recovery-{}-{reuse}",
+            std::process::id()
+        ));
+        let output = dir.join("out");
+        std::fs::create_dir_all(&output).unwrap();
+        let path = dir.join("test.torrent");
+        let payload = output.join("hello.txt");
+        let mut bytes =
+            b"d4:infod6:lengthi11e4:name9:hello.txt12:piece lengthi16384e6:pieces20:".to_vec();
+        bytes.extend_from_slice(&[
+            0x2a, 0xae, 0x6c, 0x35, 0xc9, 0x4f, 0xcf, 0xb4, 0x15, 0xdb, 0xe9, 0x5f, 0x40, 0x8b,
+            0x9c, 0xe9, 0x1e, 0xe8, 0x46, 0xed,
+        ]);
+        bytes.extend_from_slice(b"ee");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&payload, b"hello world").unwrap();
+        let adapter = TorrentAdapter::new(output, true)
+            .await
+            .unwrap()
+            .with_resume_cache(dir.join("resume"));
+        let id = DownloadId::new(63);
+        let metadata = adapter
+            .add_torrent_file(id, &path, Some(vec![0]))
+            .await
+            .unwrap();
+        let wait_checked = async {
+            loop {
+                if let Some(snapshot) = adapter.stats_snapshot(id)
+                    && !snapshot.is_checking
+                {
+                    break snapshot;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let checked = tokio::time::timeout(std::time::Duration::from_secs(5), wait_checked)
+            .await
+            .unwrap();
+        assert!(checked.finished);
+        assert_eq!(checked.bytes_done, 11);
+        let original = adapter
+            .session
+            .get(adapter.lookup_id(id).unwrap().into())
+            .unwrap();
+        let failed = adapter
+            .write_failures
+            .lock()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .clone();
+        failed.store(true, super::Ordering::Release);
+        assert!(
+            adapter
+                .pause(id)
+                .await
+                .unwrap_err()
+                .contains("payload write failed")
+        );
+        assert!(
+            original.with_state(|state| matches!(state, super::ManagedTorrentState::Paused(_)))
+        );
+        // Model an unsuccessful write racing the pause after a piece was verified.
+        // The paused tracker still claims the original bytes are present.
+        std::fs::write(&payload, b"wrong bytes").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        if reuse {
+            let magnet = format!("magnet:?xt=urn:btih:{}", metadata.info_hash);
+            adapter
+                .add_magnet(id, &magnet, Some(Vec::new()))
+                .await
+                .unwrap();
+        } else {
+            adapter.resume(id).await.unwrap();
+        }
+        let current = adapter
+            .session
+            .get(adapter.lookup_id(id).unwrap().into())
+            .unwrap();
+        assert!(
+            !std::sync::Arc::ptr_eq(&original, &current),
+            "failed storage needs a fresh checker"
+        );
+        let checked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(snapshot) = adapter.stats_snapshot(id)
+                    && !snapshot.is_checking
+                {
+                    break snapshot;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!checked.finished);
+        assert_eq!(
+            checked.bytes_done, 0,
+            "corrupt payload must lose its verified bit"
+        );
+        assert_eq!(
+            current.only_files(),
+            Some(vec![0]),
+            "the existing selection survives recovery"
+        );
+        let fresh = adapter
+            .write_failures
+            .lock()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .clone();
+        assert!(!std::sync::Arc::ptr_eq(&failed, &fresh));
+        assert!(!fresh.load(super::Ordering::Acquire));
+        adapter
+            .pause(id)
+            .await
+            .expect("clean pause after strict recovery");
+        let checkpoint: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("resume/63.json")).unwrap()).unwrap();
+        assert_eq!(checkpoint["verified_pieces"], serde_json::json!([0]));
+        adapter.remove(id, false).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_after_payload_write_error_rechecks_stale_verified_tracker() {
+        failed_write_recovery_checks_payload(false).await;
+    }
+
+    #[tokio::test]
+    async fn duplicate_add_after_payload_write_error_rechecks_stale_verified_tracker() {
+        failed_write_recovery_checks_payload(true).await;
+    }
 
     #[test]
     fn magnet_initial_selection_uses_so_unless_a_saved_choice_exists() {
@@ -1318,17 +2059,13 @@ mod tests {
         assert!(read_torrent_bytes(&dir).unwrap_err().contains("regular"));
         let bytes = vec![0; MAX_TORRENT_BYTES + 1];
         check_torrent_size(MAX_TORRENT_BYTES as u64).expect("inclusive limit");
-        assert!(
-            inspect_torrent_bytes(&bytes)
-                .unwrap_err()
-                .contains("16 MiB")
-        );
+        assert!(inspect_torrent_bytes(&bytes).unwrap_err().contains("8 MiB"));
         let path = dir.join("oversize.torrent");
         std::fs::File::create(&path)
             .unwrap()
             .set_len(bytes.len() as u64)
             .unwrap();
-        assert!(read_torrent_bytes(&path).unwrap_err().contains("16 MiB"));
+        assert!(read_torrent_bytes(&path).unwrap_err().contains("8 MiB"));
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
@@ -1352,6 +2089,9 @@ mod tests {
         let storage = SelectiveFilesystemStorage {
             output_folder: root.clone(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Default::default(),
             slots: Default::default(),
         };
@@ -1534,6 +2274,9 @@ mod tests {
         let storage = SelectiveFilesystemStorage {
             output_folder: std::env::temp_dir(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Default::default(),
             slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
                 boundary: std::collections::HashMap::new(),
@@ -1578,6 +2321,9 @@ mod tests {
         let empty_storage = SelectiveFilesystemStorage {
             output_folder: std::env::temp_dir(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Default::default(),
             slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
                 boundary: std::collections::HashMap::new(),
@@ -1593,6 +2339,9 @@ mod tests {
         let partial_storage = SelectiveFilesystemStorage {
             output_folder: std::env::temp_dir(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Default::default(),
             slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
                 boundary: std::collections::HashMap::from([(0u64, b"hello".to_vec())]),
@@ -1604,6 +2353,9 @@ mod tests {
         let covered_storage = SelectiveFilesystemStorage {
             output_folder: std::env::temp_dir(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: Default::default(),
             slots: std::sync::Mutex::new(vec![FileSlot::Skipped {
                 boundary,
@@ -1669,6 +2421,9 @@ mod tests {
         let storage = SelectiveFilesystemStorage {
             output_folder: dir.clone(),
             selected_files: Default::default(),
+            write_failed: Default::default(),
+            retired: Default::default(),
+            io_gate: Default::default(),
             file_paths: std::sync::Mutex::new(vec![Some(file_path)]),
             slots: std::sync::Mutex::new(vec![FileSlot::Disk { file }]),
         };
