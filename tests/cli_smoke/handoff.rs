@@ -8,16 +8,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustorrent::adapters::handoff::{DesktopListener, DesktopOwner, HandoffRequest};
+use rustorrent::adapters::os::AppPaths;
 use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::{AppService, DownloadStore, UiPreferences};
 use rustorrent::domain::DownloadStatus;
-use rustorrent::ui::gui::DesktopApp;
+use rustorrent::ui::gui::{DesktopApp, DesktopSnapshot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use super::{
-    CliProcess, IsolatedProfile, POLL_INTERVAL, PROCESS_TIMEOUT, assert_cli_error, assert_success,
+    CliProcess, IsolatedProfile, POLL_INTERVAL, PROCESS_TIMEOUT, assert_success,
     native_request_frame, single_native_response, store_with_active_transfers,
 };
 
@@ -33,7 +34,39 @@ fn desktop_app(
         save_dir: Some(profile.root.to_string_lossy().into_owned()),
         ..UiPreferences::default()
     }));
-    DesktopApp::new(service)
+    DesktopApp::with_paths(
+        service,
+        AppPaths {
+            data_dir: profile
+                .db_path()
+                .parent()
+                .expect("profile directory")
+                .to_owned(),
+            config_dir: profile.profile.join("config"),
+            db_path: profile.db_path(),
+            default_downloads_dir: profile.root.clone(),
+        },
+    )
+}
+
+fn wait_for_import(
+    app: &mut DesktopApp<SqliteStore>,
+    ready: impl Fn(&DesktopSnapshot) -> bool,
+) -> DesktopSnapshot {
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        app.tick_background();
+        let snapshot = app.snapshot();
+        if ready(&snapshot) {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "import timed out with {:?}",
+            snapshot.last_error
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 struct SecondaryProcesses<'a> {
@@ -140,8 +173,10 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
 
     fs::write(profile.root.join("invalid.torrent"), b"invalid").expect("write invalid fixture");
     let failed = secondary.launch(&mut app, &["invalid.torrent"], &[]);
-    assert_cli_error(&failed, "torrent");
-    assert!(app.snapshot().pending_torrent.is_none());
+    assert_success(&failed);
+    let failed = wait_for_import(&mut app, |snapshot| !snapshot.drop_import_pending);
+    assert!(failed.last_error.is_some());
+    assert!(failed.pending_torrent.is_none());
 
     let filename = "local file.torrent";
     let file = profile.root.join(filename);
@@ -151,12 +186,12 @@ fn secondary_launches_update_the_running_desktop_without_recovering_active_rows(
     )
     .expect("write local torrent");
     assert_success(&secondary.launch(&mut app, &[filename], &[]));
-    let snapshot = app.snapshot();
+    let snapshot = wait_for_import(&mut app, |snapshot| snapshot.pending_torrent.is_some());
     let preview = snapshot.pending_torrent.expect("file-selection preview");
     assert!(Path::new(&preview.path).is_absolute());
     assert_eq!(
-        fs::canonicalize(preview.path).expect("resolve preview path"),
-        fs::canonicalize(file).expect("resolve original fixture")
+        fs::read(preview.path).expect("staged preview bytes"),
+        fs::read(file).expect("original fixture bytes")
     );
     assert_eq!(preview.name, "demo.txt");
     assert_eq!(
@@ -377,13 +412,16 @@ fn confirmed_local_handoff_survives_source_deletion_and_desktop_restart() {
     // Synthetic active rows occupy both slots, so confirmation cannot start a worker.
     let mut app = desktop_app(&profile, store_with_active_transfers(&profile), 2);
     assert_success(&secondary.launch(&mut app, &["demo.torrent"], &[]));
+    wait_for_import(&mut app, |snapshot| snapshot.pending_torrent.is_some());
     assert_eq!(app.snapshot().downloads.len(), 2);
     assert_eq!(
         app.snapshot().pending_torrent.expect("preview").name,
         "demo.txt"
     );
     app.confirm_pending_torrent(&[0]);
-    let snapshot = app.snapshot();
+    let snapshot = wait_for_import(&mut app, |snapshot| {
+        snapshot.pending_torrent.is_none() && !snapshot.drop_import_pending
+    });
     assert!(snapshot.pending_torrent.is_none());
     assert_eq!(snapshot.downloads.len(), 3);
     let added = &snapshot.downloads[2];
@@ -415,6 +453,7 @@ fn confirmed_local_handoff_survives_source_deletion_and_desktop_restart() {
     assert_eq!(snapshot.downloads[2].status, "Queued");
     assert_eq!(snapshot.downloads[2].bytes_done, 0);
     assert!(!restarted.has_active_transfers());
-    // Durable metadata and payload resume after source deletion are covered by #63.
+    assert_eq!(snapshot.downloads[2].files.len(), 1);
+    assert!(snapshot.downloads[2].files[0].selected);
     restarted.shutdown();
 }

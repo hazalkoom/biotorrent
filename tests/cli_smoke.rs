@@ -17,6 +17,8 @@ use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
 mod desktop_drop;
 #[path = "cli_smoke/handoff.rs"]
 mod handoff;
+#[path = "cli_smoke/torrent_resume.rs"]
+mod torrent_resume;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_biotorrent");
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);

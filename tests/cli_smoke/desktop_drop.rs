@@ -61,9 +61,16 @@ fn exercise_drop_restart(drop_kind: &str) {
         .expect("imported torrent");
     let managed = fs::canonicalize(imported.source_url().expect("managed source"))
         .expect("resolve managed source");
-    let imports = fs::canonicalize(profile.profile.join("rustorrent/torrent-imports"))
+    let imports = fs::canonicalize(profile.profile.join("rustorrent/torrents"))
         .expect("resolve managed directory");
     assert!(managed.starts_with(imports));
+    assert!(
+        fs::read_dir(profile.profile.join("rustorrent/torrent-imports"))
+            .expect("inspect staging directory")
+            .next()
+            .is_none(),
+        "confirmed imports must release staged metadata"
+    );
     assert_ne!(
         managed,
         fs::canonicalize(&external).expect("resolve external source")
@@ -181,24 +188,37 @@ fn desktop_drop_process_helper() {
         };
         app.handle_ipc_json(&command.to_string());
         let deadline = Instant::now() + PROCESS_TIMEOUT;
-        loop {
+        let staged = loop {
             app.tick_background();
             let snapshot = app.snapshot();
             if let Some(preview) = snapshot.pending_torrent {
                 assert_eq!(preview.name, "pack");
                 assert_eq!(preview.files.len(), 2);
                 assert_eq!(snapshot.downloads.len(), 2, "confirmation still required");
-                break;
+                break std::path::PathBuf::from(preview.path);
             }
             assert!(snapshot.last_error.is_none(), "{:?}", snapshot.last_error);
             assert!(Instant::now() < deadline, "drop preview timed out");
             thread::sleep(POLL_INTERVAL);
-        }
+        };
+        assert!(staged.exists());
         // Existing active rows fill both slots, preventing any transfer from starting.
         app.confirm_pending_torrent(&[1]);
-        let snapshot = app.snapshot();
-        assert!(snapshot.pending_torrent.is_none());
-        assert_eq!(snapshot.downloads.len(), 3);
+        let deadline = Instant::now() + PROCESS_TIMEOUT;
+        let snapshot = loop {
+            app.tick_background();
+            let snapshot = app.snapshot();
+            assert!(snapshot.last_error.is_none(), "{:?}", snapshot.last_error);
+            if snapshot.pending_torrent.is_none()
+                && !snapshot.drop_import_pending
+                && snapshot.downloads.len() == 3
+            {
+                break snapshot;
+            }
+            assert!(Instant::now() < deadline, "torrent confirmation timed out");
+            thread::sleep(POLL_INTERVAL);
+        };
+        assert!(!staged.exists(), "confirmed staging copy remains on disk");
         assert_eq!(snapshot.downloads[2].status, "Queued");
         assert_eq!(snapshot.selected_id, Some(snapshot.downloads[2].id));
         assert!(!app.has_active_transfers());
@@ -206,6 +226,7 @@ fn desktop_drop_process_helper() {
         let mut host = profile.spawn(&["--native-host"]);
         host.write_input(&native_request_frame("browser.bin"));
         let request = loop {
+            app.tick_background();
             assert!(host.poll().is_none(), "native host exited before handoff");
             match requests.recv_timeout(POLL_INTERVAL) {
                 Ok(request) => break request,
