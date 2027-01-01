@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
 use crate::domain::TransferEvent;

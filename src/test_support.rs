@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Shared unit-test utilities (`#[cfg(test)]` only).
 
 use std::path::{Path, PathBuf};

@@ -1,4 +1,12 @@
-use super::*;
+#![cfg(test)]
+
+use super::{
+    ALL_WEEKDAYS, AppService, Arc, ControlFlow, DesktopApp, DesktopCommand, DownloadKind,
+    DownloadStatus, DownloadStore, HandoffCommand, Instant, LaunchIntent, LocalTime, Path,
+    RateLimit, SCHEDULE_PAUSE_MESSAGE, ScheduleAction, ScheduleRule, TransferEvent,
+    TransferProgress, UiPreferences, Weekday, ZonedDateTime, effective_limits, schedule_time,
+    watch,
+};
 use crate::adapters::InMemoryStore;
 use crate::adapters::persistence::SqliteStore;
 
