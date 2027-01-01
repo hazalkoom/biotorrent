@@ -28,6 +28,7 @@
       const id = window.crypto.randomUUID();
       return typeof id === "string" && id.length > 0 && id.length <= 64 ? id : fallback;
     } catch (_err) {
+      // randomUUID can throw in restricted WebView contexts; fall back to timestamp + counter.
       return fallback;
     }
   }
@@ -74,7 +75,7 @@
       sendTorrentDrop({ cmd: "drop_torrent", name: file.name, bytes: Array.from(bytes) });
     };
     try {
-      reader.readAsArrayBuffer(file);
+      reader.readAsArrayBuffer(file); // NOSONAR — FileReader provides synchronous abort() on Escape and preserves existing error/race handling.
     } catch (_err) {
       failed();
     }

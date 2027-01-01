@@ -221,10 +221,12 @@
       if (!node) {
         node = create(item);
         nodes.set(id, node);
-        parent.insertBefore(node, next);
+        if (next) next.before(node);
+        else parent.append(node);
       } else if (node !== next) {
         if (parent.moveBefore) parent.moveBefore(node, next);
-        else parent.insertBefore(node, next);
+        else if (next) next.before(node);
+        else parent.append(node);
       }
       patch(node, item);
       next = node.nextElementSibling;
