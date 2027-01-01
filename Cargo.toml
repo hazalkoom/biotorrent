@@ -37,6 +37,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 subtle = "2.6.1"
 anyhow = "1.0.105"
 
+[patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
+
 [[bin]]
 name = "biotorrent"
 path = "src/main.rs"
