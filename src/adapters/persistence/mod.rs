@@ -29,6 +29,7 @@ use crate::domain::{
 };
 
 mod torrents;
+pub(crate) use torrents::{PreparedTorrentFile, prepare_torrent_file};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
@@ -437,6 +438,27 @@ impl DownloadStore for SqliteStore {
         indices: &[usize],
     ) -> Result<(), String> {
         self.insert_torrent(download, bytes, indices)
+    }
+
+    fn torrent_import_destination(&self, id: DownloadId) -> Option<PathBuf> {
+        Some(self.torrent_dir.join(format!("{}.torrent", id.as_u64())))
+    }
+
+    fn save_prepared_torrent_import(
+        &mut self,
+        download: Download,
+        indices: &[usize],
+        identity: Option<&str>,
+    ) -> Result<(), String> {
+        let stamp = identity.ok_or("Missing torrent metadata ownership.")?;
+        let path = torrents::owned_path(&self.torrent_dir, download.id(), stamp)?;
+        if indices.is_empty()
+            || path.as_deref().and_then(Path::to_str) != download.source_url()
+            || path.is_none()
+        {
+            return Err("Managed torrent metadata is missing or changed.".into());
+        }
+        self.insert_download(download, Some((indices, stamp)))
     }
 
     fn validate_torrent_source(&self, id: DownloadId, path: &Path) -> Result<(), String> {

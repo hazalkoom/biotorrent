@@ -6,9 +6,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
 use super::*;
 use crate::adapters::os::parse_launch_intent;
-use crate::adapters::torrent::TorrentMetadata;
+use crate::adapters::persistence::{PreparedTorrentFile, prepare_torrent_file};
+use crate::adapters::torrent::{MAX_TORRENT_BYTES, TorrentMetadata};
 
-const MAX_TORRENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DROP_TEXT_BYTES: usize = 16 * 1024;
 // JSON represents a byte using at most three digits and one comma. Leave room
 // for the filename and command envelope without queuing an oversized IPC body.
@@ -46,14 +46,29 @@ impl DropReason {
     }
 }
 
-enum ImportRequest {
+pub(super) enum ImportRequest {
     Bytes { name: String, bytes: Vec<u8> },
     Path(PathBuf),
 }
 
 enum ImportEvent {
     Preview(PendingTorrentDto),
+    Prepared {
+        download: Download,
+        indices: Vec<usize>,
+        ownership: Option<PreparedTorrentFile>,
+    },
+    RetryReady(String),
     Finished(Result<(), &'static str>),
+}
+
+enum ImportDecision {
+    Prepare {
+        download: Download,
+        indices: Vec<usize>,
+    },
+    Commit,
+    Retry(String),
 }
 
 pub(super) fn deserialize_drop_bytes<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
@@ -90,10 +105,12 @@ where
 
 pub(super) struct DropImport {
     // Dropping this sender cancels a preview and releases the blocking worker.
-    decision: Option<SyncSender<()>>,
+    decision: Option<SyncSender<ImportDecision>>,
     events: Receiver<ImportEvent>,
     waiting_for_user: bool,
     canceled: bool,
+    confirming: bool,
+    confirmation_preview: Option<PendingTorrentDto>,
     _task: tokio::task::JoinHandle<()>,
 }
 
@@ -223,10 +240,18 @@ fn sweep_imports_with(
     Ok(())
 }
 
+#[cfg(test)]
 fn stage_import(
     profile: &Path,
     request: ImportRequest,
 ) -> Result<(PathBuf, TorrentMetadata), DropReason> {
+    stage_import_with_bytes(profile, request).map(|(path, metadata, _)| (path, metadata))
+}
+
+fn stage_import_with_bytes(
+    profile: &Path,
+    request: ImportRequest,
+) -> Result<(PathBuf, TorrentMetadata, Vec<u8>), DropReason> {
     let bytes = match request {
         ImportRequest::Bytes { name, bytes } => {
             validate_drop_bytes(&name, &bytes)?;
@@ -276,7 +301,7 @@ fn stage_import(
         }
         return Err(DropReason::ReadFailed);
     }
-    Ok((path, metadata))
+    Ok((path, metadata, bytes))
 }
 
 fn import_preview(path: PathBuf, metadata: TorrentMetadata) -> PendingTorrentDto {
@@ -307,7 +332,7 @@ fn run_import(
     mut retained: HashSet<String>,
     saved_sources: Vec<PathBuf>,
     events: SyncSender<ImportEvent>,
-    decision: Receiver<()>,
+    decision: Receiver<ImportDecision>,
     wake: impl Fn(),
 ) {
     // Saved external sources may have moved or become unavailable. Their
@@ -327,17 +352,12 @@ fn run_import(
     };
     let staged = preserve_source
         .and_then(|()| sweep_imports(&profile, &retained))
-        .and_then(|()| stage_import(&profile, request).map_err(|reason| reason.message()));
+        .and_then(|()| {
+            stage_import_with_bytes(&profile, request).map_err(|reason| reason.message())
+        });
     let result = match staged {
-        Ok((path, metadata)) => {
-            let preview = import_preview(path.clone(), metadata);
-            let delivered = events.send(ImportEvent::Preview(preview)).is_ok();
-            wake();
-            if delivered && decision.recv().is_ok() {
-                Ok(())
-            } else {
-                discard_import(&path)
-            }
+        Ok((path, metadata, bytes)) => {
+            run_preview_import(path, metadata, bytes, &events, &decision, &wake)
         }
         Err(message) => Err(message),
     };
@@ -347,6 +367,91 @@ fn run_import(
         eprintln!("{message}");
     }
     wake();
+}
+
+fn run_preview_import(
+    path: PathBuf,
+    metadata: TorrentMetadata,
+    bytes: Vec<u8>,
+    events: &SyncSender<ImportEvent>,
+    decision: &Receiver<ImportDecision>,
+    wake: &impl Fn(),
+) -> Result<(), &'static str> {
+    let mut prepared: Option<PreparedTorrentFile> = None;
+    let mut confirming = false;
+    let mut protocol_error = None;
+    let delivered = events
+        .send(ImportEvent::Preview(import_preview(path.clone(), metadata)))
+        .is_ok();
+    wake();
+    if delivered {
+        while let Ok(command) = decision.recv() {
+            match command {
+                ImportDecision::Prepare { download, indices } if !confirming => {
+                    // Retain the original preview bytes on this worker. The source and
+                    // temporary copy can change while the user chooses files.
+                    let destination = download.source_url().map(Path::new);
+                    let prepared_file = match destination {
+                        Some(destination) if destination != path => {
+                            prepare_torrent_file(destination, &bytes).map(Some)
+                        }
+                        Some(_) => Ok(None),
+                        None => Err("Missing torrent import destination.".into()),
+                    };
+                    let event = match prepared_file {
+                        Ok(ownership) => {
+                            prepared = ownership;
+                            confirming = true;
+                            ImportEvent::Prepared {
+                                download,
+                                indices,
+                                ownership: prepared.clone(),
+                            }
+                        }
+                        Err(error) => ImportEvent::RetryReady(error),
+                    };
+                    if events.send(event).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+                ImportDecision::Commit if confirming => {
+                    // Memory-only stores still use the random source for this run.
+                    // Durable stores own the separately prepared file after SQLite commits.
+                    return if prepared.is_some() {
+                        discard_import(&path)
+                    } else {
+                        Ok(())
+                    };
+                }
+                ImportDecision::Retry(mut error) if confirming => {
+                    if let Some(ownership) = prepared.take()
+                        && ownership.discard().is_err()
+                    {
+                        error.push_str(". ");
+                        error.push_str(CLEANUP_FAILED);
+                    }
+                    confirming = false;
+                    if events.send(ImportEvent::RetryReady(error)).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+                _ => {
+                    protocol_error =
+                        Some("The torrent import worker received an invalid decision.");
+                    break;
+                }
+            }
+        }
+    }
+    let prepared_cleanup = prepared
+        .map(|ownership| ownership.discard().map_err(|_| CLEANUP_FAILED))
+        .unwrap_or(Ok(()));
+    let staged_cleanup = discard_import(&path);
+    prepared_cleanup
+        .and(staged_cleanup)
+        .and(protocol_error.map_or(Ok(()), Err))
 }
 
 impl<S: DownloadStore> DesktopApp<S> {
@@ -387,7 +492,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.start_drop_import(ImportRequest::Bytes { name, bytes });
     }
 
-    fn start_drop_import(&mut self, request: ImportRequest) {
+    pub(super) fn start_drop_import(&mut self, request: ImportRequest) {
         if self.shutting_down {
             self.last_error = Some("Desktop is shutting down.".into());
             return;
@@ -440,6 +545,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             events,
             waiting_for_user: false,
             canceled: false,
+            confirming: false,
+            confirmation_preview: None,
             _task: task,
         });
         self.last_error = None;
@@ -456,14 +563,38 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
-    pub(super) fn keep_dropped_torrent(&mut self) {
-        if let Some(import) = self.pending_drop.as_mut() {
+    pub(super) fn torrent_confirmation_in_progress(&self) -> bool {
+        self.pending_drop
+            .as_ref()
+            .is_some_and(|import| import.confirming)
+    }
+
+    pub(super) fn prepare_pending_torrent(&mut self, download: Download, indices: Vec<usize>) {
+        let selected: HashSet<_> = indices.iter().copied().collect();
+        let Some(import) = self.pending_drop.as_mut() else {
+            self.last_error = Some("The torrent import worker is unavailable.".into());
+            return;
+        };
+        let sent = import.decision.as_ref().is_some_and(|decision| {
+            decision
+                .try_send(ImportDecision::Prepare { download, indices })
+                .is_ok()
+        });
+        if sent {
+            import.confirming = true;
             import.waiting_for_user = false;
-            if let Some(decision) = import.decision.take()
-                && decision.try_send(()).is_err()
-            {
-                self.last_error = Some("The torrent import worker stopped unexpectedly.".into());
-            }
+            import.confirmation_preview = self.pending_torrent.take().map(|mut preview| {
+                for file in &mut preview.files {
+                    file.selected = selected.contains(&file.index);
+                }
+                preview
+            });
+            self.last_error = None;
+            self.status_message = Some("Saving torrent metadata.".into());
+        } else {
+            self.last_error = Some("The torrent import worker stopped unexpectedly.".into());
+            import.decision = None;
+            import.waiting_for_user = false;
         }
     }
 
@@ -475,12 +606,77 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     pub(super) fn drain_drop_events(&mut self) -> bool {
         let mut changed = false;
-        while let Some(import) = self.pending_drop.as_mut() {
-            match import.events.try_recv() {
+        while let Some(import) = self.pending_drop.as_ref() {
+            let event = import.events.try_recv();
+            match event {
                 Ok(ImportEvent::Preview(preview)) => {
-                    if !import.canceled {
+                    if let Some(import) = self.pending_drop.as_mut()
+                        && !import.canceled
+                    {
                         import.waiting_for_user = true;
                         self.pending_torrent = Some(preview);
+                        self.status_message = None;
+                        changed = true;
+                    }
+                }
+                Ok(ImportEvent::Prepared {
+                    download,
+                    indices,
+                    ownership,
+                }) => {
+                    if self
+                        .pending_drop
+                        .as_ref()
+                        .is_some_and(|import| import.canceled)
+                    {
+                        continue;
+                    }
+                    let result = self.service.commit_torrent_import(
+                        download,
+                        &indices,
+                        ownership.as_ref().map(PreparedTorrentFile::identity),
+                    );
+                    match result {
+                        Ok(id) => {
+                            let preview = self
+                                .pending_drop
+                                .as_mut()
+                                .and_then(|import| import.confirmation_preview.take());
+                            if let Some(import) = self.pending_drop.as_mut()
+                                && let Some(decision) = import.decision.take()
+                                && decision.try_send(ImportDecision::Commit).is_err()
+                            {
+                                self.last_error =
+                                    Some("The torrent import worker stopped unexpectedly.".into());
+                            }
+                            if let Some(preview) = preview {
+                                self.finish_pending_torrent_import(id, preview, &indices);
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(import) = self.pending_drop.as_mut() {
+                                let sent = import.decision.as_ref().is_some_and(|decision| {
+                                    decision
+                                        .try_send(ImportDecision::Retry(error.to_string()))
+                                        .is_ok()
+                                });
+                                if !sent {
+                                    import.decision = None;
+                                    self.last_error = Some(error.to_string());
+                                }
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+                Ok(ImportEvent::RetryReady(error)) => {
+                    if let Some(import) = self.pending_drop.as_mut()
+                        && !import.canceled
+                    {
+                        import.confirming = false;
+                        import.waiting_for_user = true;
+                        self.pending_torrent = import.confirmation_preview.take();
+                        self.last_error = Some(error);
                         self.status_message = None;
                         changed = true;
                     }

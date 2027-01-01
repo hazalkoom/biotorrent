@@ -264,9 +264,14 @@ fn confirmation_keeps_managed_metadata_and_selection_across_restart() {
     app.confirm_pending_torrent(&[1]);
     poll_until(&mut app, |app| app.pending_drop.is_none());
     assert!(!app.snapshot().drop_import_pending);
-    assert!(path.is_file());
+    assert!(!path.exists());
     assert_eq!(app.service.list_downloads().len(), 1);
     let id = app.service.list_downloads()[0].id();
+    let managed = fixture
+        .0
+        .join("torrents")
+        .join(format!("{}.torrent", id.as_u64()));
+    assert!(managed.is_file());
     assert_eq!(
         app.service.load_torrent_selection(id).expect("selection"),
         Some(vec![1])
@@ -280,11 +285,140 @@ fn confirmation_keeps_managed_metadata_and_selection_across_restart() {
     ));
     assert_eq!(
         restored.service.list_downloads()[0].source_url(),
-        path.to_str()
+        managed.to_str()
     );
     assert!(!restored.torrent_files[&id][0].selected);
     assert!(restored.torrent_files[&id][1].selected);
-    assert!(path.is_file());
+    assert!(managed.is_file());
+}
+
+#[test]
+fn durable_drop_confirmation_uses_preview_bytes_and_removes_staging() {
+    let fixture = Fixture::new();
+    let database = fixture.0.join("downloads.db");
+    let mut desktop = DesktopApp::new(AppService::new(
+        SqliteStore::open(&database).expect("store"),
+    ));
+    desktop.auto_fetch_artwork = false;
+    desktop.runtime = Some(manual_runtime());
+    desktop.os_paths.data_dir = fixture.0.clone();
+    let external = fixture.0.join("external.torrent");
+    let bytes = synthetic();
+    std::fs::write(&external, &bytes).expect("external metainfo");
+    desktop.drop_input(url::Url::from_file_path(&external).unwrap().into());
+    poll_until(&mut desktop, |app| app.pending_torrent.is_some());
+    let staged = desktop.pending_torrent.as_ref().unwrap().path.clone();
+    std::fs::write(&external, b"replacement").expect("replace original after preview");
+    desktop.confirm_pending_torrent(&[1]);
+    desktop.confirm_pending_torrent(&[0]);
+    poll_until(&mut desktop, |app| app.pending_drop.is_none());
+    assert!(desktop.last_error.is_none(), "{:?}", desktop.last_error);
+    let task = &desktop.service.list_downloads()[0];
+    let id = task.id();
+    let managed = PathBuf::from(task.source_url().unwrap());
+    assert_eq!(managed.parent(), Some(fixture.0.join("torrents").as_path()));
+    assert_eq!(std::fs::read(&managed).unwrap(), bytes);
+    assert!(!Path::new(&staged).exists());
+    assert_eq!(std::fs::read(&external).unwrap(), b"replacement");
+    drop(desktop);
+    std::fs::remove_file(&external).expect("remove external before restart");
+    let desktop = DesktopApp::new(AppService::new(SqliteStore::open(&database).unwrap()));
+    assert!(!desktop.torrent_files[&id][0].selected);
+    assert!(desktop.torrent_files[&id][1].selected);
+    assert_eq!(std::fs::read(&managed).unwrap(), bytes);
+}
+
+#[test]
+fn durable_drop_confirmation_failure_preserves_preview_and_retries_without_orphans() {
+    let fixture = Fixture::new();
+    let database = fixture.0.join("downloads.db");
+    let mut desktop = DesktopApp::new(AppService::new(SqliteStore::open(&database).unwrap()));
+    desktop.auto_fetch_artwork = false;
+    desktop.runtime = Some(manual_runtime());
+    desktop.os_paths.data_dir = fixture.0.clone();
+    std::fs::create_dir(fixture.0.join("torrents")).expect("empty durable cache");
+    let raw = rusqlite::Connection::open(&database).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER reject_import BEFORE INSERT ON torrent_selections
+         BEGIN SELECT RAISE(ABORT, 'import failed'); END;",
+    )
+    .unwrap();
+    desktop.drop_torrent("sample.torrent".into(), synthetic());
+    poll_until(&mut desktop, |app| app.pending_torrent.is_some());
+    let mut preview = desktop.pending_torrent.clone();
+    for file in &mut preview.as_mut().unwrap().files {
+        file.selected = file.index == 1;
+    }
+    desktop.confirm_pending_torrent(&[1]);
+    poll_until(&mut desktop, |app| {
+        app.last_error.is_some()
+            && app
+                .pending_drop
+                .as_ref()
+                .is_some_and(|pending| pending.waiting_for_user)
+    });
+    assert_eq!(desktop.pending_torrent, preview);
+    assert!(desktop.service.list_downloads().is_empty());
+    assert_eq!(
+        std::fs::read_dir(fixture.0.join("torrents"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(fixture.files().len(), 1);
+    raw.execute_batch("DROP TRIGGER reject_import;").unwrap();
+    desktop.confirm_pending_torrent(&[1]);
+    poll_until(&mut desktop, |app| app.pending_drop.is_none());
+    assert!(desktop.last_error.is_none(), "{:?}", desktop.last_error);
+    assert_eq!(desktop.service.list_downloads().len(), 1);
+    assert_eq!(
+        std::fs::read_dir(fixture.0.join("torrents"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(fixture.files().is_empty());
+}
+
+#[test]
+fn canceling_a_prepared_import_cleans_owned_files_and_preserves_replacements() {
+    for replace in [false, true] {
+        let fixture = Fixture::new();
+        let database = fixture.0.join("downloads.db");
+        let mut desktop = DesktopApp::new(AppService::new(SqliteStore::open(&database).unwrap()));
+        desktop.auto_fetch_artwork = false;
+        desktop.runtime = Some(manual_runtime());
+        desktop.os_paths.data_dir = fixture.0.clone();
+        desktop.drop_torrent("sample.torrent".into(), synthetic());
+        poll_until(&mut desktop, |app| app.pending_torrent.is_some());
+        desktop.confirm_pending_torrent(&[1]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let prepared = loop {
+            if let Ok(event) = desktop.pending_drop.as_ref().unwrap().events.try_recv() {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "preparation timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let ImportEvent::Prepared { download, .. } = &prepared else {
+            panic!("prepared event");
+        };
+        let managed = PathBuf::from(download.source_url().unwrap());
+        assert!(managed.is_file());
+        if replace {
+            std::fs::write(&managed, b"replacement").expect("replace prepared metainfo");
+        }
+        desktop.cancel_pending_torrent();
+        poll_until(&mut desktop, |app| app.pending_drop.is_none());
+        assert!(desktop.service.list_downloads().is_empty());
+        assert!(fixture.files().is_empty());
+        if replace {
+            assert_eq!(std::fs::read(&managed).unwrap(), b"replacement");
+        } else {
+            assert!(!managed.exists());
+        }
+        drop(prepared);
+    }
 }
 
 #[test]
@@ -387,7 +521,16 @@ fn failed_confirmation_preserves_preview_until_cancel_and_removes_managed_file()
     poll_until(&mut app, |app| app.pending_torrent.is_some());
     let original = app.pending_torrent.clone();
     app.confirm_pending_torrent(&[0]);
-    assert_eq!(app.pending_torrent, original);
+    poll_until(&mut app, |app| {
+        app.pending_drop
+            .as_ref()
+            .is_some_and(|import| import.waiting_for_user)
+    });
+    let mut original = original.unwrap();
+    for file in &mut original.files {
+        file.selected = file.index == 0;
+    }
+    assert_eq!(app.pending_torrent.as_ref(), Some(&original));
     assert_eq!(fixture.files().len(), 1);
     assert!(
         app.last_error

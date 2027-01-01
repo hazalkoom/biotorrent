@@ -681,6 +681,100 @@ const METAINFO: &[u8] =
     b"d4:infod6:lengthi8e4:name7:example12:piece lengthi16384e6:pieces20:01234567890123456789ee";
 
 #[test]
+fn prepared_torrent_commit_is_transactional_and_retries_the_same_owned_file() {
+    use rustorrent::application::LocalFileCleaner;
+
+    let (dir, db) = temp_db_path("prepared-import");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let id = store.next_id().unwrap();
+    let destination = store
+        .torrent_import_destination(id)
+        .expect("durable destination");
+    std::fs::create_dir(destination.parent().unwrap()).unwrap();
+    std::fs::write(&destination, METAINFO).unwrap();
+    let stamp = LocalFileCleaner::file_identity(&destination, METAINFO.len() as u64)
+        .unwrap()
+        .unwrap();
+    let mut download = Download::with_torrent_file(id, &destination).unwrap();
+    download.update_selected_progress(None, 8);
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER reject_prepared BEFORE INSERT ON torrent_selections
+         BEGIN SELECT RAISE(ABORT, 'prepared import failed'); END;",
+    )
+    .unwrap();
+    assert!(
+        store
+            .save_prepared_torrent_import(download.clone(), &[0], Some(&stamp))
+            .is_err()
+    );
+    assert!(store.list().is_empty());
+    assert_eq!(store.event_count("added").unwrap(), 0);
+    assert_eq!(store.load_torrent_selection(id).unwrap(), None);
+    assert_eq!(std::fs::read(&destination).unwrap(), METAINFO);
+    raw.execute_batch("DROP TRIGGER reject_prepared;").unwrap();
+    store
+        .save_prepared_torrent_import(download, &[0], Some(&stamp))
+        .unwrap();
+    assert_eq!(store.list().len(), 1);
+    assert_eq!(store.load_torrent_selection(id).unwrap(), Some(vec![0]));
+    drop(raw);
+    drop(store);
+    let store = SqliteStore::open(&db).unwrap();
+    store.validate_torrent_source(id, &destination).unwrap();
+    assert_eq!(store.list()[0].source_url(), destination.to_str());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn prepared_torrent_commit_rejects_missing_changed_and_external_ownership() {
+    use rustorrent::application::LocalFileCleaner;
+
+    let (dir, db) = temp_db_path("prepared-ownership");
+    let mut store = SqliteStore::open(&db).unwrap();
+    let id = store.next_id().unwrap();
+    let destination = store.torrent_import_destination(id).unwrap();
+    std::fs::create_dir(destination.parent().unwrap()).unwrap();
+    std::fs::write(&destination, METAINFO).unwrap();
+    let stamp = LocalFileCleaner::file_identity(&destination, METAINFO.len() as u64)
+        .unwrap()
+        .unwrap();
+    let mut download = Download::with_torrent_file(id, &destination).unwrap();
+    download.update_selected_progress(None, 8);
+    assert!(
+        store
+            .save_prepared_torrent_import(download.clone(), &[0], None)
+            .is_err()
+    );
+    let external = dir.join("external.torrent");
+    std::fs::write(&external, METAINFO).unwrap();
+    let mut external_download = Download::with_torrent_file(id, &external).unwrap();
+    external_download.update_selected_progress(None, 8);
+    assert!(
+        store
+            .save_prepared_torrent_import(external_download, &[0], Some(&stamp))
+            .is_err()
+    );
+    std::fs::write(&destination, b"replacement").unwrap();
+    assert!(
+        store
+            .save_prepared_torrent_import(download.clone(), &[0], Some(&stamp))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), b"replacement");
+    std::fs::remove_file(&destination).unwrap();
+    assert!(
+        store
+            .save_prepared_torrent_import(download, &[0], Some(&stamp))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&external).unwrap(), METAINFO);
+    assert!(store.list().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn torrent_import_preserves_sqlite_limit_and_rejects_larger_totals() {
     let (dir, db) = temp_db_path("import-size-bound");
     let mut store = SqliteStore::open(&db).unwrap();

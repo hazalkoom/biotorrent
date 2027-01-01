@@ -11,7 +11,7 @@
 
 use std::fmt;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::domain::network::{
     ConnectionConfig, KillSwitchDecision, NetworkInterfaceInfo, NetworkPolicy,
@@ -315,6 +315,26 @@ pub trait DownloadStore {
         download: Download,
         _bytes: &[u8],
         _indices: &[usize],
+    ) -> Result<(), String> {
+        self.save(download)
+    }
+
+    /// Returns the durable metainfo destination, or no destination for a memory-only store.
+    fn torrent_import_destination(&self, _id: DownloadId) -> Option<PathBuf> {
+        None
+    }
+
+    /// Commits a metainfo file already prepared by a background worker with its selection.
+    /// Durable stores verify ownership and save the task and selection atomically. Memory-only
+    /// stores keep the task for this run. The caller validates indices against the preview.
+    ///
+    /// # Errors
+    /// Returns an error if ownership cannot be verified or the transaction fails.
+    fn save_prepared_torrent_import(
+        &mut self,
+        download: Download,
+        _indices: &[usize],
+        _identity: Option<&str>,
     ) -> Result<(), String> {
         self.save(download)
     }
@@ -788,6 +808,7 @@ impl<S: DownloadStore> AppService<S> {
     }
 
     /// Registers only a confirmed preview, including the initial selection and byte total.
+    #[cfg(test)]
     pub(crate) fn import_torrent(
         &mut self,
         path: &Path,
@@ -801,6 +822,38 @@ impl<S: DownloadStore> AppService<S> {
         download.update_selected_progress(None, total);
         self.store
             .save_torrent_import(download, bytes, indices)
+            .map_err(AppError::Storage)?;
+        Ok(id)
+    }
+
+    pub(crate) fn reserve_torrent_import(
+        &mut self,
+        staged_path: &Path,
+        name: &str,
+        total: u64,
+    ) -> Result<Download, AppError> {
+        let id = self.store.next_id().map_err(AppError::Storage)?;
+        let destination = self.store.torrent_import_destination(id);
+        let path = destination.as_deref().unwrap_or(staged_path);
+        if path.to_str().is_none() {
+            return Err(AppError::Storage(
+                "Torrent cache path must be valid UTF-8.".into(),
+            ));
+        }
+        let mut download = Download::with_torrent_file_named(id, path, Some(name))?;
+        download.update_selected_progress(None, total);
+        Ok(download)
+    }
+
+    pub(crate) fn commit_torrent_import(
+        &mut self,
+        download: Download,
+        indices: &[usize],
+        identity: Option<&str>,
+    ) -> Result<DownloadId, AppError> {
+        let id = download.id();
+        self.store
+            .save_prepared_torrent_import(download, indices, identity)
             .map_err(AppError::Storage)?;
         Ok(id)
     }

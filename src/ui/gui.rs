@@ -433,8 +433,6 @@ pub struct DesktopApp<S: DownloadStore> {
     auto_fetch_artwork: bool,
     selected_id: Option<DownloadId>,
     pending_torrent: Option<PendingTorrentDto>,
-    // Keep the exact preview bytes outside the serialized WebView state until confirmation.
-    pending_torrent_bytes: Vec<u8>,
     torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
     torrent_telemetry: HashMap<DownloadId, (usize, u64)>,
     torrent_file_progress: HashMap<DownloadId, Vec<u64>>,
@@ -513,6 +511,14 @@ impl DesktopApp<crate::adapters::InMemoryStore> {
 impl<S: DownloadStore> DesktopApp<S> {
     /// Creates a new headless [`DesktopApp`] wrapping `service` and restoring persisted metadata.
     pub fn new(service: AppService<S>) -> Self {
+        Self::with_paths(service, AppPaths::resolve())
+    }
+
+    /// Creates a controller for an explicit profile and restores its saved display metadata.
+    ///
+    /// The supplied paths must belong to the same profile as the backing store. This
+    /// keeps embedded controllers and isolated tests from writing to the user's profile.
+    pub fn with_paths(service: AppService<S>, os_paths: AppPaths) -> Self {
         let (event_tx, event_rx) = mpsc::channel(128);
         let (telemetry_tx, telemetry_rx) = mpsc::channel(64);
         let prefs = service.ui_preferences().clone();
@@ -531,7 +537,6 @@ impl<S: DownloadStore> DesktopApp<S> {
             up,
             seeding: service.seeding_policy(),
         });
-        let os_paths = AppPaths::resolve();
         let save_dir = prefs.save_dir.unwrap_or_else(|| {
             os_paths
                 .default_downloads_dir
@@ -566,7 +571,6 @@ impl<S: DownloadStore> DesktopApp<S> {
             auto_fetch_artwork: prefs.auto_fetch_artwork,
             selected_id,
             pending_torrent: None,
-            pending_torrent_bytes: Vec::new(),
             torrent_files,
             torrent_telemetry: HashMap::new(),
             torrent_file_progress: HashMap::new(),
@@ -681,7 +685,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                     message: self
                         .last_error
                         .clone()
-                        .unwrap_or_else(|| "Torrent preview opened.".into()),
+                        .unwrap_or_else(|| "Torrent import accepted for preview.".into()),
                 };
             }
             // Preserve the OS classification of HTTP links ending in .torrent.
@@ -908,8 +912,9 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
     }
 
-    /// Reads and inspects a local `.torrent` file, opening the file-selection modal.
-    /// Leaves an unconfirmed preview intact until the user confirms or cancels it.
+    /// Queues local `.torrent` inspection on the bounded import worker.
+    /// The desktop state receives the preview or inspection error when the worker responds.
+    /// An unconfirmed preview stays intact until the user confirms or cancels it.
     pub fn open_torrent_preview(&mut self, path: &Path) {
         self.status_message = None;
         if self.pending_torrent.is_some() || self.pending_drop.is_some() {
@@ -932,40 +937,12 @@ impl<S: DownloadStore> DesktopApp<S> {
             ));
             return;
         }
-        match read_torrent_bytes(path) {
-            Ok(bytes) => self.preview_torrent_bytes(trimmed, bytes),
-            Err(err) => self.last_error = Some(err),
-        }
+        self.start_drop_import(drops::ImportRequest::Path(path.to_owned()));
     }
 
+    #[cfg(test)]
     fn preview_torrent_bytes(&mut self, path: String, bytes: Vec<u8>) {
-        match inspect_torrent_bytes(&bytes) {
-            Ok(meta) => {
-                let files = meta
-                    .files
-                    .into_iter()
-                    .map(|f| TorrentFileDto {
-                        index: f.index,
-                        relative_path: f.relative_path,
-                        length_bytes: f.length_bytes,
-                        done_bytes: 0,
-                        selected: f.selected,
-                        progress_percent: 0.0,
-                        state: String::from("selected"),
-                    })
-                    .collect();
-                self.pending_torrent_bytes = bytes;
-                self.pending_torrent = Some(PendingTorrentDto {
-                    path,
-                    name: meta.name,
-                    info_hash: meta.info_hash,
-                    total_bytes: meta.total_bytes,
-                    files,
-                });
-                self.last_error = None;
-            }
-            Err(err) => self.last_error = Some(err),
-        }
+        self.drop_torrent(path, bytes);
     }
 
     /// Adds an HTTP URL, magnet link, or opens a local `.torrent` file preview.
@@ -999,13 +976,16 @@ impl<S: DownloadStore> DesktopApp<S> {
         self.spawn_artwork_fetch(id, false);
     }
 
-    /// Confirms the pending `.torrent` selection modal and starts transferring selected files.
+    /// Confirms file choices and asks the import worker to prepare durable metainfo.
+    /// Registration and queue scheduling follow a successful storage commit.
     pub fn confirm_pending_torrent(&mut self, selected_indices: &[usize]) {
-        let Some(pending) = self.pending_torrent.take() else {
+        if self.torrent_confirmation_in_progress() {
+            return;
+        }
+        let Some(pending) = self.pending_torrent.as_ref() else {
             return;
         };
         if selected_indices.is_empty() {
-            self.pending_torrent = Some(pending);
             self.last_error = Some(String::from("Select at least one file to download."));
             return;
         }
@@ -1013,7 +993,6 @@ impl<S: DownloadStore> DesktopApp<S> {
         if selected.len() != selected_indices.len()
             || selected.iter().any(|&i| i >= pending.files.len())
         {
-            self.pending_torrent = Some(pending);
             self.last_error = Some(String::from("Invalid torrent file selection."));
             return;
         }
@@ -1023,38 +1002,39 @@ impl<S: DownloadStore> DesktopApp<S> {
             .filter(|f| selected.contains(&f.index))
             .map(|f| f.length_bytes)
             .fold(0u64, u64::saturating_add);
-        match self.service.import_torrent(
-            Path::new(&pending.path),
-            &pending.name,
-            &self.pending_torrent_bytes,
-            selected_indices,
-            total,
-        ) {
-            Ok(id) => {
-                self.keep_dropped_torrent();
-                self.pending_torrent_bytes = Vec::new();
-                self.last_error = None;
-                let entries: Vec<TorrentFileEntry> = pending
-                    .files
-                    .into_iter()
-                    .map(|f| TorrentFileEntry {
-                        index: f.index,
-                        relative_path: f.relative_path,
-                        length_bytes: f.length_bytes,
-                        selected: selected.contains(&f.index),
-                    })
-                    .collect();
-                self.torrent_files.insert(id, entries);
-                self.sync_artwork_title(id);
-                self.select_download(Some(id));
-                self.start_next_queued();
-                self.spawn_artwork_fetch(id, false);
-            }
+        match self
+            .service
+            .reserve_torrent_import(Path::new(&pending.path), &pending.name, total)
+        {
+            Ok(download) => self.prepare_pending_torrent(download, selected_indices.to_vec()),
             Err(err) => {
-                self.pending_torrent = Some(pending);
                 self.last_error = Some(err.to_string());
             }
         }
+    }
+
+    fn finish_pending_torrent_import(
+        &mut self,
+        id: DownloadId,
+        pending: PendingTorrentDto,
+        selected_indices: &[usize],
+    ) {
+        let selected: HashSet<_> = selected_indices.iter().copied().collect();
+        let entries = pending
+            .files
+            .into_iter()
+            .map(|file| TorrentFileEntry {
+                index: file.index,
+                relative_path: file.relative_path,
+                length_bytes: file.length_bytes,
+                selected: selected.contains(&file.index),
+            })
+            .collect();
+        self.torrent_files.insert(id, entries);
+        self.sync_artwork_title(id);
+        self.select_download(Some(id));
+        self.start_next_queued();
+        self.spawn_artwork_fetch(id, false);
     }
 
     fn editable_torrent_files(&mut self, id: DownloadId) -> Option<&mut [TorrentFileEntry]> {
@@ -1934,6 +1914,27 @@ impl<S: DownloadStore> DesktopApp<S> {
             );
             return;
         }
+        if !delete_files
+            && self
+                .service
+                .list_downloads()
+                .iter()
+                .any(|download| download.id() == id && download.kind() == DownloadKind::Torrent)
+            && let Some(runtime) = &self.runtime
+        {
+            let directory = self.os_paths.data_dir.join("torrent-resume");
+            let task = runtime.spawn(async move {
+                TorrentAdapter::discard_resume_checkpoint(directory, id).await
+            });
+            self.torrent_workers.insert(
+                id,
+                TorrentWorker {
+                    task,
+                    action: TorrentAction::Removing,
+                },
+            );
+            return;
+        }
         self.finish_removal(id, delete_files);
     }
 
@@ -2354,6 +2355,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         let conn_config = self.service.connection_config();
         let controls = self.torrent_controls.subscribe();
         let network_policy = self.service.network_policy().clone();
+        let resume_directory = self.os_paths.data_dir.join("torrent-resume");
         let magnet = source.starts_with("magnet:?");
         let resolve_magnet = magnet && !self.torrent_files.contains_key(&id);
         let check_source = if magnet || cell.get().is_some_and(|a| a.is_managed(id)) {
@@ -2378,9 +2380,11 @@ impl<S: DownloadStore> DesktopApp<S> {
             let adapter = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => return Ok(()),
-                result = cell.get_or_try_init(|| TorrentAdapter::with_policies(
-                    save_dir.clone(), false, &network_policy, &conn_config,
-                )) => result?.clone(),
+                result = cell.get_or_try_init(|| async {
+                    TorrentAdapter::with_policies(
+                        save_dir.clone(), false, &network_policy, &conn_config,
+                    ).await.map(|adapter| adapter.with_resume_cache(resume_directory))
+                }) => result?.clone(),
             };
             {
                 // Initialization can span a settings edit. Serialize this initial
@@ -4347,6 +4351,7 @@ mod tests {
         app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(PathBuf::from(
             "/missing/startup.torrent",
         ))]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         let error = app.last_error.clone().expect("startup rejection");
         app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
         assert_eq!(app.last_error.as_deref(), Some(error.as_str()));
@@ -4365,6 +4370,7 @@ mod tests {
         app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(PathBuf::from(
             "/missing/startup.torrent",
         ))]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         app.handle_ipc_json(r#"{"cmd":"set_search","query":"user input"}"#);
         assert_eq!(app.search_query, "user input");
         app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
@@ -4387,10 +4393,18 @@ mod tests {
         )
         .expect("second fixture");
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let profile = path.with_extension("profile");
+        app.os_paths.data_dir = profile.clone();
         let open = |path| HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path));
         let response = app.handle_handoff(open(path.clone()));
         assert!(response.ok);
+        assert!(response.message.contains("accepted"));
         assert_eq!(response.id, None);
+        assert!(
+            app.pending_torrent.is_none(),
+            "the GUI does not inspect payloads"
+        );
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         let original = app.snapshot().pending_torrent.expect("first preview");
         assert_eq!(original.name, "sample");
         std::fs::remove_file(&path).expect("remove fixture");
@@ -4403,11 +4417,14 @@ mod tests {
         assert!(rejected.message.contains("preview"));
         assert_eq!(app.pending_torrent.as_ref(), Some(&original));
         app.apply_command(DesktopCommand::CancelPendingTorrent);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         app.open_torrent_preview(&other);
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         assert_eq!(app.snapshot().pending_torrent.unwrap().name, "another");
         app.apply_command(DesktopCommand::CancelPendingTorrent);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         app.handle_launch_intents(vec![LaunchIntent::OpenTorrentFile(path)]);
-        app.handle_ipc_json(r#"{"cmd":"get_state"}"#);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         assert!(
             app.last_error
                 .as_deref()
@@ -4415,12 +4432,15 @@ mod tests {
         );
         std::fs::write(&other, b"invalid").expect("invalid fixture");
         let invalid = app.handle_handoff(open(other.clone()));
-        assert!(!invalid.ok);
-        assert!(invalid.message.contains("torrent"));
+        assert!(invalid.ok, "inspection runs after acceptance");
+        tick_until(&mut app, |app| app.pending_drop.is_none());
+        assert!(app.last_error.is_some());
         std::fs::remove_file(other).expect("remove second fixture");
         assert!(app.pending_torrent.is_none());
         assert!(app.service.list_downloads().is_empty());
         assert!(!app.has_active_transfers());
+        drop(app);
+        std::fs::remove_dir_all(profile).expect("remove profile");
     }
 
     #[test]
@@ -4439,10 +4459,14 @@ mod tests {
         let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
         app.auto_fetch_artwork = false;
         app.runtime = Some(manual_runtime());
+        let profile = path.with_extension("profile");
+        app.os_paths.data_dir = profile.clone();
         app.open_torrent_preview(&path);
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         assert!(app.pending_torrent.is_some());
 
         app.confirm_pending_torrent(&[0]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         let id = app.service.list_downloads()[0].id();
         app.pause_one(id);
         app.finish_torrent_worker(id);
@@ -4456,6 +4480,8 @@ mod tests {
         assert_eq!(app.snapshot().downloads[0].selected_bytes, Some(0));
 
         let _ = std::fs::remove_file(path);
+        drop(app);
+        std::fs::remove_dir_all(profile).expect("remove profile");
     }
 
     fn restart_fixture(dir: &Path) -> DesktopApp<crate::adapters::persistence::SqliteStore> {
@@ -4464,6 +4490,7 @@ mod tests {
         let mut app = DesktopApp::new(AppService::new(store));
         app.auto_fetch_artwork = false;
         app.save_dir = dir.to_string_lossy().into_owned();
+        app.os_paths.data_dir = dir.to_owned();
         let adapter = app
             .runtime
             .as_ref()
@@ -4480,17 +4507,20 @@ mod tests {
         let mut app = restart_fixture(&dir);
         let bytes = make_synthetic_multifile_torrent("Series", &[("one", 8), ("two", 8)]);
         app.preview_torrent_bytes(String::from("dropped.torrent"), bytes.clone());
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
+        let staged = app.pending_torrent.as_ref().unwrap().path.clone();
         for indices in [&[][..], &[0, 0], &[2]] {
             app.confirm_pending_torrent(indices);
             assert!(app.last_error.is_some());
             assert!(app.pending_torrent.is_some());
-            assert_eq!(app.pending_torrent_bytes, bytes);
+            assert_eq!(std::fs::read(&staged).unwrap(), bytes);
             assert!(app.service.list_downloads().is_empty());
             assert!(!dir.join("torrents").exists());
         }
         app.apply_command(DesktopCommand::CancelPendingTorrent);
         assert!(app.pending_torrent.is_none());
-        assert!(app.pending_torrent_bytes.is_empty());
+        tick_until(&mut app, |app| app.pending_drop.is_none());
+        assert!(!Path::new(&staged).exists());
         drop(app);
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
@@ -4503,8 +4533,10 @@ mod tests {
         let mut app = restart_fixture(&dir);
         std::fs::write(&original, &data).expect("fixture");
         app.open_torrent_preview(&original);
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         std::fs::remove_file(&original).expect("remove external file before confirmation");
         app.confirm_pending_torrent(&[1]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         let id = app.service.list_downloads()[0].id();
         let managed = dir
             .join("torrents")
@@ -4567,6 +4599,7 @@ mod tests {
             r#"{{"cmd":"remove","id":{},"delete_files":false}}"#,
             id.as_u64()
         ));
+        tick_until(&mut app, |app| app.torrent_workers.is_empty());
         assert!(app.service.list_downloads().is_empty());
         assert_eq!(app.selected_id, None);
         assert!(!app.torrent_files.contains_key(&id));
@@ -4636,6 +4669,7 @@ mod tests {
         assert!(!app.drain_torrent_telemetry());
         assert!(!app.torrent_files[&id][0].selected);
         app.remove_download(id, false);
+        tick_until(&mut app, |app| app.torrent_workers.is_empty());
         assert_eq!(app.service.load_magnet_files(id).unwrap(), None);
         drop(raw);
         drop(app);
@@ -4796,8 +4830,11 @@ mod tests {
             .block_on(TorrentAdapter::new(dir.clone(), true))
             .expect("offline session");
         app.runtime = Some(runtime);
+        app.os_paths.data_dir = dir.clone();
         app.open_torrent_preview(&path);
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         app.confirm_pending_torrent(&[0]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         let id = app.service.list_downloads()[0].id();
         assert!(app.torrent_workers.contains_key(&id));
 
@@ -5236,29 +5273,25 @@ mod tests {
     fn artwork_search_survives_rejected_torrent_selection_until_confirmation() {
         let mut app = artwork_app_with_full_queue();
         let late = artwork_search(&mut app, 1, "edited title", "late");
-        app.pending_torrent = Some(PendingTorrentDto {
-            path: "three.torrent".into(),
-            name: "three".into(),
-            info_hash: "11".repeat(20),
-            total_bytes: 1,
-            files: vec![TorrentFileDto {
-                index: 0,
-                relative_path: "sample".into(),
-                length_bytes: 1,
-                done_bytes: 0,
-                selected: true,
-                progress_percent: 0.0,
-                state: "selected".into(),
-            }],
-        });
+        let profile =
+            std::env::temp_dir().join(format!("biotorrent-artwork-import-{}", std::process::id()));
+        app.os_paths.data_dir = profile.clone();
+        app.preview_torrent_bytes(
+            "three.torrent".into(),
+            make_synthetic_multifile_torrent("three", &[("sample", 1)]),
+        );
+        tick_until(&mut app, |app| app.pending_torrent.is_some());
         app.confirm_pending_torrent(&[]);
         assert_eq!(app.snapshot().selected_id, Some(1));
         assert_eq!(app.snapshot().artwork_picker.unwrap().query, "edited title");
 
         app.confirm_pending_torrent(&[0]);
+        tick_until(&mut app, |app| app.pending_drop.is_none());
         assert_eq!(app.snapshot().selected_id, Some(3));
         assert!(app.snapshot().artwork_picker.is_none());
         assert!(!app.apply_artwork_candidates(late));
+        drop(app);
+        std::fs::remove_dir_all(profile).expect("remove profile");
     }
 
     #[test]
