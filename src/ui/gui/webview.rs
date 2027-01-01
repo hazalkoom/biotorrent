@@ -26,6 +26,10 @@ use crate::ui::gui::live_updates::{ProgressDelivery, push_state};
 
 const INDEX_HTML: &[u8] = include_bytes!("../../../assets/ui/index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../../../assets/ui/styles.css");
+const FORMAT_JS: &[u8] = include_bytes!("../../../assets/ui/format.js");
+const DROP_JS: &[u8] = include_bytes!("../../../assets/ui/drop.js");
+const VIEWS_JS: &[u8] = include_bytes!("../../../assets/ui/views.js");
+const MODALS_JS: &[u8] = include_bytes!("../../../assets/ui/modals.js");
 const APP_JS: &[u8] = include_bytes!("../../../assets/ui/app.js");
 const HERO_JPG: &[u8] = include_bytes!("../../../assets/ui/hero.jpg");
 
@@ -50,6 +54,22 @@ pub(super) fn serve_protocol_request(
     let (body, mime): (Cow<'static, [u8]>, &'static str) = match clean {
         "/" | "/index.html" => (Cow::Borrowed(INDEX_HTML), "text/html; charset=utf-8"),
         "/styles.css" => (Cow::Borrowed(STYLES_CSS), "text/css; charset=utf-8"),
+        "/format.js" => (
+            Cow::Borrowed(FORMAT_JS),
+            "application/javascript; charset=utf-8",
+        ),
+        "/drop.js" => (
+            Cow::Borrowed(DROP_JS),
+            "application/javascript; charset=utf-8",
+        ),
+        "/views.js" => (
+            Cow::Borrowed(VIEWS_JS),
+            "application/javascript; charset=utf-8",
+        ),
+        "/modals.js" => (
+            Cow::Borrowed(MODALS_JS),
+            "application/javascript; charset=utf-8",
+        ),
         "/app.js" => (
             Cow::Borrowed(APP_JS),
             "application/javascript; charset=utf-8",

@@ -626,6 +626,24 @@ fn serve_protocol_serves_embedded_assets_and_svg_fallback() {
     }));
     let html = serve_protocol_request("/", &shared);
     assert_eq!(html.status(), StatusCode::OK);
+    for route in [
+        "/format.js",
+        "/drop.js",
+        "/views.js",
+        "/modals.js",
+        "/app.js",
+    ] {
+        let js = serve_protocol_request(route, &shared);
+        assert_eq!(js.status(), StatusCode::OK, "route {route}");
+        assert_eq!(
+            js.headers()
+                .get(wry::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/javascript; charset=utf-8"),
+            "content-type for {route}"
+        );
+        assert!(!js.body().is_empty(), "empty body for {route}");
+    }
     let art = serve_protocol_request("/artwork/1?v=2", &shared);
     assert_eq!(art.status(), StatusCode::OK);
     assert!(String::from_utf8_lossy(art.body()).contains("<svg"));
