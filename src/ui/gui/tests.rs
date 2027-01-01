@@ -1,7 +1,13 @@
 #![cfg(test)]
 
+use wry::http::StatusCode;
+
 use super::*;
 use crate::adapters::InMemoryStore;
+use crate::adapters::artwork::ArtworkCandidate;
+use crate::domain::TransferProgress;
+use crate::domain::network::NetworkPolicy;
+use crate::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleRule, Weekday};
 
 fn bencode_bytes(raw: &[u8]) -> Vec<u8> {
     let mut out = format!("{}:", raw.len()).into_bytes();

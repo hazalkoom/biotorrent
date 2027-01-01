@@ -4,6 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
+use serde::Deserialize;
+
 use super::*;
 use crate::adapters::os::parse_launch_intent;
 use crate::adapters::torrent::TorrentMetadata;
