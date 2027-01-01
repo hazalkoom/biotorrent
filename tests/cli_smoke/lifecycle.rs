@@ -266,13 +266,26 @@ fn linux_webview_resumes_a_paused_download() {
         observer
             .query_row(
                 "SELECT status, bytes_done, bytes_total FROM downloads WHERE id = ?1",
-                [id.as_u64()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                [id.as_u64() as i64],
+                |row| {
+                    let status: String = row.get(0)?;
+                    let done: i64 = row.get(1)?;
+                    let total: Option<i64> = row.get(2)?;
+                    Ok((status, done as u64, total.map(|n| n as u64)))
+                },
             )
             .expect("read persisted task")
     };
 
-    let mut desktop = super::ChildCleanup(
+    struct ChildCleanup(std::process::Child);
+    impl Drop for ChildCleanup {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let mut desktop = ChildCleanup(
         profile
             .command()
             .env_remove("WAYLAND_DISPLAY")
