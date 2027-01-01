@@ -810,3 +810,155 @@ fn apply_resolved_torrent_metadata_handles_missing_http_empty_and_default_store(
     assert_eq!(dl.bytes_total(), Some(2048));
     assert_eq!(service.last_storage_error(), None);
 }
+
+#[test]
+fn default_repository_trait_methods_return_safe_defaults() {
+    use crate::domain::HttpResumeMeta;
+    use crate::domain::schedule::ALL_WEEKDAYS;
+
+    struct DefaultPortsStore;
+
+    impl DownloadRepository for DefaultPortsStore {
+        fn next_id(&mut self) -> Result<DownloadId, String> {
+            Ok(DownloadId::new(1))
+        }
+
+        fn save(&mut self, _download: Download) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn list(&self) -> &[Download] {
+            &[]
+        }
+
+        fn get_mut(&mut self, _id: DownloadId) -> Option<&mut Download> {
+            None
+        }
+
+        fn remove(&mut self, _id: DownloadId) -> Result<Option<Download>, String> {
+            Ok(None)
+        }
+    }
+
+    impl QuotaRepository for DefaultPortsStore {}
+    impl SettingsRepository for DefaultPortsStore {}
+    impl ScheduleRepository for DefaultPortsStore {}
+
+    let mut store = DefaultPortsStore;
+    let id = DownloadId::new(1);
+    let resume = HttpResumeMeta::default();
+    let files = [TorrentFileEntry {
+        index: 0,
+        relative_path: String::from("file.bin"),
+        length_bytes: 128,
+        selected: true,
+    }];
+    let tracker = QuotaTracker::default();
+    let quota_policy = QuotaPolicy::default();
+    let net_policy = NetworkPolicy::default();
+    let conn_cfg = ConnectionConfig::default();
+    let queue_policy = QueuePolicy::default();
+    let seeding_policy = SeedingPolicy::default();
+    let prefs = UiPreferences::default();
+    let rule = ScheduleRule {
+        id: 42,
+        name: String::from("Default"),
+        enabled: true,
+        weekdays_mask: ALL_WEEKDAYS,
+        start: LocalTime::new(1, 0).expect("start"),
+        end: LocalTime::new(2, 0).expect("end"),
+        action: ScheduleAction::Pause,
+    };
+
+    assert_eq!(store.persist(id), Ok(()));
+    assert_eq!(store.save_resume_meta(id, &resume), Ok(()));
+    assert_eq!(store.load_resume_meta(id), Ok(None));
+    assert_eq!(store.save_torrent_selection(id, &[0]), Ok(()));
+    assert_eq!(store.load_torrent_selection(id), Ok(None));
+    assert_eq!(store.save_torrent_files(id, &files), Ok(()));
+    assert_eq!(store.load_torrent_files(id), Ok(None));
+
+    assert_eq!(store.save_quota(&tracker), Ok(()));
+    assert_eq!(store.load_quota(), Ok(QuotaTracker::default()));
+    assert_eq!(store.save_quota_policy(&quota_policy), Ok(()));
+    assert_eq!(store.load_quota_policy(), Ok(QuotaPolicy::default()));
+
+    assert_eq!(store.save_network_policy(&net_policy), Ok(()));
+    assert_eq!(store.load_network_policy(), Ok(NetworkPolicy::default()));
+    assert_eq!(store.save_tmdb_token(Some("tok")), Ok(()));
+    assert_eq!(store.load_tmdb_token(), Ok(None));
+    assert_eq!(store.save_connection_config(&conn_cfg), Ok(()));
+    assert_eq!(
+        store.load_connection_config(),
+        Ok(ConnectionConfig::default())
+    );
+    assert_eq!(store.save_queue_policy(queue_policy), Ok(()));
+    assert_eq!(store.load_queue_policy(), Ok(QueuePolicy::default()));
+    assert_eq!(store.save_seeding_policy(seeding_policy), Ok(()));
+    assert_eq!(store.load_seeding_policy(), Ok(SeedingPolicy::default()));
+    assert_eq!(store.save_ui_preferences(&prefs), Ok(()));
+    assert_eq!(store.load_ui_preferences(), Ok(UiPreferences::default()));
+
+    assert_eq!(store.save_schedule(&rule), Ok(42));
+    assert_eq!(store.update_schedule_enabled(42, false), Ok(()));
+    assert_eq!(store.load_schedules(), Ok(Vec::new()));
+    assert_eq!(store.delete_schedule(42), Ok(()));
+}
+
+#[test]
+fn local_file_cleaner_covers_error_and_missing_artifact_paths() {
+    use crate::test_support::TestDir;
+
+    let dir = TestDir::new("cleaner-errors");
+    let regular_file = dir.join("regular.bin");
+    std::fs::write(&regular_file, b"abc").expect("write regular file");
+
+    let err = LocalFileCleaner::file_identity(&regular_file.join("child"), 0)
+        .expect_err("non-directory parent must return inspect error");
+    assert!(
+        err.contains("Cannot inspect HTTP output"),
+        "unexpected error: {err}"
+    );
+
+    let cleaner = LocalFileCleaner;
+    let missing_completed = dir.join("gone.bin");
+    let mut completed =
+        Download::new(DownloadId::new(1), "gone.bin", DownloadKind::Http).expect("completed");
+    completed.start().expect("start");
+    completed.set_http_output(missing_completed.clone(), Some(String::from("id")));
+    completed.mark_completed(0);
+    assert_eq!(
+        cleaner.delete_download_files(&completed, dir.path(), Some(&missing_completed)),
+        Ok(())
+    );
+
+    let queued = Download::new(DownloadId::new(2), "queued.bin", DownloadKind::Http).expect("dl");
+    assert_eq!(
+        cleaner.delete_download_files(&queued, dir.path(), None),
+        Ok(())
+    );
+
+    let mut paused =
+        Download::new(DownloadId::new(3), "paused.bin", DownloadKind::Http).expect("dl");
+    paused.start().expect("start");
+    paused.pause().expect("pause");
+    let err = cleaner
+        .delete_download_files(&paused, dir.path(), None)
+        .expect_err("paused task without recorded output must fail closed");
+    assert!(
+        err.contains("Cannot verify the HTTP partial file"),
+        "unexpected error: {err}"
+    );
+
+    let mut partial =
+        Download::new(DownloadId::new(4), "partial.bin", DownloadKind::Http).expect("dl");
+    let part_path = dir.join(".biotorrent-4-12345.part");
+    std::fs::write(&part_path, b"partial").expect("write part");
+    let segs_dir = part_path.with_extension("part.segs");
+    std::fs::create_dir(&segs_dir).expect("create segs dir");
+    partial.begin_http_output(part_path);
+    let err = cleaner
+        .delete_download_files(&partial, dir.path(), None)
+        .expect_err("directory at .part.segs must fail remove_file");
+    assert!(err.contains("failed to delete"), "unexpected error: {err}");
+}

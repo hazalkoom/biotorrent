@@ -553,3 +553,16 @@ fn open_scrubs_legacy_plaintext_source_urls_into_credential_store() {
 
     let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
 }
+
+#[test]
+fn update_schedule_enabled_rejects_unknown_id() {
+    use crate::application::ScheduleRepository;
+
+    let db_path = temp_db("missing-schedule-update");
+    let mut store = SqliteStore::open(&db_path).expect("open");
+    let err = ScheduleRepository::update_schedule_enabled(&mut store, 999_999, true)
+        .expect_err("unknown schedule id must error");
+    assert!(err.contains("no row updated"), "unexpected error: {err}");
+
+    let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
+}
