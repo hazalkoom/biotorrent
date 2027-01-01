@@ -9,45 +9,35 @@
 //! - Download IDs come from the `download_id_sequence` table via an atomic
 //!   `UPDATE ... RETURNING`, so multiple processes sharing one database never allocate duplicates.
 
+mod mappers;
+mod migrations;
+mod settings;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::adapters::secrets::{CredentialStore, FileSecretStore};
+use crate::adapters::secrets::CredentialStore;
 use crate::application::{DownloadStore, UiPreferences};
 use crate::domain::HttpResumeMeta;
-use crate::domain::network::{
-    ConnectionConfig, NetworkPolicy, redact_source_url, validate_proxy_url,
-};
+use crate::domain::network::{ConnectionConfig, NetworkPolicy};
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy};
-use crate::domain::{
-    Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry,
+use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, TorrentFileEntry};
+#[cfg(test)]
+use migrations::MIGRATIONS;
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mappers::{
+    default_credentials, http_output_text, kind_to_str, load_downloads, now_epoch_ms,
+    priority_to_str, source_url_key, status_to_str, store_source_url,
 };
-
-const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
-const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
-const MIGRATION_0003: &str = include_str!("../../../migrations/0003_schedules.sql");
-const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_selection.sql");
-const MIGRATION_0005: &str = include_str!("../../../migrations/0005_redact_secrets.sql");
-const MIGRATION_0006: &str = include_str!("../../../migrations/0006_download_id_sequence.sql");
-const MIGRATION_0007: &str = include_str!("../../../migrations/0007_http_output.sql");
-const MIGRATION_0008: &str = include_str!("../../../migrations/0008_torrent_metadata.sql");
-
-/// Ordered migration list; `version` is the row written to `schema_migrations`.
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, MIGRATION_0001),
-    (2, MIGRATION_0002),
-    (3, MIGRATION_0003),
-    (4, MIGRATION_0004),
-    (5, MIGRATION_0005),
-    (6, MIGRATION_0006),
-    (7, MIGRATION_0007),
-    (8, MIGRATION_0008),
-];
+use migrations::{
+    apply_migrations, configure_connection, recover_interrupted_downloads,
+    scrub_plaintext_source_urls,
+};
 
 enum OpenMode {
     DesktopStartup,
@@ -87,7 +77,8 @@ impl SqliteStore {
     }
 
     /// Opens the database and recovers interrupted transfers as in [`Self::open`].
-    /// Uses the supplied [`CredentialStore`] in place of the default [`FileSecretStore`].
+    /// Uses the supplied [`CredentialStore`] in place of the default
+    /// [`crate::adapters::secrets::FileSecretStore`].
     ///
     /// # Errors
     ///
@@ -313,16 +304,6 @@ impl SqliteStore {
         }
         Ok(())
     }
-}
-
-// A lossy replacement character could point file cleanup at a different file.
-fn http_output_text(output: Option<&Path>) -> Result<Option<&str>, String> {
-    output
-        .map(|path| {
-            path.to_str()
-                .ok_or_else(|| String::from("Cannot store a non-UTF-8 HTTP output path"))
-        })
-        .transpose()
 }
 
 impl DownloadStore for SqliteStore {
@@ -771,236 +752,59 @@ impl DownloadStore for SqliteStore {
     }
 
     fn save_network_policy(&mut self, policy: &NetworkPolicy) -> Result<(), String> {
-        let ks = if policy.kill_switch_enabled { "1" } else { "0" };
-        let iface = policy.required_interface.as_deref().unwrap_or("");
-        let proxy = policy.proxy_url.as_deref().unwrap_or("");
-        let dht = if policy.disable_dht_on_proxy {
-            "1"
-        } else {
-            "0"
-        };
-        self.set_settings(&[
-            ("net.kill_switch_enabled", ks),
-            ("net.required_interface", iface),
-            ("net.proxy_url", proxy),
-            ("net.disable_dht_on_proxy", dht),
-        ])
+        self.save_network_policy_impl(policy)
     }
 
     fn load_network_policy(&self) -> Result<NetworkPolicy, String> {
-        let kill_switch_enabled = self
-            .get_setting("net.kill_switch_enabled")?
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let required_interface = self
-            .get_setting("net.required_interface")?
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let proxy_url = self
-            .get_setting("net.proxy_url")?
-            .and_then(|raw| validate_proxy_url(&raw).ok());
-        let disable_dht_on_proxy = self
-            .get_setting("net.disable_dht_on_proxy")?
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
-        Ok(NetworkPolicy {
-            kill_switch_enabled,
-            required_interface,
-            proxy_url,
-            disable_dht_on_proxy,
-        })
+        self.load_network_policy_impl()
     }
 
     fn save_tmdb_token(&mut self, token: Option<&str>) -> Result<(), String> {
-        match token.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(value) => self.credentials.set(TMDB_TOKEN_KEY, value),
-            None => self.credentials.remove(TMDB_TOKEN_KEY),
-        }
+        self.save_tmdb_token_impl(token)
     }
 
     fn load_tmdb_token(&self) -> Result<Option<String>, String> {
-        Ok(self
-            .credentials
-            .get(TMDB_TOKEN_KEY)?
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty()))
+        self.load_tmdb_token_impl()
     }
 
     fn save_connection_config(&mut self, config: &ConnectionConfig) -> Result<(), String> {
-        let cfg = config.normalized();
-        let http_conns = cfg.http_connections.to_string();
-        let listen_port = cfg.listen_port.to_string();
-        let peer_limit = cfg.peer_limit.to_string();
-        let upnp = if cfg.enable_upnp { "1" } else { "0" };
-        let utp = if cfg.enable_utp { "1" } else { "0" };
-        let seeding = if cfg.allow_upload_and_seeding {
-            "1"
-        } else {
-            "0"
-        };
-        self.set_settings(&[
-            ("conn.http_connections", &http_conns),
-            ("conn.listen_port", &listen_port),
-            ("conn.enable_upnp", upnp),
-            ("conn.enable_utp", utp),
-            ("conn.peer_limit", &peer_limit),
-            ("conn.allow_upload_and_seeding", seeding),
-        ])
+        self.save_connection_config_impl(config)
     }
 
     fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
-        let def = ConnectionConfig::default();
-        let http_connections = self
-            .get_setting("conn.http_connections")?
-            .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(def.http_connections);
-        let listen_port = self
-            .get_setting("conn.listen_port")?
-            .and_then(|v| v.parse::<u16>().ok())
-            .unwrap_or(def.listen_port);
-        let enable_upnp = self
-            .get_setting("conn.enable_upnp")?
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let enable_utp = self
-            .get_setting("conn.enable_utp")?
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
-        let peer_limit = self
-            .get_setting("conn.peer_limit")?
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(def.peer_limit);
-        let allow_upload_and_seeding = self
-            .get_setting("conn.allow_upload_and_seeding")?
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        Ok(ConnectionConfig {
-            http_connections,
-            listen_port,
-            enable_upnp,
-            enable_utp,
-            peer_limit,
-            allow_upload_and_seeding,
-        }
-        .normalized())
+        self.load_connection_config_impl()
     }
 
     fn save_quota_policy(&mut self, policy: &QuotaPolicy) -> Result<(), String> {
-        let monthly = policy
-            .monthly_limit_bytes
-            .filter(|&v| v > 0)
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let warning = policy.warning_percent.clamp(1, 100).to_string();
-        let auto_pause = if policy.auto_pause_on_limit { "1" } else { "0" };
-        self.set_settings(&[
-            ("quota.monthly_limit_bytes", &monthly),
-            ("quota.warning_percent", &warning),
-            ("quota.auto_pause_on_limit", auto_pause),
-        ])
+        self.save_quota_policy_impl(policy)
     }
 
     fn load_quota_policy(&self) -> Result<QuotaPolicy, String> {
-        let def = QuotaPolicy::default();
-        let monthly_limit_bytes = self
-            .get_setting("quota.monthly_limit_bytes")?
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v > 0);
-        let warning_percent = self
-            .get_setting("quota.warning_percent")?
-            .and_then(|v| v.parse::<u8>().ok())
-            .map_or(def.warning_percent, |v| v.clamp(1, 100));
-        let auto_pause_on_limit = self
-            .get_setting("quota.auto_pause_on_limit")?
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
-        Ok(QuotaPolicy {
-            monthly_limit_bytes,
-            warning_percent,
-            auto_pause_on_limit,
-        })
+        self.load_quota_policy_impl()
     }
 
     fn save_queue_policy(&mut self, policy: QueuePolicy) -> Result<(), String> {
-        let max_c = policy.max_concurrent().clamp(1, 16).to_string();
-        self.set_settings(&[("queue.max_concurrent", &max_c)])
+        self.save_queue_policy_impl(policy)
     }
 
     fn load_queue_policy(&self) -> Result<QueuePolicy, String> {
-        let max_concurrent = self
-            .get_setting("queue.max_concurrent")?
-            .and_then(|v| v.parse::<usize>().ok())
-            .map_or_else(
-                || QueuePolicy::default().max_concurrent(),
-                |v| v.clamp(1, 16),
-            );
-        Ok(QueuePolicy::new(max_concurrent))
+        self.load_queue_policy_impl()
     }
 
     fn save_seeding_policy(&mut self, policy: SeedingPolicy) -> Result<(), String> {
-        let raw = match policy {
-            SeedingPolicy::StopOnCompletion => "stop_on_completion",
-            SeedingPolicy::SeedUntilStopped => "seed_until_stopped",
-        };
-        self.set_settings(&[("seeding.policy", raw)])
+        self.save_seeding_policy_impl(policy)
     }
 
     fn load_seeding_policy(&self) -> Result<SeedingPolicy, String> {
-        Ok(match self.get_setting("seeding.policy")?.as_deref() {
-            Some("stop_on_completion") => SeedingPolicy::StopOnCompletion,
-            Some("seed_until_stopped") => SeedingPolicy::SeedUntilStopped,
-            _ => SeedingPolicy::default(),
-        })
+        self.load_seeding_policy_impl()
     }
 
     fn save_ui_preferences(&mut self, prefs: &UiPreferences) -> Result<(), String> {
-        let theme = if prefs.theme.eq_ignore_ascii_case("light") {
-            "light"
-        } else {
-            "dark"
-        };
-        let save_dir = prefs.save_dir.as_deref().unwrap_or("");
-        let auto_art = if prefs.auto_fetch_artwork { "1" } else { "0" };
-        let dl_limit = prefs
-            .download_limit_bps
-            .filter(|&v| v > 0)
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let ul_limit = prefs
-            .upload_limit_bps
-            .filter(|&v| v > 0)
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        self.set_settings(&[
-            ("ui.theme", theme),
-            ("ui.save_dir", save_dir),
-            ("ui.auto_fetch_artwork", auto_art),
-            ("ui.download_limit_bps", &dl_limit),
-            ("ui.upload_limit_bps", &ul_limit),
-        ])
+        self.save_ui_preferences_impl(prefs)
     }
 
     fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
-        let theme = match self.get_setting("ui.theme")?.as_deref() {
-            Some(v) if v.eq_ignore_ascii_case("light") => String::from("light"),
-            _ => String::from("dark"),
-        };
-        let save_dir = self
-            .get_setting("ui.save_dir")?
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let auto_fetch_artwork = self
-            .get_setting("ui.auto_fetch_artwork")?
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
-        let download_limit_bps = self
-            .get_setting("ui.download_limit_bps")?
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v > 0);
-        let upload_limit_bps = self
-            .get_setting("ui.upload_limit_bps")?
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v > 0);
-        Ok(UiPreferences {
-            theme,
-            save_dir,
-            auto_fetch_artwork,
-            download_limit_bps,
-            upload_limit_bps,
-        })
+        self.load_ui_preferences_impl()
     }
 
     fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
@@ -1008,17 +812,7 @@ impl DownloadStore for SqliteStore {
     }
 
     fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE schedules SET enabled = ?1 WHERE id = ?2",
-                params![i64::from(enabled), id as i64],
-            )
-            .map_err(|err| format!("failed to update schedule {id}: {err}"))?;
-        if updated != 1 {
-            return Err(format!("failed to update schedule {id}: no row updated"));
-        }
-        Ok(())
+        self.update_schedule_enabled_impl(id, enabled)
     }
 
     fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
@@ -1027,339 +821,6 @@ impl DownloadStore for SqliteStore {
 
     fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
         SqliteStore::delete_schedule(self, id)
-    }
-}
-
-/// Enables connection settings and retries WAL setup if simultaneous first opens contend.
-fn configure_connection(conn: &Connection) -> Result<(), String> {
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|err| format!("failed to set sqlite busy timeout: {err}"))?;
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .map_err(|err| format!("failed to enable sqlite foreign keys: {err}"))?;
-
-    // SQLite may return SQLITE_BUSY immediately while changing journal mode on a brand-new file,
-    // even with a busy handler installed. Retrying only that operation keeps concurrent startup
-    // bounded while allowing the process holding the lock to finish.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Ok(()) => return Ok(()),
-            Err(err) if is_database_locked(&err) && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => return Err(format!("failed to enable sqlite WAL mode: {err}")),
-        }
-    }
-}
-
-fn is_database_locked(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(code, _)
-            if matches!(
-                code.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
-    )
-}
-
-fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
-    // `BEGIN IMMEDIATE` acquires the write lock before we inspect `schema_migrations`. Concurrent
-    // processes opening the same database therefore wait (bounded by `busy_timeout`) instead of
-    // both seeing a pending migration and racing to apply it. Each version is checked again inside
-    // the lock, so the first process applies all pending migrations and the rest become no-ops.
-    let transaction = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| format!("failed to start migration transaction: {error}"))?;
-    transaction
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY,
-                applied_at INTEGER NOT NULL
-            );",
-        )
-        .map_err(|error| format!("failed to ensure schema_migrations: {error}"))?;
-
-    for (version, sql) in MIGRATIONS {
-        let applied: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-                params![version],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("failed to check migration {version:04}: {error}"))?;
-        if applied {
-            continue;
-        }
-        transaction
-            .execute_batch(sql)
-            .map_err(|error| format!("failed to apply migration {version:04}: {error}"))?;
-        transaction
-            .execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![version, now_epoch_ms()],
-            )
-            .map_err(|error| format!("failed to record migration {version:04}: {error}"))?;
-    }
-
-    transaction
-        .commit()
-        .map_err(|error| format!("failed to commit migrations: {error}"))
-}
-
-/// Only desktop startup can assume tasks left in `Downloading` or `Checking` were interrupted.
-/// Pause them so the worker can validate files and resume metadata before transferring again.
-fn recover_interrupted_downloads(conn: &mut Connection) -> Result<(), String> {
-    let tx = conn
-        .transaction()
-        .map_err(|err| format!("failed to start recovery tx: {err}"))?;
-
-    let interrupted_ids: Vec<i64> = {
-        let mut stmt = tx
-            .prepare("SELECT id FROM downloads WHERE status IN ('Downloading', 'Checking')")
-            .map_err(|err| format!("failed to query interrupted downloads: {err}"))?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(|err| format!("failed to map interrupted downloads: {err}"))?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(row.map_err(|err| format!("row error during recovery: {err}"))?);
-        }
-        ids
-    };
-
-    if !interrupted_ids.is_empty() {
-        let now = now_epoch_ms();
-        tx.execute(
-            "UPDATE downloads SET status = 'Paused', updated_at = ?1 WHERE status IN ('Downloading', 'Checking')",
-            params![now],
-        )
-        .map_err(|err| format!("failed to recover interrupted downloads: {err}"))?;
-
-        for id in interrupted_ids {
-            tx.execute(
-                "INSERT INTO download_events (download_id, event_type, occurred_at, summary)
-                 VALUES (?1, 'recovered', ?2, 'Recovered interrupted download as Paused')",
-                params![id, now],
-            )
-            .map_err(|err| format!("failed to log recovery event: {err}"))?;
-        }
-    }
-
-    tx.commit()
-        .map_err(|err| format!("failed to commit recovery tx: {err}"))?;
-    Ok(())
-}
-
-fn load_downloads(
-    conn: &Connection,
-    credentials: &dyn CredentialStore,
-) -> Result<Vec<Download>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, kind, name, status, priority, source_url, bytes_done, bytes_total,
-                    last_error, http_output, http_file_identity
-             FROM downloads
-             ORDER BY id ASC",
-        )
-        .map_err(|err| format!("failed to prepare download query: {err}"))?;
-
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, Option<i64>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-                row.get::<_, Option<String>>(10)?,
-            ))
-        })
-        .map_err(|err| format!("failed to load downloads: {err}"))?;
-
-    let mut downloads = Vec::new();
-
-    for row in rows {
-        let (
-            id_raw,
-            kind_s,
-            name,
-            status_s,
-            prio_s,
-            source_url,
-            done_i,
-            total_i,
-            last_err,
-            output,
-            identity,
-        ) = row.map_err(|err| format!("failed to decode download row: {err}"))?;
-        let id_u64 = id_raw.max(0) as u64;
-
-        // Re-hydrate the raw source URL from the credential store when SQLite holds only its
-        // redacted display form (issue #31).
-        let source_url = source_url.map(|redacted| {
-            credentials
-                .get(&source_url_key(id_u64))
-                .ok()
-                .flatten()
-                .unwrap_or(redacted)
-        });
-
-        let mut dl = Download::from_persisted(
-            DownloadId::new(id_u64),
-            name,
-            str_to_kind(&kind_s)?,
-            str_to_status(&status_s)?,
-            str_to_priority(&prio_s)?,
-            source_url,
-            done_i.max(0) as u64,
-            total_i.map(|v| v.max(0) as u64),
-            last_err,
-        );
-        if let Some(path) = output {
-            dl.set_http_output(path.into(), identity);
-        }
-        downloads.push(dl);
-    }
-
-    Ok(downloads)
-}
-
-const TMDB_TOKEN_KEY: &str = "artwork.tmdb_token";
-
-/// Credential-store key under which the raw source URL for a download is kept.
-fn source_url_key(id: u64) -> String {
-    format!("download.{id}.source_url")
-}
-
-/// Moves the raw secret in `raw` into the credential store and returns the redacted display form
-/// that is safe for SQLite.
-///
-/// `raw` values that carry no secret (local paths, already-redacted URLs) are returned unchanged
-/// and leave the credential store untouched, so the migration scrub never deletes a stored secret.
-fn store_source_url(
-    credentials: &dyn CredentialStore,
-    id: u64,
-    raw: &str,
-) -> Result<String, String> {
-    let redacted = redact_source_url(raw);
-    if redacted != raw {
-        credentials
-            .set(&source_url_key(id), raw)
-            .map_err(|err| format!("failed to store source URL secret for download {id}: {err}"))?;
-    }
-    Ok(redacted)
-}
-
-/// Both desktop and auxiliary processes use the credential file alongside the SQLite database.
-fn default_credentials(db_path: &Path) -> Box<dyn CredentialStore> {
-    Box::new(FileSecretStore::new(db_path.with_file_name("secrets.json")))
-}
-
-/// Idempotently moves secret-bearing `downloads.source_url` values into the credential store and
-/// leaves only their redacted display form in SQLite (issue #31).
-///
-/// Runs on every open; because the redacted form re-redacts to itself, subsequent runs are no-ops.
-fn scrub_plaintext_source_urls(
-    conn: &mut Connection,
-    credentials: &dyn CredentialStore,
-) -> Result<(), String> {
-    let rows: Vec<(i64, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, source_url FROM downloads WHERE source_url IS NOT NULL")
-            .map_err(|err| format!("failed to prepare source_url scrub: {err}"))?;
-        let mapped = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|err| format!("failed to query source_url rows: {err}"))?;
-        let mut collected = Vec::new();
-        for row in mapped {
-            collected.push(row.map_err(|err| format!("failed to decode source_url row: {err}"))?);
-        }
-        collected
-    };
-
-    for (id, raw) in rows {
-        let redacted = store_source_url(credentials, id.max(0) as u64, &raw)?;
-        if redacted == raw {
-            continue;
-        }
-        conn.execute(
-            "UPDATE downloads SET source_url = ?1 WHERE id = ?2",
-            params![redacted, id],
-        )
-        .map_err(|err| format!("failed to redact stored source_url: {err}"))?;
-    }
-    Ok(())
-}
-
-fn now_epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-const fn kind_to_str(kind: DownloadKind) -> &'static str {
-    match kind {
-        DownloadKind::Http => "Http",
-        DownloadKind::Torrent => "Torrent",
-    }
-}
-
-fn str_to_kind(raw: &str) -> Result<DownloadKind, String> {
-    match raw {
-        "Http" => Ok(DownloadKind::Http),
-        "Torrent" => Ok(DownloadKind::Torrent),
-        other => Err(format!("unknown download kind in db: {other}")),
-    }
-}
-
-const fn status_to_str(status: DownloadStatus) -> &'static str {
-    match status {
-        DownloadStatus::Queued => "Queued",
-        DownloadStatus::Checking => "Checking",
-        DownloadStatus::Downloading => "Downloading",
-        DownloadStatus::Paused => "Paused",
-        DownloadStatus::Completed => "Completed",
-        DownloadStatus::Stopped => "Stopped",
-        DownloadStatus::Failed => "Failed",
-    }
-}
-
-fn str_to_status(raw: &str) -> Result<DownloadStatus, String> {
-    match raw {
-        "Queued" => Ok(DownloadStatus::Queued),
-        "Checking" => Ok(DownloadStatus::Checking),
-        "Downloading" => Ok(DownloadStatus::Downloading),
-        "Paused" => Ok(DownloadStatus::Paused),
-        "Completed" => Ok(DownloadStatus::Completed),
-        "Stopped" => Ok(DownloadStatus::Stopped),
-        "Failed" => Ok(DownloadStatus::Failed),
-        other => Err(format!("unknown download status in db: {other}")),
-    }
-}
-
-const fn priority_to_str(priority: Priority) -> &'static str {
-    match priority {
-        Priority::Low => "Low",
-        Priority::Normal => "Normal",
-        Priority::High => "High",
-    }
-}
-
-fn str_to_priority(raw: &str) -> Result<Priority, String> {
-    match raw {
-        "Low" => Ok(Priority::Low),
-        "Normal" => Ok(Priority::Normal),
-        "High" => Ok(Priority::High),
-        other => Err(format!("unknown priority in db: {other}")),
     }
 }
 

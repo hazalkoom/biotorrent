@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
+use crate::domain::Priority;
 use crate::domain::TransferEvent;
+use crate::domain::network::redact_source_url;
 
 fn temp_db(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
