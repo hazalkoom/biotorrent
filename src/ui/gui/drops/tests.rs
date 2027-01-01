@@ -843,3 +843,55 @@ fn torrent_request_acknowledgment_survives_success_error_and_cancel() {
     );
     assert_eq!(app.service.list_downloads().len(), 1);
 }
+
+#[test]
+fn managed_import_path_and_cleanup_handle_edge_cases() {
+    let fixture = Fixture::new();
+    let external = fixture.0.join("external.torrent");
+    std::fs::write(&external, synthetic()).expect("write external");
+
+    let managed = copy_external_torrent_to_managed(&fixture.0, &external).expect("copy managed");
+    let managed_name = managed.file_name().expect("file name");
+
+    assert!(!is_managed_import_path(&fixture.0, Path::new("/")));
+    assert!(!is_managed_import_path(&fixture.0, &external));
+    assert!(!is_managed_import_path(
+        &fixture.0,
+        &fixture.0.join(managed_name)
+    ));
+    assert!(is_managed_import_path(&fixture.0, &managed));
+
+    let non_normalized = fixture
+        .0
+        .join("torrent-imports")
+        .join(".")
+        .join(managed_name);
+    assert!(is_managed_import_path(&fixture.0, &non_normalized));
+
+    // Referenced managed copies and external files are preserved.
+    remove_managed_import_if_unused(&fixture.0, &managed, true);
+    assert!(managed.is_file());
+    remove_managed_import_if_unused(&fixture.0, &external, false);
+    assert!(external.is_file());
+
+    // Symlinks carrying a managed filename are never removed or followed.
+    #[cfg(unix)]
+    {
+        let symlink_name = format!("{}.torrent", "f".repeat(32));
+        let symlink_path = fixture.0.join("torrent-imports").join(symlink_name);
+        std::os::unix::fs::symlink(&external, &symlink_path).expect("create symlink");
+        remove_managed_import_if_unused(&fixture.0, &symlink_path, false);
+        assert!(symlink_path.symlink_metadata().is_ok());
+        assert!(external.is_file());
+    }
+
+    // Missing managed path is a safe no-op.
+    let missing_managed = fixture
+        .0
+        .join("torrent-imports")
+        .join(format!("{}.torrent", "0".repeat(32)));
+    remove_managed_import_if_unused(&fixture.0, &missing_managed, false);
+    assert!(managed.is_file());
+    remove_managed_import_if_unused(&fixture.0, &managed, false);
+    assert!(!managed.exists());
+}

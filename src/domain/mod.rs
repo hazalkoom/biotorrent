@@ -565,7 +565,8 @@ impl Download {
             return false;
         }
         let sanitized = sanitize_filename(trimmed);
-        if sanitized.is_empty() || sanitized == "download" || self.name == sanitized {
+        if matches!(sanitized.as_str(), "" | "download" | "download.bin") || self.name == sanitized
+        {
             return false;
         }
         self.name = sanitized;
@@ -1684,5 +1685,21 @@ mod tests {
         assert_eq!(dl.status(), DownloadStatus::Downloading);
         dl.stop().expect("stop allowed once checking finishes");
         assert_eq!(dl.status(), DownloadStatus::Stopped);
+    }
+
+    #[test]
+    fn download_update_name_sanitizes_and_rejects_empty_default_or_unchanged() {
+        let mut dl = Download::new(DownloadId::new(42), "Initial", DownloadKind::Torrent)
+            .expect("valid download");
+        assert!(!dl.update_name("   "));
+        assert_eq!(dl.name(), "Initial");
+        assert!(!dl.update_name("download"));
+        assert_eq!(dl.name(), "Initial");
+        assert!(!dl.update_name("///"));
+        assert_eq!(dl.name(), "Initial");
+        assert!(dl.update_name("  My/Show: S01  "));
+        let sanitized = dl.name().to_owned();
+        assert_ne!(sanitized, "Initial");
+        assert!(!dl.update_name(&sanitized));
     }
 }

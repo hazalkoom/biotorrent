@@ -1591,3 +1591,63 @@ fn persists_torrent_files_updates_and_cascades_on_removal_via_migration_0008() {
 
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
+
+#[test]
+fn save_and_load_torrent_files_cover_empty_unknown_http_and_overflow_errors() {
+    use rustorrent::application::DownloadStore;
+    use rustorrent::domain::{DownloadId, TorrentFileEntry};
+
+    let (dir, db) = temp_db_path("torrent-files-errors-0008");
+    let mut store = SqliteStore::open(&db).expect("open");
+    let mut app = AppService::new(SqliteStore::open(&db).expect("open app"));
+    let http_id = app
+        .add_http_download("https://example.com/archive.bin", None)
+        .expect("add http");
+    let torrent_id = app
+        .add_magnet_download("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01")
+        .expect("add magnet");
+    drop(app);
+
+    assert_eq!(store.load_torrent_files(torrent_id), Ok(None));
+
+    let valid_entry = [TorrentFileEntry {
+        index: 0,
+        relative_path: String::from("a.bin"),
+        length_bytes: 16,
+        selected: true,
+    }];
+    let unknown_err = store
+        .save_torrent_files(DownloadId::new(999), &valid_entry)
+        .expect_err("unknown id must fail");
+    assert!(unknown_err.contains("unknown torrent"));
+
+    let http_err = store
+        .save_torrent_files(http_id, &valid_entry)
+        .expect_err("http task must fail");
+    assert!(http_err.contains("unknown torrent"));
+
+    let index_overflow = [TorrentFileEntry {
+        index: usize::MAX,
+        relative_path: String::from("idx.bin"),
+        length_bytes: 16,
+        selected: true,
+    }];
+    let index_err = store
+        .save_torrent_files(torrent_id, &index_overflow)
+        .expect_err("index overflow must fail");
+    assert!(index_err.contains("exceeds i64"));
+
+    let length_overflow = [TorrentFileEntry {
+        index: 0,
+        relative_path: String::from("len.bin"),
+        length_bytes: u64::MAX,
+        selected: true,
+    }];
+    let length_err = store
+        .save_torrent_files(torrent_id, &length_overflow)
+        .expect_err("length overflow must fail");
+    assert!(length_err.contains("exceeds i64"));
+
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}

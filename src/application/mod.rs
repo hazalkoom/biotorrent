@@ -2251,4 +2251,63 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn apply_resolved_torrent_metadata_handles_missing_http_empty_and_default_store() {
+        let mut service = AppService::new(TestStore::default());
+        let http_id = service
+            .add_http_download("https://example.com/file.bin", None)
+            .expect("add http");
+        let torrent_id = service
+            .add_magnet_download("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+            .expect("add magnet");
+
+        let files = vec![TorrentFileEntry {
+            index: 0,
+            relative_path: String::from("ep1.mkv"),
+            length_bytes: 2048,
+            selected: true,
+        }];
+
+        // Default DownloadStore implementations are no-ops returning Ok(()) / Ok(None).
+        service.save_torrent_files(torrent_id, &files);
+        assert_eq!(service.last_storage_error(), None);
+        assert_eq!(service.load_torrent_files(torrent_id), Ok(None));
+
+        // Unknown and HTTP tasks are rejected cleanly.
+        assert!(!service.apply_resolved_torrent_metadata(
+            DownloadId::new(999),
+            Some("Ghost"),
+            &files
+        ));
+        assert!(!service.apply_resolved_torrent_metadata(http_id, Some("WrongKind"), &files));
+
+        // None name and empty file list preserve existing name and total.
+        let initial_name = service
+            .list_downloads()
+            .iter()
+            .find(|dl| dl.id() == torrent_id)
+            .expect("torrent")
+            .name()
+            .to_owned();
+        assert!(service.apply_resolved_torrent_metadata(torrent_id, None, &[]));
+        let dl = service
+            .list_downloads()
+            .iter()
+            .find(|dl| dl.id() == torrent_id)
+            .expect("torrent");
+        assert_eq!(dl.name(), initial_name);
+        assert_eq!(dl.bytes_total(), None);
+
+        // Resolved name and non-empty files update both name and selected total.
+        assert!(service.apply_resolved_torrent_metadata(torrent_id, Some("Resolved"), &files));
+        let dl = service
+            .list_downloads()
+            .iter()
+            .find(|dl| dl.id() == torrent_id)
+            .expect("torrent");
+        assert_eq!(dl.name(), "Resolved");
+        assert_eq!(dl.bytes_total(), Some(2048));
+        assert_eq!(service.last_storage_error(), None);
+    }
 }

@@ -7176,4 +7176,248 @@ mod tests {
         assert!(app.torrent_files.is_empty());
         assert!(app.service.list_downloads().is_empty());
     }
+
+    struct FailingSaveStore(InMemoryStore);
+
+    impl DownloadStore for FailingSaveStore {
+        fn next_id(&mut self) -> Result<DownloadId, String> {
+            self.0.next_id()
+        }
+
+        fn save(&mut self, _download: Download) -> Result<(), String> {
+            Err(String::from("disk full"))
+        }
+
+        fn list(&self) -> &[Download] {
+            self.0.list()
+        }
+
+        fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
+            self.0.get_mut(id)
+        }
+
+        fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+            self.0.remove(id)
+        }
+    }
+
+    struct FailingTorrentMetaStore {
+        inner: InMemoryStore,
+        fail_files: bool,
+        fail_selection: bool,
+    }
+
+    impl DownloadStore for FailingTorrentMetaStore {
+        fn next_id(&mut self) -> Result<DownloadId, String> {
+            self.inner.next_id()
+        }
+
+        fn save(&mut self, download: Download) -> Result<(), String> {
+            self.inner.save(download)
+        }
+
+        fn list(&self) -> &[Download] {
+            self.inner.list()
+        }
+
+        fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
+            self.inner.get_mut(id)
+        }
+
+        fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+            self.inner.remove(id)
+        }
+
+        fn save_torrent_files(
+            &mut self,
+            id: DownloadId,
+            files: &[TorrentFileEntry],
+        ) -> Result<(), String> {
+            self.inner.save_torrent_files(id, files)
+        }
+
+        fn load_torrent_files(
+            &self,
+            id: DownloadId,
+        ) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+            if self.fail_files {
+                Err(String::from("torrent files read failed"))
+            } else {
+                self.inner.load_torrent_files(id)
+            }
+        }
+
+        fn save_torrent_selection(
+            &mut self,
+            id: DownloadId,
+            selected: &[usize],
+        ) -> Result<(), String> {
+            self.inner.save_torrent_selection(id, selected)
+        }
+
+        fn load_torrent_selection(&self, id: DownloadId) -> Result<Option<Vec<usize>>, String> {
+            if self.fail_selection {
+                Err(String::from("torrent selection read failed"))
+            } else {
+                self.inner.load_torrent_selection(id)
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_pending_torrent_reuses_managed_copy_and_preserves_shared_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "biotorrent-torrent-reuse-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let data_dir = dir.join("profile");
+        let external = dir.join("shared.torrent");
+        std::fs::create_dir_all(&data_dir).expect("mkdir");
+        std::fs::write(
+            &external,
+            make_synthetic_multifile_torrent("Shared", &[("a.bin", 64)]),
+        )
+        .expect("write");
+
+        let managed = drops::copy_external_torrent_to_managed(&data_dir, &external).expect("stage");
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.auto_fetch_artwork = false;
+        app.runtime = None;
+        app.os_paths.data_dir = data_dir.clone();
+        app.save_dir = dir.to_string_lossy().into_owned();
+
+        // Confirming an already-managed path reuses it without duplicating.
+        app.open_torrent_preview(&managed);
+        app.confirm_pending_torrent(&[0]);
+        assert_eq!(app.service.list_downloads().len(), 1);
+        assert_eq!(
+            app.service.list_downloads()[0].source_url(),
+            managed.to_str()
+        );
+        let id1 = app.service.list_downloads()[0].id();
+        let imports: Vec<_> = std::fs::read_dir(data_dir.join("torrent-imports"))
+            .expect("read imports")
+            .collect();
+        assert_eq!(imports.len(), 1);
+
+        // Removing one task while another still references the same managed file keeps it.
+        let id2 = app
+            .service
+            .add_torrent_file_download_with_name(&managed, Some("Shared Duplicate"))
+            .expect("add second");
+        app.remove_download(id1, false);
+        assert!(managed.is_file());
+        app.remove_download(id2, false);
+        assert!(!managed.exists());
+
+        // When created_copy == true and store.save fails, the newly created copy is cleaned up.
+        let mut failing_app =
+            DesktopApp::new(AppService::new(FailingSaveStore(InMemoryStore::new())));
+        failing_app.auto_fetch_artwork = false;
+        failing_app.runtime = None;
+        failing_app.os_paths.data_dir = data_dir.clone();
+        failing_app.open_torrent_preview(&external);
+        failing_app.confirm_pending_torrent(&[0]);
+        assert!(failing_app.pending_torrent.is_some());
+        assert!(
+            failing_app
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("disk full"))
+        );
+        let remaining: Vec<_> = std::fs::read_dir(data_dir.join("torrent-imports"))
+            .expect("read imports")
+            .collect();
+        assert!(remaining.is_empty());
+
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn drain_resolved_metadata_preserves_selection_and_restore_records_store_errors() {
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let entries = || {
+            vec![
+                TorrentFileEntry {
+                    index: 0,
+                    relative_path: String::from("one.bin"),
+                    length_bytes: 100,
+                    selected: true,
+                },
+                TorrentFileEntry {
+                    index: 1,
+                    relative_path: String::from("two.bin"),
+                    length_bytes: 200,
+                    selected: true,
+                },
+            ]
+        };
+
+        // Case 1: existing selection in app.torrent_files is preserved.
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.auto_fetch_artwork = false;
+        app.runtime = None;
+        let id = app.service.add_magnet_download(magnet).expect("add magnet");
+        app.torrent_files.insert(
+            id,
+            vec![
+                TorrentFileEntry {
+                    index: 0,
+                    relative_path: String::from("one.bin"),
+                    length_bytes: 100,
+                    selected: false,
+                },
+                TorrentFileEntry {
+                    index: 1,
+                    relative_path: String::from("two.bin"),
+                    length_bytes: 200,
+                    selected: true,
+                },
+            ],
+        );
+        app.resolved_meta_tx
+            .try_send((id, String::from("FromMemory"), entries()))
+            .expect("send meta");
+        assert!(app.drain_transfer_events());
+        assert!(!app.torrent_files[&id][0].selected);
+        assert!(app.torrent_files[&id][1].selected);
+
+        // Case 2: fallback selection from service.load_torrent_selection is preserved.
+        app.torrent_files.remove(&id);
+        app.service.save_torrent_selection(id, &[0]);
+        app.resolved_meta_tx
+            .try_send((id, String::from("FromStore"), entries()))
+            .expect("send meta");
+        assert!(app.drain_transfer_events());
+        assert!(app.torrent_files[&id][0].selected);
+        assert!(!app.torrent_files[&id][1].selected);
+
+        // Case 3: restore_persisted_metadata records load_torrent_files error.
+        let mut files_err_service = AppService::new(FailingTorrentMetaStore {
+            inner: InMemoryStore::new(),
+            fail_files: true,
+            fail_selection: false,
+        });
+        files_err_service
+            .add_magnet_download(magnet)
+            .expect("add magnet");
+        let (_, _, _, err) = restore_persisted_metadata(&files_err_service);
+        assert_eq!(err.as_deref(), Some("torrent files read failed"));
+
+        // Case 4: restore_persisted_metadata records load_torrent_selection error.
+        let mut sel_err_service = AppService::new(FailingTorrentMetaStore {
+            inner: InMemoryStore::new(),
+            fail_files: false,
+            fail_selection: true,
+        });
+        let sid = sel_err_service
+            .add_magnet_download(magnet)
+            .expect("add magnet");
+        sel_err_service.save_torrent_files(sid, &entries());
+        let (_, _, _, err) = restore_persisted_metadata(&sel_err_service);
+        assert_eq!(err.as_deref(), Some("torrent selection read failed"));
+    }
 }
