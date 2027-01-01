@@ -206,6 +206,11 @@
     if (dl.status === "Downloading") renderSparkline(spark, bt.state.speed_history, "inspSparkGrad");
   }
 
+  function placeBefore(parent, node, next) {
+    if (next) next.before(node);
+    else parent.append(node);
+  }
+
   function reconcile(parent, nodes, items, key, create, patch) {
     const keep = new Set(items.map((item) => item[key]));
     for (const [id, node] of nodes) {
@@ -221,12 +226,10 @@
       if (!node) {
         node = create(item);
         nodes.set(id, node);
-        if (next) next.before(node);
-        else parent.append(node);
+        placeBefore(parent, node, next);
       } else if (node !== next) {
         if (parent.moveBefore) parent.moveBefore(node, next);
-        else if (next) next.before(node);
-        else parent.append(node);
+        else placeBefore(parent, node, next);
       }
       patch(node, item);
       next = node.nextElementSibling;

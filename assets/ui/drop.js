@@ -27,8 +27,7 @@
     try {
       const id = window.crypto.randomUUID();
       return typeof id === "string" && id.length > 0 && id.length <= 64 ? id : fallback;
-    } catch (_err) {
-      // randomUUID can throw in restricted WebView contexts; fall back to timestamp + counter.
+    } catch (_err) { // NOSONAR — randomUUID can throw in restricted WebView contexts; timestamp+counter fallback is intentional.
       return fallback;
     }
   }
