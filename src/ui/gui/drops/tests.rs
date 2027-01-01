@@ -352,34 +352,12 @@ fn cleanup_failure_is_visible_and_contains_no_external_payload() {
     assert!(!app.last_error.expect("error").contains("secret-passkey"));
 }
 
-struct RejectingStore(InMemoryStore);
-
-impl DownloadStore for RejectingStore {
-    fn next_id(&mut self) -> Result<DownloadId, String> {
-        self.0.next_id()
-    }
-
-    fn save(&mut self, _download: Download) -> Result<(), String> {
-        Err("synthetic persistence failure".into())
-    }
-
-    fn list(&self) -> &[Download] {
-        self.0.list()
-    }
-
-    fn get_mut(&mut self, id: DownloadId) -> Option<&mut Download> {
-        self.0.get_mut(id)
-    }
-
-    fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
-        self.0.remove(id)
-    }
-}
-
 #[test]
 fn failed_confirmation_preserves_preview_until_cancel_and_removes_managed_file() {
     let fixture = Fixture::new();
-    let mut app = DesktopApp::new(AppService::new(RejectingStore(InMemoryStore::new())));
+    let mut app = DesktopApp::new(AppService::new(
+        crate::test_support::FakeStore::failing_save("synthetic persistence failure"),
+    ));
     app.auto_fetch_artwork = false;
     app.runtime = Some(manual_runtime());
     app.os_paths.data_dir = fixture.0.clone();
