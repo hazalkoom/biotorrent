@@ -147,8 +147,8 @@ npm --prefix tests/ui run coverage
 ### Architecture & Documentation
 BioTorrent follows a ports-and-adapters (hexagonal) layout:
 - `src/domain/` — Pure domain entities, state transitions, filename sanitization, quotas, and schedules.
-- `src/application/` — `AppService` use cases and `DownloadStore` port trait.
+- `src/application/` — `AppService` use cases, segregated repository ports (`ports.rs`: `DownloadRepository`, `QuotaRepository`, `SettingsRepository`, `ScheduleRepository`, plus blanket `DownloadStore`), and verified artifact cleanup (`cleaner.rs`: `FileCleaner` / `LocalFileCleaner`).
 - `src/adapters/` — `http` (`reqwest`), `torrent` (`librqbit` + `SelectiveFilesystemStorage`), `persistence` (`rusqlite` + migrations), `os`, `browser`, `handoff` (local desktop requests), and `remote` (`axum`).
-- `src/ui/` — Desktop shell using `tao` and `wry` with the web interface in `assets/ui/`.
+- `src/ui/` — Desktop shell (`tao` and `wry`, decomposed into `gui.rs`, `gui/dto.rs`, `gui/webview.rs`, `gui/artwork.rs`, `gui/policies.rs`, `gui/torrent_worker.rs`, `gui/drops.rs`, and `gui/live_updates.rs`) serving the modular frontend scripts in `assets/ui/` (`format.js`, `drop.js`, `views.js`, `modals.js`, `app.js`).
 
 Additional engineering docs live under `docs/` ([architecture](docs/TECHNICAL_DESIGN.md), [database](docs/DATABASE_DESIGN.md), [security](docs/SECURITY_PRIVACY.md), [roadmap](docs/ROADMAP.md), [testing](docs/TESTING_STRATEGY.md)). See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contribution and vulnerability reporting guidelines.

@@ -37,7 +37,7 @@ The DOM suite has a 60-second aggregate deadline, including dependency loading, 
 
 Rust tests cover `DesktopApp` snapshots and command handling. The `node:test` suite in `tests/ui/` checks rendered content and the commands that user actions send. Run it from the repository root using the [development instructions](../README.md#development--testing).
 
-Each test opens `assets/ui/index.html` in jsdom and executes the bundled `assets/ui/app.js`. The harness feeds synthetic desktop snapshots to `window.__biotorrentUpdate` and records commands sent through `window.ipc.postMessage`. Deliver successive snapshots synchronously to simulate the desktop's 200 ms updates without sleeps or real transfers.
+Each test opens `assets/ui/index.html` in jsdom and executes the ordered frontend scripts (`assets/ui/format.js`, `drop.js`, `views.js`, `modals.js`, and `app.js`). The harness feeds synthetic desktop snapshots to `window.__biotorrentUpdate` and records commands sent through `window.ipc.postMessage`. Deliver successive snapshots synchronously to simulate the desktop's 200 ms updates without sleeps or real transfers.
 
 - Check the card and inspector together when a transfer changes state. Checking shows checksum progress and disables Stop. Seeding shows only the upload rate. Finished hides transfer rates and ETA.
 - Exercise bulk actions, removal confirmation, the context menu, keyboard shortcuts, torrent file selection and the artwork picker. Assert the target ID and payload for each command and check that disabled actions send nothing.
@@ -136,7 +136,7 @@ timeout 90s xvfb-run -a dbus-run-session -- env BIOTORRENT_TEST_XVFB=1 \
   cargo test --locked --test cli_smoke lifecycle::linux_webview_resumes_a_paused_download -- --ignored --exact
 ```
 
-The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
+The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives each frontend script (`assets/ui/format.js`, `drop.js`, `views.js`, `modals.js`, and `app.js`) its source filename through jsdom's VM context. This keeps coverage attributed to every `assets/ui/*.js` file. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
 
 The LLVM job also runs all discovered Python script tests with coverage.py 7.18.1, a test-only Apache-2.0 tool. Subprocess collection and combination include CLI tests that execute Python in child processes. Copied shell fixtures and PowerShell are exercised by their existing tests and platform gates, and are outside the Python and JavaScript coverage measurements. Stable Rust documentation tests execute in the workspace test jobs and are outside the LLVM line report.
 

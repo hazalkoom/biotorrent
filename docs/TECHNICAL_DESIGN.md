@@ -1,6 +1,6 @@
 # Technical Design Document (TDD)
 
-**Status:** Proposed architecture; update ADRs when prototypes validate or reject choices.
+**Status:** Implemented modular monolith (updated for `v1.3.0`); update ADRs when architectural decisions change.
 
 ## 1. Architectural style
 
@@ -52,9 +52,9 @@ Pure types and rules:
 ### Application (`application/`)
 
 Use cases and orchestration:
-- `AddHttpDownload`, `AddTorrent`, `PauseDownload`, `ResumeDownload`, `StopDownload`, `RemoveDownload`, `SetPriority`, `SetLimits`, `SetSchedule`, `GetDownloadSnapshot`.
+- `AppService` orchestrates `AddHttpDownload`, `AddTorrent`, `PauseDownload`, `ResumeDownload`, `StopDownload`, `RemoveDownload`, `SetPriority`, `SetLimits`, `SetSchedule`, `GetDownloadSnapshot`, and related commands.
 - Queue/scheduler policy and seeding policy.
-- Port traits for engines, repository, filesystem capabilities, clock and notification/OS integration.
+- Segregated persistence ports in `src/application/ports.rs` (`DownloadRepository`, `QuotaRepository`, `SettingsRepository`, `ScheduleRepository`, composed by blanket supertrait `DownloadStore`) and artifact cleanup port in `src/application/cleaner.rs` (`FileCleaner` / `LocalFileCleaner`).
 - Cancellation, idempotency and command result mapping.
 
 ### Adapters (`adapters/`)
@@ -75,8 +75,10 @@ Migration recognizes an exact historical template with an executable named `biot
 
 The Windows installer and portable registry generator both use the `BioTorrent.TorrentFile` ProgID for `.torrent` files and the `magnet` protocol key for links.
 
-### Presentation (`ui/`)
+### Presentation (`ui/` and `assets/ui/`)
 
+- `src/ui/gui.rs` coordinates `DesktopApp` with focused submodules: `gui/dto.rs` (snapshot/command DTOs), `gui/webview.rs` (`tao`/`wry` shell and `biotorrent://` asset handler), `gui/artwork.rs`, `gui/policies.rs`, `gui/torrent_worker.rs`, `gui/drops.rs`, and `gui/live_updates.rs`.
+- `assets/ui/` serves five ordered classic scripts sharing a single `window.__bt` namespace: `format.js`, `drop.js`, `views.js`, `modals.js`, and `app.js`.
 - Screens and widgets render immutable/small view models.
 - UI sends intents to application services.
 - UI never owns a reqwest client, SQLite connection pool or torrent engine.
