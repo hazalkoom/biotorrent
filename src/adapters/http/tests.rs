@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use super::sidecar::SegmentSidecar;
 use super::*;
+use std::sync::Arc;
+use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn failed_http_quota_on_finalization_excludes_delivered_progress() {
