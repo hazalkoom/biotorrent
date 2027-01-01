@@ -571,7 +571,9 @@ fn sweep_read_and_cleanup_failures_are_fixed_errors_and_preserve_sources() {
     assert_eq!(result, Err(CLEANUP_FAILED));
     assert!(source.is_file());
     let blocked_profile = fixture.0.join("blocked-profile");
-    std::fs::write(&blocked_profile, []).expect("blocking profile");
+    std::fs::create_dir(&blocked_profile).expect("blocked profile");
+    std::fs::write(blocked_profile.join("torrent-imports"), [])
+        .expect("file blocks the import directory");
     assert_eq!(
         sweep_imports(&blocked_profile, &HashSet::new()),
         Err(DropReason::ReadFailed.message())

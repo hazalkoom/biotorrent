@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::mem::ManuallyDrop;
-use std::path::PathBuf;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::Instant;
@@ -60,9 +59,15 @@ fn exercise_drop_restart(drop_kind: &str) {
         .iter()
         .find(|download| download.name() == "pack")
         .expect("imported torrent");
-    let managed = PathBuf::from(imported.source_url().expect("managed source"));
-    assert!(managed.starts_with(profile.profile.join("rustorrent/torrent-imports")));
-    assert_ne!(managed, external);
+    let managed = fs::canonicalize(imported.source_url().expect("managed source"))
+        .expect("resolve managed source");
+    let imports = fs::canonicalize(profile.profile.join("rustorrent/torrent-imports"))
+        .expect("resolve managed directory");
+    assert!(managed.starts_with(imports));
+    assert_ne!(
+        managed,
+        fs::canonicalize(&external).expect("resolve external source")
+    );
     assert_eq!(
         fs::read(&managed).expect("managed metainfo"),
         synthetic_torrent()
@@ -86,7 +91,11 @@ fn exercise_drop_restart(drop_kind: &str) {
         original_ids,
         "restart preserves every task ID"
     );
-    assert_eq!(restarted.list()[2].source_url(), managed.to_str());
+    assert_eq!(
+        fs::canonicalize(restarted.list()[2].source_url().expect("restored source"))
+            .expect("resolve restored source"),
+        managed
+    );
 }
 
 #[test]
@@ -117,10 +126,15 @@ fn desktop_drop_process_helper() {
         root,
     });
     let paths = AppPaths::resolve();
-    assert_eq!(paths.data_dir, profile.profile.join("rustorrent"));
     let owner = DesktopOwner::try_acquire(&paths.data_dir)
         .expect("acquire desktop profile")
         .expect("previous desktop process released ownership");
+    // macOS can expose the same temporary directory through /var and /private/var.
+    assert_eq!(
+        fs::canonicalize(&paths.data_dir).expect("resolve application data directory"),
+        fs::canonicalize(profile.profile.join("rustorrent"))
+            .expect("resolve fixture data directory")
+    );
     let (requests_tx, requests) = sync_channel(1);
     let listener = owner
         .listen(move |request| {
