@@ -3035,6 +3035,39 @@ type RestoredMeta = (
     Option<String>,
 );
 
+fn restore_torrent_files<S: DownloadStore>(
+    service: &AppService<S>,
+    dl: &Download,
+    first_error: &mut Option<String>,
+) -> Option<Vec<TorrentFileEntry>> {
+    let id = dl.id();
+    let mut entries = dl
+        .source_url()
+        .filter(|src| !src.starts_with("magnet:?"))
+        .and_then(|src| std::fs::read(src).ok())
+        .and_then(|bytes| inspect_torrent_bytes(&bytes).ok())
+        .map(|meta| meta.files)
+        .or_else(|| match service.load_torrent_files(id) {
+            Ok(files) => files,
+            Err(err) => {
+                first_error.get_or_insert(err);
+                None
+            }
+        })?;
+    match service.load_torrent_selection(id) {
+        Ok(Some(selected)) => {
+            for entry in &mut entries {
+                entry.selected = selected.contains(&entry.index);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            first_error.get_or_insert(err);
+        }
+    }
+    Some(entries)
+}
+
 fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> RestoredMeta {
     let mut torrent_files = HashMap::new();
     let mut resume_meta = HashMap::new();
@@ -3051,41 +3084,11 @@ fn restore_persisted_metadata<S: DownloadStore>(service: &AppService<S>) -> Rest
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    if first_error.is_none() {
-                        first_error = Some(err);
-                    }
+                    first_error.get_or_insert(err);
                 }
             },
             DownloadKind::Torrent => {
-                let file_entries = dl
-                    .source_url()
-                    .filter(|src| !src.starts_with("magnet:?"))
-                    .and_then(|src| std::fs::read(src).ok())
-                    .and_then(|bytes| inspect_torrent_bytes(&bytes).ok())
-                    .map(|meta| meta.files)
-                    .or_else(|| match service.load_torrent_files(id) {
-                        Ok(files) => files,
-                        Err(err) => {
-                            if first_error.is_none() {
-                                first_error = Some(err);
-                            }
-                            None
-                        }
-                    });
-                if let Some(mut entries) = file_entries {
-                    match service.load_torrent_selection(id) {
-                        Ok(Some(selected)) => {
-                            for entry in &mut entries {
-                                entry.selected = selected.contains(&entry.index);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            if first_error.is_none() {
-                                first_error = Some(err);
-                            }
-                        }
-                    }
+                if let Some(entries) = restore_torrent_files(service, dl, &mut first_error) {
                     torrent_files.insert(id, entries);
                 }
             }
