@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
+use crate::application::{AppError, AppService, RemoveMode};
 use crate::domain::Priority;
 use crate::domain::TransferEvent;
 use crate::domain::network::redact_source_url;
@@ -550,6 +550,19 @@ fn open_scrubs_legacy_plaintext_source_urls_into_credential_store() {
         "SQLite must never keep the plaintext secret"
     );
     assert_eq!(stored, redact_source_url(&raw));
+
+    let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
+}
+
+#[test]
+fn update_schedule_enabled_rejects_unknown_id() {
+    use crate::application::ScheduleRepository;
+
+    let db_path = temp_db("missing-schedule-update");
+    let mut store = SqliteStore::open(&db_path).expect("open");
+    let err = ScheduleRepository::update_schedule_enabled(&mut store, 999_999, true)
+        .expect_err("unknown schedule id must error");
+    assert!(err.contains("no row updated"), "unexpected error: {err}");
 
     let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
 }

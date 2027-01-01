@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustorrent::adapters::handoff::{DesktopListener, DesktopOwner, HandoffRequest};
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::{AppService, DownloadStore, UiPreferences};
+use rustorrent::application::{AppService, DownloadRepository, UiPreferences};
 use rustorrent::domain::DownloadStatus;
 use rustorrent::ui::gui::DesktopApp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

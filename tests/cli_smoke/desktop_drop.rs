@@ -9,7 +9,7 @@ use std::time::Instant;
 use rustorrent::adapters::handoff::DesktopOwner;
 use rustorrent::adapters::os::AppPaths;
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::{AppService, DownloadStore, UiPreferences};
+use rustorrent::application::{AppService, DownloadRepository, UiPreferences};
 use rustorrent::domain::Download;
 use rustorrent::ui::gui::DesktopApp;
 

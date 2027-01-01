@@ -19,11 +19,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::adapters::secrets::CredentialStore;
-use crate::application::{DownloadStore, UiPreferences};
+use crate::application::DownloadRepository;
 use crate::domain::HttpResumeMeta;
-use crate::domain::network::{ConnectionConfig, NetworkPolicy};
-use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
-use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy};
+use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule};
 use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, TorrentFileEntry};
 #[cfg(test)]
 use migrations::MIGRATIONS;
@@ -44,7 +42,7 @@ enum OpenMode {
     Auxiliary,
 }
 
-/// SQLite-backed [`DownloadStore`] implementation.
+/// SQLite-backed [`crate::application::DownloadStore`] implementation.
 pub struct SqliteStore {
     conn: Connection,
     downloads: Vec<Download>,
@@ -306,7 +304,7 @@ impl SqliteStore {
     }
 }
 
-impl DownloadStore for SqliteStore {
+impl DownloadRepository for SqliteStore {
     fn next_id(&mut self) -> Result<DownloadId, String> {
         // A single `UPDATE ... RETURNING` is atomic: SQLite serializes the write across
         // connections and processes, so two open stores can never hand out the same ID.
@@ -700,127 +698,6 @@ impl DownloadStore for SqliteStore {
         } else {
             Ok(Some(entries))
         }
-    }
-
-    fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
-        let now = now_epoch_ms();
-        let saved = self
-            .conn
-            .execute(
-                "INSERT INTO quota_usage (
-                    id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET
-                    http_down_bytes = excluded.http_down_bytes,
-                    http_up_bytes = excluded.http_up_bytes,
-                    torrent_down_bytes = excluded.torrent_down_bytes,
-                    torrent_up_bytes = excluded.torrent_up_bytes,
-                    updated_at = excluded.updated_at",
-                params![
-                    tracker.http_down_bytes as i64,
-                    tracker.http_up_bytes as i64,
-                    tracker.torrent_down_bytes as i64,
-                    tracker.torrent_up_bytes as i64,
-                    now,
-                ],
-            )
-            .map_err(|err| format!("failed to save quota usage: {err}"))?;
-        if saved != 1 {
-            return Err(String::from("failed to save quota usage: no row written"));
-        }
-        Ok(())
-    }
-
-    fn load_quota(&self) -> Result<QuotaTracker, String> {
-        self.conn
-            .query_row(
-                "SELECT http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes
-                 FROM quota_usage WHERE id = 1",
-                [],
-                |row| {
-                    Ok(QuotaTracker {
-                        http_down_bytes: row.get::<_, i64>(0)?.max(0) as u64,
-                        http_up_bytes: row.get::<_, i64>(1)?.max(0) as u64,
-                        torrent_down_bytes: row.get::<_, i64>(2)?.max(0) as u64,
-                        torrent_up_bytes: row.get::<_, i64>(3)?.max(0) as u64,
-                    })
-                },
-            )
-            .optional()
-            .map(|opt| opt.unwrap_or_default())
-            .map_err(|err| format!("failed to load quota usage: {err}"))
-    }
-
-    fn save_network_policy(&mut self, policy: &NetworkPolicy) -> Result<(), String> {
-        self.save_network_policy_impl(policy)
-    }
-
-    fn load_network_policy(&self) -> Result<NetworkPolicy, String> {
-        self.load_network_policy_impl()
-    }
-
-    fn save_tmdb_token(&mut self, token: Option<&str>) -> Result<(), String> {
-        self.save_tmdb_token_impl(token)
-    }
-
-    fn load_tmdb_token(&self) -> Result<Option<String>, String> {
-        self.load_tmdb_token_impl()
-    }
-
-    fn save_connection_config(&mut self, config: &ConnectionConfig) -> Result<(), String> {
-        self.save_connection_config_impl(config)
-    }
-
-    fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
-        self.load_connection_config_impl()
-    }
-
-    fn save_quota_policy(&mut self, policy: &QuotaPolicy) -> Result<(), String> {
-        self.save_quota_policy_impl(policy)
-    }
-
-    fn load_quota_policy(&self) -> Result<QuotaPolicy, String> {
-        self.load_quota_policy_impl()
-    }
-
-    fn save_queue_policy(&mut self, policy: QueuePolicy) -> Result<(), String> {
-        self.save_queue_policy_impl(policy)
-    }
-
-    fn load_queue_policy(&self) -> Result<QueuePolicy, String> {
-        self.load_queue_policy_impl()
-    }
-
-    fn save_seeding_policy(&mut self, policy: SeedingPolicy) -> Result<(), String> {
-        self.save_seeding_policy_impl(policy)
-    }
-
-    fn load_seeding_policy(&self) -> Result<SeedingPolicy, String> {
-        self.load_seeding_policy_impl()
-    }
-
-    fn save_ui_preferences(&mut self, prefs: &UiPreferences) -> Result<(), String> {
-        self.save_ui_preferences_impl(prefs)
-    }
-
-    fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
-        self.load_ui_preferences_impl()
-    }
-
-    fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
-        SqliteStore::save_schedule(self, rule)
-    }
-
-    fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
-        self.update_schedule_enabled_impl(id, enabled)
-    }
-
-    fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
-        SqliteStore::load_schedules(self)
-    }
-
-    fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
-        SqliteStore::delete_schedule(self, id)
     }
 }
 

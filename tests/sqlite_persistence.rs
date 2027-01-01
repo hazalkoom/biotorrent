@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rustorrent::adapters::http::{HttpResumeMeta, TransferEvent, TransferProgress};
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::{AppService, DownloadStore, RemoveMode};
+use rustorrent::application::{AppService, DownloadRepository, RemoveMode};
 use rustorrent::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleAction, ScheduleRule};
 use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
 use rustorrent::ui::gui::DesktopApp;
@@ -1594,7 +1594,7 @@ fn persists_torrent_files_updates_and_cascades_on_removal_via_migration_0008() {
 
 #[test]
 fn save_and_load_torrent_files_cover_empty_unknown_http_and_overflow_errors() {
-    use rustorrent::application::DownloadStore;
+    use rustorrent::application::DownloadRepository;
     use rustorrent::domain::{DownloadId, TorrentFileEntry};
 
     let (dir, db) = temp_db_path("torrent-files-errors-0008");

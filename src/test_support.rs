@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::adapters::InMemoryStore;
-use crate::application::DownloadStore;
+use crate::application::{
+    DownloadRepository, QuotaRepository, ScheduleRepository, SettingsRepository,
+};
 use crate::domain::{Download, DownloadId, TorrentFileEntry};
 
 static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
@@ -83,7 +85,7 @@ impl FakeStore {
     }
 }
 
-impl DownloadStore for FakeStore {
+impl DownloadRepository for FakeStore {
     fn next_id(&mut self) -> Result<DownloadId, String> {
         self.inner.next_id()
     }
@@ -133,3 +135,7 @@ impl DownloadStore for FakeStore {
         self.inner.load_torrent_selection(id)
     }
 }
+
+impl QuotaRepository for FakeStore {}
+impl SettingsRepository for FakeStore {}
+impl ScheduleRepository for FakeStore {}

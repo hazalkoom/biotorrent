@@ -1,14 +1,14 @@
-//! Typed SQLite key/value settings and schedule persistence helpers.
+//! Typed SQLite implementations of [`QuotaRepository`], [`SettingsRepository`], and [`ScheduleRepository`].
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
-use crate::application::UiPreferences;
+use crate::application::{QuotaRepository, ScheduleRepository, SettingsRepository, UiPreferences};
 use crate::domain::network::{ConnectionConfig, NetworkPolicy, validate_proxy_url};
-use crate::domain::quota::{QueuePolicy, QuotaPolicy};
-use crate::domain::schedule::SeedingPolicy;
+use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
+use crate::domain::schedule::{ScheduleRule, SeedingPolicy};
 
 use super::SqliteStore;
-use super::mappers::TMDB_TOKEN_KEY;
+use super::mappers::{TMDB_TOKEN_KEY, now_epoch_ms};
 
 fn bool_flag(value: bool) -> &'static str {
     if value { "1" } else { "0" }
@@ -53,11 +53,85 @@ impl SqliteStore {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()))
     }
+}
 
-    pub(super) fn save_network_policy_impl(
-        &mut self,
-        policy: &NetworkPolicy,
-    ) -> Result<(), String> {
+impl QuotaRepository for SqliteStore {
+    fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
+        let now = now_epoch_ms();
+        let saved = self
+            .conn
+            .execute(
+                "INSERT INTO quota_usage (
+                    id, http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes, updated_at
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    http_down_bytes = excluded.http_down_bytes,
+                    http_up_bytes = excluded.http_up_bytes,
+                    torrent_down_bytes = excluded.torrent_down_bytes,
+                    torrent_up_bytes = excluded.torrent_up_bytes,
+                    updated_at = excluded.updated_at",
+                params![
+                    tracker.http_down_bytes as i64,
+                    tracker.http_up_bytes as i64,
+                    tracker.torrent_down_bytes as i64,
+                    tracker.torrent_up_bytes as i64,
+                    now,
+                ],
+            )
+            .map_err(|err| format!("failed to save quota usage: {err}"))?;
+        if saved != 1 {
+            return Err(String::from("failed to save quota usage: no row written"));
+        }
+        Ok(())
+    }
+
+    fn load_quota(&self) -> Result<QuotaTracker, String> {
+        self.conn
+            .query_row(
+                "SELECT http_down_bytes, http_up_bytes, torrent_down_bytes, torrent_up_bytes
+                 FROM quota_usage WHERE id = 1",
+                [],
+                |row| {
+                    Ok(QuotaTracker {
+                        http_down_bytes: row.get::<_, i64>(0)?.max(0) as u64,
+                        http_up_bytes: row.get::<_, i64>(1)?.max(0) as u64,
+                        torrent_down_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                        torrent_up_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                    })
+                },
+            )
+            .optional()
+            .map(|opt| opt.unwrap_or_default())
+            .map_err(|err| format!("failed to load quota usage: {err}"))
+    }
+
+    fn save_quota_policy(&mut self, policy: &QuotaPolicy) -> Result<(), String> {
+        let monthly = opt_positive_string(policy.monthly_limit_bytes);
+        let warning = policy.warning_percent.clamp(1, 100).to_string();
+        self.set_settings(&[
+            ("quota.monthly_limit_bytes", &monthly),
+            ("quota.warning_percent", &warning),
+            (
+                "quota.auto_pause_on_limit",
+                bool_flag(policy.auto_pause_on_limit),
+            ),
+        ])
+    }
+
+    fn load_quota_policy(&self) -> Result<QuotaPolicy, String> {
+        let def = QuotaPolicy::default();
+        Ok(QuotaPolicy {
+            monthly_limit_bytes: self.get_opt_positive_u64("quota.monthly_limit_bytes")?,
+            warning_percent: self
+                .get_parsed_setting("quota.warning_percent", def.warning_percent)?
+                .clamp(1, 100),
+            auto_pause_on_limit: self.get_bool_setting("quota.auto_pause_on_limit", true)?,
+        })
+    }
+}
+
+impl SettingsRepository for SqliteStore {
+    fn save_network_policy(&mut self, policy: &NetworkPolicy) -> Result<(), String> {
         self.set_settings(&[
             (
                 "net.kill_switch_enabled",
@@ -75,7 +149,7 @@ impl SqliteStore {
         ])
     }
 
-    pub(super) fn load_network_policy_impl(&self) -> Result<NetworkPolicy, String> {
+    fn load_network_policy(&self) -> Result<NetworkPolicy, String> {
         Ok(NetworkPolicy {
             kill_switch_enabled: self.get_bool_setting("net.kill_switch_enabled", false)?,
             required_interface: self.get_nonempty_setting("net.required_interface")?,
@@ -86,14 +160,14 @@ impl SqliteStore {
         })
     }
 
-    pub(super) fn save_tmdb_token_impl(&mut self, token: Option<&str>) -> Result<(), String> {
+    fn save_tmdb_token(&mut self, token: Option<&str>) -> Result<(), String> {
         match token.map(str::trim).filter(|value| !value.is_empty()) {
             Some(value) => self.credentials.set(TMDB_TOKEN_KEY, value),
             None => self.credentials.remove(TMDB_TOKEN_KEY),
         }
     }
 
-    pub(super) fn load_tmdb_token_impl(&self) -> Result<Option<String>, String> {
+    fn load_tmdb_token(&self) -> Result<Option<String>, String> {
         Ok(self
             .credentials
             .get(TMDB_TOKEN_KEY)?
@@ -101,10 +175,7 @@ impl SqliteStore {
             .filter(|s| !s.is_empty()))
     }
 
-    pub(super) fn save_connection_config_impl(
-        &mut self,
-        config: &ConnectionConfig,
-    ) -> Result<(), String> {
+    fn save_connection_config(&mut self, config: &ConnectionConfig) -> Result<(), String> {
         let cfg = config.normalized();
         let http_conns = cfg.http_connections.to_string();
         let listen_port = cfg.listen_port.to_string();
@@ -122,7 +193,7 @@ impl SqliteStore {
         ])
     }
 
-    pub(super) fn load_connection_config_impl(&self) -> Result<ConnectionConfig, String> {
+    fn load_connection_config(&self) -> Result<ConnectionConfig, String> {
         let def = ConnectionConfig::default();
         Ok(ConnectionConfig {
             http_connections: self
@@ -137,36 +208,12 @@ impl SqliteStore {
         .normalized())
     }
 
-    pub(super) fn save_quota_policy_impl(&mut self, policy: &QuotaPolicy) -> Result<(), String> {
-        let monthly = opt_positive_string(policy.monthly_limit_bytes);
-        let warning = policy.warning_percent.clamp(1, 100).to_string();
-        self.set_settings(&[
-            ("quota.monthly_limit_bytes", &monthly),
-            ("quota.warning_percent", &warning),
-            (
-                "quota.auto_pause_on_limit",
-                bool_flag(policy.auto_pause_on_limit),
-            ),
-        ])
-    }
-
-    pub(super) fn load_quota_policy_impl(&self) -> Result<QuotaPolicy, String> {
-        let def = QuotaPolicy::default();
-        Ok(QuotaPolicy {
-            monthly_limit_bytes: self.get_opt_positive_u64("quota.monthly_limit_bytes")?,
-            warning_percent: self
-                .get_parsed_setting("quota.warning_percent", def.warning_percent)?
-                .clamp(1, 100),
-            auto_pause_on_limit: self.get_bool_setting("quota.auto_pause_on_limit", true)?,
-        })
-    }
-
-    pub(super) fn save_queue_policy_impl(&mut self, policy: QueuePolicy) -> Result<(), String> {
+    fn save_queue_policy(&mut self, policy: QueuePolicy) -> Result<(), String> {
         let max_c = policy.max_concurrent().clamp(1, 16).to_string();
         self.set_settings(&[("queue.max_concurrent", &max_c)])
     }
 
-    pub(super) fn load_queue_policy_impl(&self) -> Result<QueuePolicy, String> {
+    fn load_queue_policy(&self) -> Result<QueuePolicy, String> {
         let max_concurrent = self
             .get_parsed_setting(
                 "queue.max_concurrent",
@@ -176,7 +223,7 @@ impl SqliteStore {
         Ok(QueuePolicy::new(max_concurrent))
     }
 
-    pub(super) fn save_seeding_policy_impl(&mut self, policy: SeedingPolicy) -> Result<(), String> {
+    fn save_seeding_policy(&mut self, policy: SeedingPolicy) -> Result<(), String> {
         let raw = match policy {
             SeedingPolicy::StopOnCompletion => "stop_on_completion",
             SeedingPolicy::SeedUntilStopped => "seed_until_stopped",
@@ -184,7 +231,7 @@ impl SqliteStore {
         self.set_settings(&[("seeding.policy", raw)])
     }
 
-    pub(super) fn load_seeding_policy_impl(&self) -> Result<SeedingPolicy, String> {
+    fn load_seeding_policy(&self) -> Result<SeedingPolicy, String> {
         Ok(match self.get_setting("seeding.policy")?.as_deref() {
             Some("stop_on_completion") => SeedingPolicy::StopOnCompletion,
             Some("seed_until_stopped") => SeedingPolicy::SeedUntilStopped,
@@ -192,7 +239,7 @@ impl SqliteStore {
         })
     }
 
-    pub(super) fn save_ui_preferences_impl(&mut self, prefs: &UiPreferences) -> Result<(), String> {
+    fn save_ui_preferences(&mut self, prefs: &UiPreferences) -> Result<(), String> {
         let theme = if prefs.theme.eq_ignore_ascii_case("light") {
             "light"
         } else {
@@ -209,7 +256,7 @@ impl SqliteStore {
         ])
     }
 
-    pub(super) fn load_ui_preferences_impl(&self) -> Result<UiPreferences, String> {
+    fn load_ui_preferences(&self) -> Result<UiPreferences, String> {
         let theme = match self.get_setting("ui.theme")?.as_deref() {
             Some(v) if v.eq_ignore_ascii_case("light") => String::from("light"),
             _ => String::from("dark"),
@@ -222,12 +269,14 @@ impl SqliteStore {
             upload_limit_bps: self.get_opt_positive_u64("ui.upload_limit_bps")?,
         })
     }
+}
 
-    pub(super) fn update_schedule_enabled_impl(
-        &mut self,
-        id: u64,
-        enabled: bool,
-    ) -> Result<(), String> {
+impl ScheduleRepository for SqliteStore {
+    fn save_schedule(&mut self, rule: &ScheduleRule) -> Result<u64, String> {
+        SqliteStore::save_schedule(self, rule)
+    }
+
+    fn update_schedule_enabled(&mut self, id: u64, enabled: bool) -> Result<(), String> {
         let updated = self
             .conn
             .execute(
@@ -239,5 +288,13 @@ impl SqliteStore {
             return Err(format!("failed to update schedule {id}: no row updated"));
         }
         Ok(())
+    }
+
+    fn load_schedules(&self) -> Result<Vec<ScheduleRule>, String> {
+        SqliteStore::load_schedules(self)
+    }
+
+    fn delete_schedule(&mut self, id: u64) -> Result<(), String> {
+        SqliteStore::delete_schedule(self, id)
     }
 }

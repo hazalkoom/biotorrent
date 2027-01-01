@@ -11,7 +11,7 @@ use rustorrent::adapters::browser::{
     read_frame, render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
 };
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::{AppService, DownloadStore};
+use rustorrent::application::{AppService, DownloadRepository};
 use rustorrent::domain::DownloadKind;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustorrent::adapters::browser::{MAX_FRAME_BYTES, NativeResponse};
 use rustorrent::adapters::persistence::SqliteStore;
-use rustorrent::application::DownloadStore;
+use rustorrent::application::DownloadRepository;
 use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
 
 #[path = "cli_smoke/desktop_drop.rs"]
