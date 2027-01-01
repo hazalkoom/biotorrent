@@ -973,7 +973,7 @@ fn concurrent_opens_apply_each_migration_exactly_once() {
         let rows = stmt.query_map([], |row| row.get(0)).expect("query");
         rows.map(|row| row.expect("row")).collect()
     };
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     let sequence_rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM download_id_sequence", [], |row| {
             row.get(0)
@@ -1527,5 +1527,67 @@ fn http_output_preserves_a_different_file_at_the_same_path_after_restart() {
     app.remove_download(id, RemoveMode::KeepFiles)
         .expect("keep");
     drop(app);
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn persists_torrent_files_updates_and_cascades_on_removal_via_migration_0008() {
+    use rustorrent::domain::TorrentFileEntry;
+
+    let (dir, db) = temp_db_path("torrent-files-0008");
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let id = {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("open"));
+        let id = app.add_magnet_download(magnet).expect("add magnet");
+        let initial = vec![
+            TorrentFileEntry {
+                index: 0,
+                relative_path: String::from("ep1.mkv"),
+                length_bytes: 1000,
+                selected: true,
+            },
+            TorrentFileEntry {
+                index: 1,
+                relative_path: String::from("ep2.mkv"),
+                length_bytes: 2000,
+                selected: true,
+            },
+        ];
+        assert!(app.apply_resolved_torrent_metadata(id, Some("Show S01"), &initial));
+        assert_eq!(app.last_storage_error(), None);
+        id
+    };
+
+    {
+        let mut app = AppService::new(SqliteStore::open(&db).expect("reopen"));
+        assert_eq!(app.list_downloads()[0].name(), "Show S01");
+        let loaded = app
+            .load_torrent_files(id)
+            .expect("query")
+            .expect("persisted files");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].relative_path, "ep1.mkv");
+        assert_eq!(loaded[1].length_bytes, 2000);
+
+        let updated = vec![TorrentFileEntry {
+            index: 0,
+            relative_path: String::from("single.mkv"),
+            length_bytes: 4096,
+            selected: true,
+        }];
+        app.save_torrent_files(id, &updated);
+        assert_eq!(app.last_storage_error(), None);
+        assert_eq!(
+            app.load_torrent_files(id)
+                .expect("query updated")
+                .expect("entries")
+                .len(),
+            1
+        );
+        app.remove_download(id, RemoveMode::KeepFiles)
+            .expect("remove");
+        assert!(app.load_torrent_files(id).expect("after delete").is_none());
+    }
+
     std::fs::remove_dir_all(dir).expect("cleanup");
 }

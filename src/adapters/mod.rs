@@ -13,8 +13,10 @@ pub mod remote;
 pub mod secrets;
 pub mod torrent;
 
+use std::collections::HashMap;
+
 use crate::application::DownloadStore;
-use crate::domain::{Download, DownloadId};
+use crate::domain::{Download, DownloadId, TorrentFileEntry};
 
 /// In-memory [`DownloadStore`] used for the initial tracer-bullet skeleton and fast tests.
 ///
@@ -24,6 +26,8 @@ use crate::domain::{Download, DownloadId};
 pub struct InMemoryStore {
     next_raw_id: u64,
     downloads: Vec<Download>,
+    torrent_selections: HashMap<DownloadId, Vec<usize>>,
+    torrent_files: HashMap<DownloadId, Vec<TorrentFileEntry>>,
 }
 
 impl InMemoryStore {
@@ -53,10 +57,34 @@ impl DownloadStore for InMemoryStore {
     }
 
     fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
+        self.torrent_selections.remove(&id);
+        self.torrent_files.remove(&id);
         Ok(self
             .downloads
             .iter()
             .position(|d| d.id() == id)
             .map(|idx| self.downloads.remove(idx)))
+    }
+
+    fn save_torrent_selection(&mut self, id: DownloadId, indices: &[usize]) -> Result<(), String> {
+        self.torrent_selections.insert(id, indices.to_vec());
+        Ok(())
+    }
+
+    fn load_torrent_selection(&self, id: DownloadId) -> Result<Option<Vec<usize>>, String> {
+        Ok(self.torrent_selections.get(&id).cloned())
+    }
+
+    fn save_torrent_files(
+        &mut self,
+        id: DownloadId,
+        files: &[TorrentFileEntry],
+    ) -> Result<(), String> {
+        self.torrent_files.insert(id, files.to_vec());
+        Ok(())
+    }
+
+    fn load_torrent_files(&self, id: DownloadId) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        Ok(self.torrent_files.get(&id).cloned())
     }
 }

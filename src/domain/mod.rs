@@ -556,6 +556,22 @@ impl Download {
         &self.name
     }
 
+    /// Updates the display name using sanitized input when non-empty and different.
+    ///
+    /// Returns `true` if the stored name changed.
+    pub fn update_name(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let sanitized = sanitize_filename(trimmed);
+        if sanitized.is_empty() || sanitized == "download" || self.name == sanitized {
+            return false;
+        }
+        self.name = sanitized;
+        true
+    }
+
     /// Returns whether this is an HTTP or Torrent task.
     pub const fn kind(&self) -> DownloadKind {
         self.kind

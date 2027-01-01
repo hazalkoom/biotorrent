@@ -22,7 +22,8 @@ use crate::domain::schedule::{
     LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy, Weekday, evaluate_schedules,
 };
 use crate::domain::{
-    DomainError, Download, DownloadId, DownloadKind, HttpResumeMeta, Priority, TransferEvent,
+    DomainError, Download, DownloadId, DownloadKind, HttpResumeMeta, Priority, TorrentFileEntry,
+    TransferEvent, summarize_torrent_files,
 };
 
 /// Explicit user choice for what happens to downloaded files when removing a task.
@@ -317,6 +318,28 @@ pub trait DownloadStore {
     ///
     /// Returns an error string if querying the backing store or decoding the JSON fails.
     fn load_torrent_selection(&self, _id: DownloadId) -> Result<Option<Vec<usize>>, String> {
+        Ok(None)
+    }
+
+    /// Persists resolved file listing metadata for a torrent (magnet or `.torrent` file).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if durable persistence fails.
+    fn save_torrent_files(
+        &mut self,
+        _id: DownloadId,
+        _files: &[TorrentFileEntry],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Loads persisted file listing metadata for a torrent, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the backing store fails.
+    fn load_torrent_files(&self, _id: DownloadId) -> Result<Option<Vec<TorrentFileEntry>>, String> {
         Ok(None)
     }
 
@@ -1171,6 +1194,56 @@ impl<S: DownloadStore> AppService<S> {
     /// Returns an error string if the store query or JSON decode fails.
     pub fn load_torrent_selection(&self, id: DownloadId) -> Result<Option<Vec<usize>>, String> {
         self.store.load_torrent_selection(id)
+    }
+
+    /// Persists resolved file listing metadata for a torrent task.
+    pub fn save_torrent_files(&mut self, id: DownloadId, files: &[TorrentFileEntry]) {
+        let res = self.store.save_torrent_files(id, files);
+        self.record_result(res);
+    }
+
+    /// Loads persisted file listing metadata for a torrent task, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if querying the store fails.
+    pub fn load_torrent_files(
+        &self,
+        id: DownloadId,
+    ) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        self.store.load_torrent_files(id)
+    }
+
+    /// Applies resolved torrent metadata (such as magnet title, total size, and file list)
+    /// and persists both the download row and file entries.
+    ///
+    /// Returns `true` when the target task exists and metadata was applied.
+    pub fn apply_resolved_torrent_metadata(
+        &mut self,
+        id: DownloadId,
+        resolved_name: Option<&str>,
+        files: &[TorrentFileEntry],
+    ) -> bool {
+        let Some(dl) = self.store.get_mut(id) else {
+            return false;
+        };
+        if dl.kind() != DownloadKind::Torrent {
+            return false;
+        }
+        if let Some(name) = resolved_name {
+            dl.update_name(name);
+        }
+        let summary = summarize_torrent_files(files);
+        if !files.is_empty() {
+            dl.update_selected_progress(None, summary.selected_bytes);
+        }
+        let persist_res = self.store.persist(id);
+        self.record_result(persist_res);
+        if !files.is_empty() {
+            let files_res = self.store.save_torrent_files(id, files);
+            self.record_result(files_res);
+        }
+        true
     }
 
     /// Updates and persists the expected total byte count for `id` (for example after changing
