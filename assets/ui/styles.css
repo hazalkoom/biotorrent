@@ -941,6 +941,32 @@ html, body {
   background: rgba(239, 68, 68, 0.16);
 }
 
+.drop-zone {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(5, 3, 2, 0.66);
+  border: 3px dashed var(--accent);
+}
+.drop-zone-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 28px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-warm);
+  background: var(--surface-solid);
+  color: var(--text);
+  text-align: center;
+}
+.drop-zone-card strong { font-size: 21px; }
+.drop-zone-card span { color: var(--muted); }
+
 /* Modals */
 .modal-backdrop {
   position: fixed;

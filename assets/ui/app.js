@@ -8,11 +8,135 @@
   let removeTargetId = null;
   let pendingSelected = new Set();
   let lastPendingHash = null;
+  const maxDroppedTorrentBytes = 8 * 1024 * 1024;
+  const maxDroppedInputBytes = 16 * 1024;
+  let dragDepth = 0;
+  let dropReader = null;
+  let awaitingDropRequestId = null;
+  let dropRequestCounter = 0;
 
   function send(cmd) {
     if (window.ipc && typeof window.ipc.postMessage === "function") {
       window.ipc.postMessage(JSON.stringify(cmd));
     }
+  }
+
+  function setDropZone(visible) {
+    const zone = document.getElementById("drop-zone");
+    zone.classList.toggle("hidden", !visible);
+    zone.setAttribute("aria-hidden", String(!visible));
+  }
+
+  function resetDropZone() {
+    dragDepth = 0;
+    setDropZone(false);
+  }
+
+  function dropError(reason) {
+    send({ cmd: "drop_error", reason });
+  }
+
+  function createDropRequestId() {
+    dropRequestCounter += 1;
+    const fallback = Date.now().toString(36) + "-" + dropRequestCounter.toString(36);
+    if (typeof window.crypto?.randomUUID !== "function") return fallback;
+    try {
+      const id = window.crypto.randomUUID();
+      return typeof id === "string" && id.length > 0 && id.length <= 64 ? id : fallback;
+    } catch (_err) {
+      return fallback;
+    }
+  }
+
+  function sendTorrentDrop(command) {
+    awaitingDropRequestId = createDropRequestId();
+    send({ ...command, request_id: awaitingDropRequestId });
+  }
+
+  function hasPendingTorrentDrop() {
+    return dropReader !== null || awaitingDropRequestId !== null || Boolean(state?.drop_import_pending || state?.pending_torrent);
+  }
+
+  function readDroppedTorrent(file) {
+    if (!file.name.toLowerCase().endsWith(".torrent") || file.size < 1) {
+      dropError("unsupported");
+      return;
+    }
+    if (file.size > maxDroppedTorrentBytes) {
+      dropError("too_large");
+      return;
+    }
+    if (hasPendingTorrentDrop()) {
+      dropError("too_many");
+      return;
+    }
+    const reader = new FileReader();
+    dropReader = reader;
+    const failed = () => {
+      if (dropReader !== reader) return;
+      dropReader = null;
+      dropError("read_failed");
+    };
+    reader.onerror = failed;
+    reader.onabort = failed;
+    reader.onload = () => {
+      // Escape detaches the reader before aborting. A late event cannot reopen a preview.
+      if (dropReader !== reader) return;
+      if (!(reader.result instanceof ArrayBuffer)) return failed();
+      dropReader = null;
+      const bytes = new Uint8Array(reader.result);
+      if (!bytes.length) return dropError("read_failed");
+      if (bytes.length > maxDroppedTorrentBytes) return dropError("too_large");
+      sendTorrentDrop({ cmd: "drop_torrent", name: file.name, bytes: Array.from(bytes) });
+    };
+    try {
+      reader.readAsArrayBuffer(file);
+    } catch (_err) {
+      failed();
+    }
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    resetDropZone();
+    const transfer = event.dataTransfer;
+    if (!transfer) return dropError("unsupported");
+    // Desktop file managers can include a URI list for the same File object.
+    if (transfer.files.length > 1) return dropError("too_many");
+    if (transfer.files.length === 1) return readDroppedTorrent(transfer.files[0]);
+    const raw = transfer.getData("text/uri-list") || transfer.getData("text/plain");
+    if (raw.length > maxDroppedInputBytes || (typeof TextEncoder !== "undefined"
+      && new TextEncoder().encode(raw).length > maxDroppedInputBytes)) return dropError("too_large");
+    const inputs = raw.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+    if (inputs.length > 1) return dropError("too_many");
+    if (inputs.length !== 1 || !/^(magnet:\?|https?:\/\/|file:)/i.test(inputs[0])) return dropError("unsupported");
+    if (/^file:/i.test(inputs[0])) {
+      if (hasPendingTorrentDrop()) return dropError("too_many");
+      return sendTorrentDrop({ cmd: "drop_input", input: inputs[0] });
+    }
+    send({ cmd: "drop_input", input: inputs[0] });
+  }
+
+  function wireDropControls() {
+    document.addEventListener("dragenter", (event) => {
+      event.preventDefault();
+      if (!event.dataTransfer) return;
+      dragDepth += 1;
+      setDropZone(true);
+    });
+    document.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    });
+    document.addEventListener("dragleave", (event) => {
+      event.preventDefault();
+      if (event.target === document.documentElement && !event.relatedTarget) return resetDropZone();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) resetDropZone();
+    });
+    document.addEventListener("drop", handleDrop);
+    document.addEventListener("dragend", resetDropZone);
+    window.addEventListener("blur", resetDropZone);
   }
 
   function esc(value) {
@@ -1261,6 +1385,8 @@
   window.__biotorrentUpdate = function (next) {
     const previous = state;
     state = next;
+    // Error and idle snapshots can predate the drop. Only its matching reply acknowledges it.
+    if (awaitingDropRequestId !== null && state.drop_request_id === awaitingDropRequestId) awaitingDropRequestId = null;
     downloadsById.clear();
     filesByDownload.clear();
     for (const dl of state.downloads) {
@@ -1319,6 +1445,7 @@
   };
 
   function wireStaticControls() {
+    wireDropControls();
     document.querySelectorAll("[data-section]").forEach((btn) => {
       btn.addEventListener("click", () =>
         send({ cmd: "set_section", section: btn.dataset.section })
@@ -1474,11 +1601,17 @@
   }
 
   function handleEscapeKey() {
+    resetDropZone();
+    const reader = dropReader;
+    dropReader = null;
+    if (reader) reader.abort();
+    const cancelDroppedPreview = awaitingDropRequestId !== null || Boolean(state?.drop_import_pending);
+    awaitingDropRequestId = null;
     closeContextMenu();
     closeAddModal();
     closeRemoveModal();
     if (state?.artwork_picker) send({ cmd: "close_artwork_picker" });
-    if (state?.pending_torrent) send({ cmd: "cancel_pending_torrent" });
+    if (state?.pending_torrent || cancelDroppedPreview) send({ cmd: "cancel_pending_torrent" });
   }
 
   function handleCtrlShortcut(e) {
