@@ -6,10 +6,13 @@ import { JSDOM, VirtualConsole } from "jsdom";
 import { test as nodeTest } from "node:test";
 
 const html = readFileSync(new URL("../../assets/ui/index.html", import.meta.url), "utf8");
-const scriptPath = new URL("../../assets/ui/app.js", import.meta.url);
-// Execute only this fixed repository source in jsdom's isolated context with resource loading off.
-// Test payloads never become script text. The filename preserves real-source V8 attribution.
-const script = new Script(readFileSync(scriptPath, "utf8"), { filename: fileURLToPath(scriptPath) }); // NOSONAR — reviewed S1523 test-only execution of a fixed, trusted source.
+const scriptNames = ["format.js", "drop.js", "views.js", "modals.js", "app.js"];
+// Execute only these fixed repository sources in jsdom's isolated context with resource loading off.
+// Test payloads never become script text. Each filename preserves real-source V8 attribution.
+const scripts = scriptNames.map((name) => {
+  const scriptPath = new URL(`../../assets/ui/${name}`, import.meta.url);
+  return new Script(readFileSync(scriptPath, "utf8"), { filename: fileURLToPath(scriptPath) }); // NOSONAR — reviewed S1523 test-only execution of a fixed, trusted source.
+});
 
 export function download(fields = {}) {
   return {
@@ -72,7 +75,8 @@ export async function openUi(t) {
   });
   window.ipc = { postMessage: (json) => messages.push(JSON.parse(json)) };
   const ready = new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
-  script.runInContext(dom.getInternalVMContext());
+  const context = dom.getInternalVMContext();
+  for (const script of scripts) script.runInContext(context);
   await ready;
   assert.deepEqual(messages.splice(0), [{ cmd: "get_state" }]);
   function get(selector) {

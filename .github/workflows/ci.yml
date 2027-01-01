@@ -35,7 +35,7 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          node --check assets/ui/app.js
+          for f in assets/ui/*.js; do node --check "$f"; done
           node --check browser-extension/src/background.js
 
       - name: Install UI test dependencies
