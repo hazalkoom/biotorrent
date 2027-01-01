@@ -464,6 +464,7 @@ pub struct DesktopApp<S: DownloadStore> {
     last_persist_at: Instant,
     last_speed_sample_at: Instant,
     last_kill_switch_check: Instant,
+    interface_probe: fn() -> Vec<NetworkInterfaceInfo>,
     next_schedule_check: Option<Instant>,
     active_schedule_action: ScheduleAction,
     speed_history: VecDeque<u64>,
@@ -601,6 +602,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             last_persist_at: Instant::now(),
             last_speed_sample_at: Instant::now(),
             last_kill_switch_check: Instant::now(),
+            interface_probe: list_network_interfaces,
             next_schedule_check: None,
             active_schedule_action: ScheduleAction::Allow,
             speed_history: VecDeque::with_capacity(MAX_SPEED_SAMPLES),
@@ -880,7 +882,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 allow_upload_and_seeding,
             }),
             DesktopCommand::RefreshInterfaces => {
-                self.detected_interfaces = list_network_interfaces();
+                self.detected_interfaces = (self.interface_probe)();
             }
             DesktopCommand::InstallDesktopEntry => self.install_desktop_entry(),
             DesktopCommand::SetAutostart { enabled } => self.set_autostart(enabled),
@@ -1436,7 +1438,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 && self.last_kill_switch_check.elapsed() >= Duration::from_secs(3)
             {
                 self.last_kill_switch_check = Instant::now();
-                let interfaces = list_network_interfaces();
+                let interfaces = (self.interface_probe)();
                 self.enforce_kill_switch_with_interfaces(&interfaces);
                 changed = true;
             }
@@ -1613,8 +1615,7 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
         if self.service.network_policy().kill_switch_enabled
             && matches!(
-                self.service
-                    .evaluate_kill_switch(&list_network_interfaces()),
+                self.service.evaluate_kill_switch(&(self.interface_probe)()),
                 KillSwitchDecision::Block { .. }
             )
         {
@@ -2174,9 +2175,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             return false;
         }
         if self.service.network_policy().kill_switch_enabled
-            && let KillSwitchDecision::Block { reason } = self
-                .service
-                .evaluate_kill_switch(&list_network_interfaces())
+            && let KillSwitchDecision::Block { reason } =
+                self.service.evaluate_kill_switch(&(self.interface_probe)())
         {
             self.last_error = Some(reason);
             return false;
@@ -3904,6 +3904,46 @@ mod schedule_tests {
     }
 
     #[test]
+    fn lifecycle_schedule_cancels_mixed_workers_and_restores_edits_made_while_limited() {
+        let (mut app, torrent, http, _) = super::tests::mixed_rate_fixture();
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(2_000_000));
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(800_000));
+        app.start_task(torrent);
+        app.start_task(http);
+        let torrent_cancel = app.active_cancels[&torrent].subscribe();
+        let http_cancel = app.active_cancels[&http].subscribe();
+        // Install rules after starting so the host's wall clock cannot select the window.
+        app.service.add_schedule(rule(9, 12, LIMITED));
+        app.service
+            .add_schedule(rule(12, 14, ScheduleAction::Pause));
+        app.enforce_schedule_at(Weekday::Mon, hour(8));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1_000_000));
+        assert_eq!(app.torrent_controls.borrow().down, Some(1_000_000));
+        assert_eq!(app.torrent_controls.borrow().up, Some(800_000));
+
+        app.enforce_schedule_at(Weekday::Mon, hour(9));
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(250_000));
+        assert_eq!(app.torrent_controls.borrow().down, Some(250_000));
+        assert_eq!(app.torrent_controls.borrow().up, Some(200_000));
+        app.set_global_rate_limit(RateLimit::bytes_per_sec(1_200_000));
+        app.set_global_upload_limit(RateLimit::bytes_per_sec(400_000));
+        assert_eq!(app.snapshot().rate_limit_bps, Some(500_000));
+        assert_eq!(app.snapshot().upload_limit_bps, Some(200_000));
+        assert!(!*torrent_cancel.borrow() && !*http_cancel.borrow());
+
+        app.enforce_schedule_at(Weekday::Mon, hour(12));
+        assert!(*torrent_cancel.borrow() && *http_cancel.borrow());
+        assert_eq!(app.snapshot().counts.paused, 3);
+        assert_eq!(app.status_message.as_deref(), Some(SCHEDULE_PAUSE_MESSAGE));
+        app.enforce_schedule_at(Weekday::Mon, hour(14));
+        assert_eq!(app.status_message, None);
+        assert_eq!(app.snapshot().counts.paused, 3);
+        assert_eq!(*app.rate_limit_tx.borrow(), Some(1_200_000));
+        assert_eq!(app.torrent_controls.borrow().down, Some(1_200_000));
+        assert_eq!(app.torrent_controls.borrow().up, Some(400_000));
+    }
+
+    #[test]
     fn removing_the_final_rule_immediately_restores_both_limits() {
         let mut app = DesktopApp::new(configured_service(InMemoryStore::new()));
         app.enforce_schedule_at(Weekday::Mon, hour(10));
@@ -4598,6 +4638,96 @@ mod tests {
         }
         assert_eq!(app.speed_history.len(), MAX_SPEED_SAMPLES);
         assert_eq!(app.speed_history.front(), Some(&1100));
+    }
+
+    #[test]
+    fn lifecycle_vpn_loss_cancels_live_http_and_requires_explicit_resume_after_recovery() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let vpn_up = || {
+            vec![NetworkInterfaceInfo {
+                name: "wg-test".into(),
+                is_up: true,
+                is_vpn_like: true,
+            }]
+        };
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        let dir = std::env::temp_dir().join(format!("biotorrent-vpn-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh fixture");
+        app.save_dir = dir.to_string_lossy().into_owned();
+        app.auto_fetch_artwork = false;
+        app.interface_probe = vpn_up;
+        app.apply_network_policy(true, "wg-test".into(), None, true);
+        let runtime = app.runtime.as_ref().expect("runtime").handle().clone();
+        let listener = runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("bind");
+        let url = format!("http://{}/vpn.bin", listener.local_addr().expect("address"));
+        let receive_request = || {
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let (mut socket, _) = listener.accept().await.expect("accept");
+                    let mut request = [0; 4096];
+                    let mut len = 0;
+                    while !request[..len].windows(4).any(|end| end == b"\r\n\r\n") {
+                        let n = socket.read(&mut request[len..]).await.expect("headers");
+                        assert_ne!(n, 0, "truncated or oversized request");
+                        len += n;
+                    }
+                    assert!(request[..len].starts_with(b"GET /vpn.bin HTTP/1.1\r\n"));
+                    socket
+                })
+                .await
+                .expect("HTTP worker should reach loopback")
+            })
+        };
+        app.submit_download(&url, "http");
+        let first = receive_request();
+        assert_eq!(app.snapshot().counts.active, 1);
+        // Keep the peer open to ensure the kill-switch is what interrupts the request.
+        app.interface_probe = Vec::new;
+        app.last_kill_switch_check = Instant::now() - Duration::from_secs(4);
+        assert!(app.tick_background());
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        drop(first);
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("wg-test"))
+        );
+        app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+        assert!(!app.has_active_transfers());
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("wg-test"))
+        );
+
+        app.interface_probe = vpn_up;
+        app.tick_background();
+        assert_eq!(app.snapshot().counts.paused, 1);
+        assert!(app.service.network_policy().kill_switch_enabled);
+        app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+        let mut second = receive_request();
+        runtime
+            .block_on(
+                second.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                ),
+            )
+            .expect("send body");
+        drop(second);
+        tick_until(&mut app, |app| !app.has_active_transfers());
+        assert_eq!(app.snapshot().counts.completed, 1);
+        assert_eq!(
+            std::fs::read(dir.join("vpn.bin")).expect("saved file"),
+            b"ok"
+        );
+        app.shutdown();
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]
@@ -6727,7 +6857,7 @@ mod tests {
         assert_eq!(dl.status(), DownloadStatus::Checking);
     }
 
-    fn mixed_rate_fixture() -> (
+    pub(super) fn mixed_rate_fixture() -> (
         DesktopApp<InMemoryStore>,
         DownloadId,
         DownloadId,
@@ -6753,6 +6883,61 @@ mod tests {
             .add_http_download("http://127.0.0.1/second", None)
             .expect("second");
         (app, torrent, first, second)
+    }
+
+    #[test]
+    fn lifecycle_mixed_quota_pauses_http_and_torrent_at_the_last_payload_byte() {
+        for totals in [(40, 20), (39, 21)] {
+            let (mut app, torrent, http, _) = mixed_rate_fixture();
+            app.apply_connection_config(ConnectionConfig {
+                allow_upload_and_seeding: true,
+                ..ConnectionConfig::default()
+            });
+            assert!(app.service.set_max_concurrent(2));
+            app.update_quota_policy(Some(100), true);
+            app.start_task(torrent);
+            app.start_task(http);
+            let torrent_cancel = app.active_cancels[&torrent].subscribe();
+            let http_cancel = app.active_cancels[&http].subscribe();
+            assert!(app.account_torrent_payload((39, 20)));
+            app.event_tx
+                .try_send(TransferEvent::Progress(TransferProgress {
+                    id: http,
+                    bytes_done: 40,
+                    bytes_total: Some(1024),
+                    speed_bytes_per_sec: 40,
+                    downloaded_delta: 40,
+                    is_checking: false,
+                }))
+                .expect("HTTP progress");
+            assert!(app.tick_background());
+            let state = app.snapshot();
+            assert_eq!(state.month_downloaded_bytes, 99);
+            assert_eq!((state.counts.active, state.counts.queued), (2, 1));
+            assert!(!*torrent_cancel.borrow() && !*http_cancel.borrow());
+
+            // Either direction can cross the quota even if HTTP has gone quiet.
+            assert!(app.account_torrent_payload(totals));
+            app.telemetry_tx
+                .try_send((torrent, 1, 1, vec![]))
+                .expect("torrent telemetry");
+            assert!(app.tick_background());
+            assert!(*torrent_cancel.borrow() && *http_cancel.borrow());
+            assert_eq!(app.snapshot().counts.paused, 3);
+            let quota = app.service.quota();
+            assert_eq!(quota.http_down_bytes, 40);
+            assert_eq!((quota.torrent_down_bytes, quota.torrent_up_bytes), totals);
+            app.handle_ipc_json(r#"{"cmd":"resume_all"}"#);
+            assert_eq!(app.snapshot().counts.paused, 3);
+            assert!(
+                app.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("quota"))
+            );
+            app.handle_ipc_json(r#"{"cmd":"reset_quota"}"#);
+            assert!(!app.account_torrent_payload(totals));
+            assert_eq!(app.snapshot().month_downloaded_bytes, 0);
+        }
     }
 
     #[test]

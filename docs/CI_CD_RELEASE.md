@@ -16,7 +16,7 @@ Every branch or tag push and pull request runs the WebView DOM tests and core be
 3. Cache Cargo registry/git/build artifacts.
 4. `cargo fmt --all -- --check` (Linux).
 5. `cargo clippy --workspace --all-targets --locked -- -D warnings` (strict lints).
-6. `cargo test --workspace --locked` (covers unit, integration, and doc tests).
+6. `cargo test --workspace --locked` runs unit, integration, compiled-binary lifecycle and doc tests. Linux also runs the [native WebView smoke test](TESTING_STRATEGY.md#executed-tests-and-coverage-publication) on a private Xvfb display.
 7. `python3 -m unittest discover -s scripts -p "test_*.py"` and `--print-firefox-manifest` / `--native-host` smoke checks.
 8. `cargo build --workspace --locked` on Linux, Windows, and macOS.
 9. Build docs with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.

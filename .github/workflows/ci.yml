@@ -78,7 +78,7 @@ jobs:
 
       - name: Install Linux WebView dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev xvfb xauth xdotool dbus-daemon
 
       - name: Check formatting
         if: runner.os == 'Linux'
@@ -89,6 +89,18 @@ jobs:
 
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
+
+      - name: Resume a download in the compiled Linux WebView
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_name=lifecycle::linux_webview_resumes_a_paused_download
+          timeout 90s xvfb-run -a dbus-run-session -- env BIOTORRENT_TEST_XVFB=1 \
+            cargo test --locked --test cli_smoke "$test_name" -- --ignored --exact \
+            | tee "$RUNNER_TEMP/webview-smoke.log"
+          # An exact filter also exits successfully if the test was removed or renamed.
+          grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/webview-smoke.log"
 
       - name: Smoke-test native messaging host and manifest
         if: runner.os == 'Linux'
@@ -121,7 +133,7 @@ jobs:
           {
             echo "### Quality & Tests (${{ matrix.os }})"
             echo "- Status: **${{ job.status }}**"
-            echo "- Formatting, Strict Clippy, Workspace/Doc Tests, Rustdoc, Summary, Docs Validation"
+            echo "- Formatting, Strict Clippy, Workspace/Doc Tests, WebView smoke, Rustdoc, Summary, Docs Validation"
           } >> "$GITHUB_STEP_SUMMARY"
 
   security-audit:
