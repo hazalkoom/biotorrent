@@ -49,6 +49,7 @@ impl IsolatedProfile {
         self.profile.join("rustorrent").join("rustorrent.db")
     }
 
+    #[cfg(target_os = "linux")]
     fn command(&self) -> Command {
         self.command_for(OsStr::new(BINARY))
     }
