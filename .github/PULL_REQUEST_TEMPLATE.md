@@ -1,3 +1,7 @@
+## Plain-English summary
+
+Describe the fix in plain English with no technical talk (5–6 lines max).
+
 ## Summary
 
 Describe the user-visible or engineering problem and the change.

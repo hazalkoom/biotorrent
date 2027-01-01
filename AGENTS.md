@@ -115,6 +115,8 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 - A user request to implement code is not automatically permission to publish it. Use `scripts/open-pr.sh --push --create` only when explicitly authorized.
 - Never commit credentials, access tokens, private torrent URLs, personal downloads, databases, logs or test payloads.
 - PRs must explain the problem, approach, alternatives, tests, risks, docs changes and any AI assistance that materially affected design/implementation.
+- **Plain-English PR section:** Every PR must include a `## Plain-English summary` section describing the fix in plain English with no technical talk (5–6 lines max).
+- **PR update comments:** Whenever code related to an open PR is edited again after the PR is opened, add a comment on the PR summarizing what was updated.
 - Do not self-approve or merge your own PR. Wait for human review when the workflow requires it.
 
 ## 7A. General reliability & self-review rules
