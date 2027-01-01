@@ -188,6 +188,18 @@ class CheckBudgetsBenchTests(unittest.TestCase):
             self.assertEqual(rc, 1)
 
 
+class CheckRustSourceTests(unittest.TestCase):
+    def test_file_level_test_configuration_excludes_only_test_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "tests.rs"
+            runtime = 'fn value() { Some(1).expect("fixture"); }\n'
+            source.write_text("#![cfg(test)]\n" + runtime, encoding="utf-8")
+            self.assertEqual(check_budgets.scan_rust_file(source, root), [])
+            source.write_text(runtime, encoding="utf-8")
+            self.assertEqual(len(check_budgets.scan_rust_file(source, root)), 1)
+
+
 class CheckDomSuiteTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
