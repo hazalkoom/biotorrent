@@ -4,11 +4,19 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
-- Accept dropped torrent files and HTTP, HTTPS and magnet links through a single desktop drop path, with visible feedback, bounded background imports and cancellation.
-- Reuse the desktop window for opened files, links and browser submissions, and keep auxiliary processes from recovering active downloads.
-- Use consistent BioTorrent file-association names and preserve customized legacy launchers during updates.
-- Preserve desktop form drafts, focused controls, modal selections and file scrolling during transfer updates.
-- Send compact background progress and preserve saved proxy settings unless explicitly replaced or cleared.
+## [v1.3.0] - 2027-01-01
+
+BioTorrent 1.3.0 makes dropping files and links effortless, keeps a single open window when launching new downloads, preserves your typing and scrolling during live updates, keeps torrent file lists available after restarts, and tidies up the app inside and out.
+
+### Added & Improved
+- **Drag & Drop Anywhere:** Drop `.torrent` files or web and magnet links anywhere on the BioTorrent window. A clear highlight shows where to release, oversized or unsupported items are caught cleanly, and pressing `Esc` cancels an import before it opens.
+- **One Running Window:** Opening a `.torrent` file, clicking a magnet link, or sending a link from the browser extension now hands it straight to your already-open BioTorrent window instead of interfering with running downloads.
+- **Smoother Live Updates:** Typing in Settings, searching, scrolling through torrent file lists, or choosing files in pop-ups no longer resets or steals focus while downloads update in the background.
+- **Saved Proxy & Settings Safety:** Saving unrelated preferences keeps your saved proxy untouched unless you explicitly replace or clear it, and entering an invalid custom speed limit leaves your current cap unchanged.
+- **Torrent File Lists Survive Restarts:** Your torrent file lists and selections stay visible and editable after restarting—even if you moved or deleted the original `.torrent` file from your computer.
+- **Fairer Speed Limits & Queueing:** Shared speed caps divide fairly across active downloads, waiting downloads start automatically when a slot opens, and monthly usage counts failed or retried downloads accurately.
+- **Cleaner Installers & File Handlers:** Consistent `BioTorrent` launchers and file associations on Linux (while leaving customized older shortcuts untouched), and portable Windows handler setup that stays accurate if you move the folder.
+- **Cleaner Under the Hood:** Reorganized the app into smaller, focused pieces without removing any features, keeping BioTorrent small, fast, and easier to maintain.
 
 ## [v1.2.0] - 2026-12-24
 

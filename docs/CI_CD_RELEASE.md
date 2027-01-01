@@ -31,7 +31,7 @@ The local `bench`, `budgets` and `all` commands enforce the same benchmark ceili
 ```bash
 cargo fmt --all -- --check
 python3 -m unittest discover -s scripts -p "test_*.py"
-node --check assets/ui/app.js
+for f in assets/ui/*.js; do node --check "$f"; done
 node --check browser-extension/src/background.js
 npm --prefix tests/ui ci --ignore-scripts
 bash scripts/dev.sh all
