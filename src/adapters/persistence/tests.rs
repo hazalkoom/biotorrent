@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::application::{AppError, AppService, DownloadStore, RemoveMode};
+use crate::application::{AppError, AppService, RemoveMode};
 use crate::domain::Priority;
 use crate::domain::TransferEvent;
 use crate::domain::network::redact_source_url;

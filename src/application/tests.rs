@@ -11,7 +11,7 @@ struct TestStore {
     saved_http_bytes: u64,
 }
 
-impl DownloadStore for TestStore {
+impl DownloadRepository for TestStore {
     fn next_id(&mut self) -> Result<DownloadId, String> {
         self.counter += 1;
         Ok(DownloadId::new(self.counter))
@@ -30,11 +30,6 @@ impl DownloadStore for TestStore {
         self.items.iter_mut().find(|d| d.id() == id)
     }
 
-    fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
-        self.saved_http_bytes = tracker.http_down_bytes;
-        Ok(())
-    }
-
     fn remove(&mut self, id: DownloadId) -> Result<Option<Download>, String> {
         Ok(self
             .items
@@ -43,6 +38,16 @@ impl DownloadStore for TestStore {
             .map(|idx| self.items.remove(idx)))
     }
 }
+
+impl QuotaRepository for TestStore {
+    fn save_quota(&mut self, tracker: &QuotaTracker) -> Result<(), String> {
+        self.saved_http_bytes = tracker.http_down_bytes;
+        Ok(())
+    }
+}
+
+impl SettingsRepository for TestStore {}
+impl ScheduleRepository for TestStore {}
 
 #[test]
 fn add_download_persists_task_and_increments_id() {

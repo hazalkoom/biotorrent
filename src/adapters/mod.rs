@@ -15,12 +15,14 @@ pub mod torrent;
 
 use std::collections::HashMap;
 
-use crate::application::DownloadStore;
+use crate::application::{
+    DownloadRepository, QuotaRepository, ScheduleRepository, SettingsRepository,
+};
 use crate::domain::{Download, DownloadId, TorrentFileEntry};
 
-/// In-memory [`DownloadStore`] used for the initial tracer-bullet skeleton and fast tests.
+/// In-memory [`crate::application::DownloadStore`] used for the initial tracer-bullet skeleton and fast tests.
 ///
-/// Later milestones will add a SQLite persistence adapter implementing [`DownloadStore`]
+/// Later milestones will add a SQLite persistence adapter implementing [`crate::application::DownloadStore`]
 /// without changing the domain or application layers.
 #[derive(Debug, Default)]
 pub struct InMemoryStore {
@@ -37,7 +39,7 @@ impl InMemoryStore {
     }
 }
 
-impl DownloadStore for InMemoryStore {
+impl DownloadRepository for InMemoryStore {
     fn next_id(&mut self) -> Result<DownloadId, String> {
         self.next_raw_id += 1;
         Ok(DownloadId::new(self.next_raw_id))
@@ -88,3 +90,7 @@ impl DownloadStore for InMemoryStore {
         Ok(self.torrent_files.get(&id).cloned())
     }
 }
+
+impl QuotaRepository for InMemoryStore {}
+impl SettingsRepository for InMemoryStore {}
+impl ScheduleRepository for InMemoryStore {}

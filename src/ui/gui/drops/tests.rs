@@ -6,6 +6,7 @@ use super::super::tests::{make_synthetic_multifile_torrent, manual_runtime};
 use super::*;
 use crate::adapters::InMemoryStore;
 use crate::adapters::persistence::SqliteStore;
+use crate::application::DownloadRepository;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
