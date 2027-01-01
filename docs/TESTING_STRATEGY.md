@@ -180,3 +180,13 @@ The local, pull request and weekly checks use the same registry in `scripts/chec
 The December 30, 2026 reference run used an optimized build on Linux with a Ryzen 5 3400G and a memory-backed `/tmp`. The 5 ms snapshot ceiling represents 2.5% of a 200 ms interval. This measures full snapshot construction and serialization, excluding WebView delivery and compact progress ticks. The SQLite case includes the application's individual writes per checkpoint. Setup and reopen verification are outside the timer.
 
 Record the temporary filesystem when comparing results. With `TMPDIR` on an external NTFS volume, two runs took 213–234 ms per SQLite batch and 120–177 µs per storage operation, exceeding both limits. Compare like filesystems and review repeated CI measurements before adjusting these ceilings.
+
+### Desktop drop regressions
+
+Run `node tests/ui/drop.test.mjs` for focused DOM assertions and `bash scripts/dev.sh ui` for the complete suite. The drop module covers overlay lifecycle, navigation prevention, files with duplicate URI representations, HTTP(S), magnets, local file URIs, malformed input, size boundaries, read failures and Escape cancellation. It also exercises successive full and compact updates with every transfer status while retaining focus, drafts, file selections and scroll positions. The static UI gate requires this module to remain present.
+
+Run `cargo test --locked --lib drop -- --test-threads=1` for controller and import-worker coverage. Synthetic metadata exercises independent IPC bounds, extension and scheme validation, unique managed paths, regular-file reads, storage errors, preview ownership, both cancellation timings, disconnection, shutdown and SQLite reopen with saved file selection. No public trackers or payloads are used.
+
+Run `cargo test --locked --test cli_smoke desktop_drop:: -- --test-threads=1` for both file-URI and byte-import process tests. A separate headless desktop process retains ownership while the compiled native host submits a request into the same profile. Existing synthetic active rows survive that request. The parent removes the original torrent file before launching a fresh desktop process, which verifies the managed metadata, selected file and saved tasks. An ignored helper entry point is invoked explicitly by these tests.
+
+These tests exercise DOM behavior and the headless controller. Native Windows WebView2 and Linux Wayland compositor delivery still require platform smoke evidence. Cross-platform compilation and headless tests alone do not establish that a particular desktop drag source delivers the expected MIME representations.

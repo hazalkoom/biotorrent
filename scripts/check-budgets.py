@@ -51,6 +51,7 @@ REQUIRED_UI_FILES = (
     "package.json", "package-lock.json", "suite.mjs", "harness.mjs",
     "controls.test.mjs", "custom_speed.test.mjs", "lists.test.mjs", "modals.test.mjs",
     "policy.test.mjs", "progress.test.mjs", "security.test.mjs", "status.test.mjs", "ticks.test.mjs",
+    "drop.test.mjs",
 )
 
 
@@ -110,7 +111,7 @@ def scan_rust_file(path: Path, root: Path) -> list[str]:
 
     for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw_line.strip()
-        if stripped.startswith("#[cfg(test)]"):
+        if stripped.startswith(("#[cfg(test)]", "#![cfg(test)]")):
             break
         code = strip_line_comment(raw_line)
         if code.strip():

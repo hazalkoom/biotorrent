@@ -85,6 +85,14 @@ Sensitive data may include magnet links, tracker passkeys, signed URLs, proxy cr
 - Routine UI snapshots never contain raw source URLs or magnets; the value is revealed only in a single audited response to an explicit "Copy Source Link" request.
 - Keep the handoff secret and application credentials out of SQLite and routine snapshots. Use the OS keychain or credential manager if support for proxy credentials is added.
 
+### Dropped desktop input
+
+Desktop drops use the same validated application flow as opened links. The frontend submits one representation of a drop and prevents WebView navigation. Unsupported schemes, remote file hosts, malformed file URIs and multiple inputs are rejected. HTTP(S) and magnet links retain the existing queue and network policy.
+
+Torrent metadata is bounded to 8 MiB before reading, after reading and during IPC byte deserialization. Text input is bounded to 16 KiB, with an additional encoded IPC-body limit. Imports run one at a time on a background worker. Managed filenames are random, use exclusive creation and ignore untrusted filenames. Unix imports use private directory and file permissions. Confirmation retains a managed metadata source for the task. Cancellation and disconnected previews remove their staged file.
+
+Drop errors use fixed messages and never echo input URLs, filenames or parser payloads into diagnostics. The user still sees the parsed torrent's name and file list in the explicit preview. No new network request occurs for file inspection.
+
 ## 8. Dependency and build security
 
 - Commit `Cargo.lock` for the desktop application.

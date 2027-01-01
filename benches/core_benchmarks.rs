@@ -201,6 +201,8 @@ fn synthetic_desktop_snapshot() -> DesktopSnapshot {
         revealed_source_url: None,
         downloads,
         pending_torrent: None,
+        drop_import_pending: false,
+        drop_request_id: None,
         artwork_revisions: Default::default(),
         tmdb_configured: false,
         artwork_picker: None,

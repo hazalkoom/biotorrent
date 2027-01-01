@@ -71,6 +71,8 @@ struct ProgressBaseline {
     section: String,
     query: String,
     selected: Option<DownloadId>,
+    pending_torrent_hash: Option<String>,
+    drop_import_pending: bool,
     cards: Vec<TrackedCard>,
 }
 
@@ -97,6 +99,11 @@ impl ProgressBaseline {
             section: snapshot.active_section.clone(),
             query: snapshot.search_query.clone(),
             selected: snapshot.selected_id.map(DownloadId::new),
+            pending_torrent_hash: snapshot
+                .pending_torrent
+                .as_ref()
+                .map(|torrent| torrent.info_hash.clone()),
+            drop_import_pending: snapshot.drop_import_pending,
             cards,
         })
     }
@@ -105,6 +112,12 @@ impl ProgressBaseline {
         if self.section != app.active_section
             || self.query != app.search_query
             || self.selected != app.selected_id
+            || self.pending_torrent_hash.as_deref()
+                != app
+                    .pending_torrent
+                    .as_ref()
+                    .map(|torrent| torrent.info_hash.as_str())
+            || self.drop_import_pending != app.pending_drop.is_some()
         {
             return None;
         }
@@ -460,6 +473,61 @@ mod tests {
         let mut patch = baseline.progress(&app).expect("patch");
         patch.downloads = snapshot.downloads;
         assert!(baseline.acknowledge(&patch).is_none());
+    }
+
+    #[test]
+    fn import_flag_changes_require_full_delivery_without_a_preview() {
+        let (mut app, _) = fixture();
+        app.runtime = Some(super::super::tests::manual_runtime());
+        app.os_paths.data_dir = std::env::temp_dir().join(format!(
+            "biotorrent-rejected-drop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let mut delivery = ProgressDelivery::default();
+        assert!(send(&mut delivery, &app, false).0);
+        app.drop_torrent("sample.torrent".into(), b"invalid metadata".to_vec());
+        let (full, reading) = send(&mut delivery, &app, false);
+        assert!(full, "starting an import must update the frontend guard");
+        assert_eq!(reading["drop_import_pending"], true);
+        assert!(reading["pending_torrent"].is_null());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.pending_drop.is_some() {
+            app.drain_drop_events();
+            assert!(Instant::now() < deadline, "import worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (full, rejected) = send(&mut delivery, &app, false);
+        assert!(full, "a rejected import must release the frontend guard");
+        assert_eq!(rejected["drop_import_pending"], false);
+        assert!(rejected["pending_torrent"].is_null());
+        assert!(app.last_error.is_some());
+        assert!(!app.os_paths.data_dir.exists());
+    }
+
+    #[test]
+    fn preview_changes_require_full_delivery_when_a_tick_consumes_the_worker_event() {
+        let (mut app, _) = fixture();
+        let mut delivery = ProgressDelivery::default();
+        assert!(send(&mut delivery, &app, false).0);
+        app.pending_torrent = Some(PendingTorrentDto {
+            path: "/synthetic/import.torrent".into(),
+            name: "sample".into(),
+            info_hash: "ab".repeat(20),
+            total_bytes: 1,
+            files: Vec::new(),
+        });
+        let (full, preview) = send(&mut delivery, &app, false);
+        assert!(full, "a background tick must deliver the imported preview");
+        assert_eq!(preview["pending_torrent"]["name"], "sample");
+        app.cancel_pending_torrent();
+        let (full, canceled) = send(&mut delivery, &app, false);
+        assert!(full, "the same tick path must deliver cancellation");
+        assert!(canceled["pending_torrent"].is_null());
     }
 
     #[test]

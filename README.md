@@ -49,6 +49,11 @@ Launch `biotorrent` (or `cargo run --release`):
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
+You can also drag an HTTP, HTTPS or magnet link into the window. A drop overlay shows where to release it. Drop one file or link at a time. Unsupported files produce an error message. Torrent drops accept up to 8 MiB of metadata, and links accept up to 16 KiB of UTF-8 text. Press Escape to cancel a file read or an unconfirmed preview.
+
+Dropped torrent metadata is copied into the application data directory before previewing. Confirming retains that copy for the queued task, so moving the original file does not invalidate its source. Canceling removes the unconfirmed copy. A web link ending in `.torrent` remains an HTTP download.
+Metadata left by a crashed preview or a removed task is reclaimed on the next accepted torrent drop. Saved task sources are preserved.
+
 You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
 
 ### Opening files and links from another app

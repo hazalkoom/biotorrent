@@ -32,9 +32,11 @@ The [#65 review rules](../AGENTS.md#required-regression-coverage) require lifecy
 | Open issue | Remaining work |
 | --- | --- |
 | #66 | Native-window activation, installed browser and file-association behavior, and full desktop lifecycle gates beyond the headless controller |
-| #63 and #66 | Managed torrent metadata after source deletion, resolved magnet file lists and verified-piece restart behavior |
+| #63 and #66 | Managed metadata for other torrent entry points, resolved magnet file lists and verified-piece restart behavior |
 
 These gaps remain tracked by #63 and #66. The #61 tests establish the controller and process behavior described above. They do not establish native-window activation or payload resume after deleting external torrent metadata.
+
+The #62 drop tests add managed metadata for HTML5 file drops and local file-URI drops. Both routes retain the selected file across separate desktop processes after removal of the original external file, while a compiled native host uses the active profile. DOM tests cover failures, cancellation, duplicate representations and preserved controls across full and compact updates. Import cleanup tests distinguish referenced files from orphans and leave unrelated entries and symlinks untouched. These checks do not establish verified-piece payload resume or native compositor delivery.
 
 ## Measurement limits
 
