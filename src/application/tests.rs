@@ -910,11 +910,9 @@ fn local_file_cleaner_covers_error_and_missing_artifact_paths() {
     use crate::test_support::TestDir;
 
     let dir = TestDir::new("cleaner-errors");
-    let regular_file = dir.join("regular.bin");
-    std::fs::write(&regular_file, b"abc").expect("write regular file");
 
-    let err = LocalFileCleaner::file_identity(&regular_file.join("child"), 0)
-        .expect_err("non-directory parent must return inspect error");
+    let err = LocalFileCleaner::file_identity(&dir.join("bad\0name"), 0)
+        .expect_err("path with interior NUL must return inspect error");
     assert!(
         err.contains("Cannot inspect HTTP output"),
         "unexpected error: {err}"
