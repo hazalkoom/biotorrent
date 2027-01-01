@@ -1,4 +1,10 @@
-# Desktop handoff dependency notice
+# Third-party dependency notices
+
+## librqbit 9.1.0
+
+BioTorrent uses the local `librqbit` 9.1.0 registry source in [vendor/librqbit](vendor/librqbit), attributed to Igor Katson and contributors under Apache-2.0. The root Cargo patch adds an in-process verified-piece bitmap input, validates its shape and sampled checksums, consumes it once and preserves pause intent during initialization. Error retries use regular verification. The package dependency versions and feature definitions retain their upstream bytes. Automatic engine session restoration remains disabled.
+
+The [patch notes](vendor/librqbit/BIOTORRENT_PATCH.md) describe the three changed upstream source files. [UPSTREAM_PROVENANCE.json](vendor/librqbit/UPSTREAM_PROVENANCE.json) records the registry archive, exact upstream commit and original file hashes. The vendor directory includes the [upstream copyright and license notice](vendor/librqbit/LICENSE) and the [complete Apache-2.0 license](vendor/librqbit/LICENSE-APACHE). The registry package contained no NOTICE file.
 
 ## [getrandom 0.4.4](https://docs.rs/getrandom/0.4.4/getrandom/)
 

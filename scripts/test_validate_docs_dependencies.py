@@ -38,6 +38,28 @@ class DependencyDocsTests(unittest.TestCase):
             self.assertIn("Broken local link:", failures[0])
             self.assertIn("missing.md", failures[0])
 
+    def test_upstream_vendor_markdown_is_skipped_before_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            md = root / "vendor/librqbit/README.md"
+            md.parent.mkdir(parents=True)
+            md.write_bytes(b"\xff")
+            failures: list[str] = []
+            self.assertEqual(validate_docs.validate_markdown_file(md, root, failures), 0)
+            self.assertEqual(failures, [])
+
+    def test_local_patch_notes_keep_their_link_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            md = root / "vendor/librqbit/BIOTORRENT_PATCH.md"
+            md.parent.mkdir(parents=True)
+            (md.parent / "LICENSE").touch()
+            md.write_text("[License](LICENSE) [Missing](missing.md)", encoding="utf-8")
+            failures: list[str] = []
+            self.assertEqual(validate_docs.validate_markdown_file(md, root, failures), 2)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("BIOTORRENT_PATCH.md -> missing.md", failures[0])
+
 
 if __name__ == "__main__":
     unittest.main()

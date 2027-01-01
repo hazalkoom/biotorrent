@@ -29,6 +29,7 @@ REQUIRED = [
     "docs/RESEARCH_SOURCES.md",
 ]
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
+LOCAL_VENDOR_DOCS = {Path("vendor/librqbit/BIOTORRENT_PATCH.md")}
 
 
 def strip_code_fences(text: str) -> str:
@@ -36,8 +37,11 @@ def strip_code_fences(text: str) -> str:
 
 
 def validate_markdown_file(md: Path, root: Path, failures: list[str]) -> int:
-    # Installed packages can reference files that exist only in their upstream repositories.
-    if "node_modules" in md.relative_to(root).parts:
+    # Upstream package docs can link to files omitted from the published package.
+    relative = md.relative_to(root)
+    if "node_modules" in relative.parts or (
+        relative.parts[0] == "vendor" and relative not in LOCAL_VENDOR_DOCS
+    ):
         return 0
     checked = 0
     resolved_root = root.resolve()

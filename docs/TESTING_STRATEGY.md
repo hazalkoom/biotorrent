@@ -121,7 +121,7 @@ CI runs workspace unit, integration and documentation tests on Linux, Windows an
 
 The [handoff tests](../tests/cli_smoke/handoff.rs) run compiled secondary processes against a headless desktop controller using the same profile. They check that links appear in the live queue, a local file opens a preview, active rows avoid recovery and a loopback HTTP transfer finishes across a browser submission. Run `cargo test --locked --test cli_smoke --test os_integration` to cover handoff and handler registration. Native smoke tests still need to check window activation, file associations, autostart and the installed browser extension on each platform that supports them.
 
-The same native host stays alive across desktop startup and shutdown in the lifecycle suite. A confirmed local torrent remains queued across shutdown and restart after its external source is deleted. The test checks the saved task and selected file indices. Actual payload recovery from managed metadata belongs to #63. Adapter tests cover malformed frames, capability and greeting mismatches, lost replies, listener cancellation and the single outstanding request limit.
+The same native host stays alive across desktop startup and shutdown in the lifecycle suite. A confirmed local torrent remains queued across shutdown and restart after its external source is deleted. The test checks the saved task and selected file indices. The [torrent restart tests](../tests/cli_smoke/torrent_resume.rs) also keep the desktop active while a compiled native host uses the same profile, then delete the original metainfo before starting a fresh desktop. Synthetic partial payload cases cover checkpoint reuse and regular verification after modification or truncation, preserving the selected file and leaving the skipped file absent. Handoff adapter tests cover malformed frames, capability and greeting mismatches, lost replies, listener cancellation and the single outstanding request limit.
 
 The existing WebView job runs every discovered JavaScript test module once with Node's V8 coverage enabled. The harness gives the actual bundled frontend its source filename through jsdom's VM context. This keeps coverage attributed to `assets/ui/app.js`. Browser-extension tests execute the unchanged background script with synthetic Chromium and Firefox APIs. They cover menu registration, explicit user actions, rejected schemes and callback, promise and synchronous transport failures.
 
@@ -152,9 +152,30 @@ The [December 30 coverage audit](TEST_COVERAGE_AUDIT.md) records the added cases
 
 Install the locked development-only DOM packages with `npm --prefix tests/ui ci --ignore-scripts` and run `npm --prefix tests/ui test`. The node:test suite executes the embedded frontend against jsdom with external resource loading disabled. Repeated full snapshots and compact progress patches exercise drafts, focus, cursor selection, file scrolling, stable controls, proxy saves, listener transitions and one-shot clipboard behavior. The tests use synthetic data and close each window after execution. A single suite entry discovers test modules and loads shared DOM dependencies once, avoiding repeated startup on slow filesystems while preserving the 15-second timeout. Custom speed validation uses the same DOM harness for both download and upload commands, retaining the 40 input/command cases introduced in #96. jsdom does not verify native WebView layout, OS focus behavior or real network transfers.
 
+The [progress tests](../tests/ui/progress.test.mjs) cover a magnet's empty inspector becoming a resolved name, size and file list, then restored choices across all seven transfer statuses. They exercise verification error snapshots and alternate full snapshots with compact file updates on the simulated 200 ms cadence while preserving the add draft, pending preview choices, focus and scroll positions. Sanitization and SQLite persistence are represented by controller snapshots in these DOM cases and need their separate Rust coverage.
+
 Rust tests in `ui::gui::live_updates` compare compact metrics with full snapshots, coalesce sparse file samples, exercise terminal and visibility changes, and force delivery failure and recovery. The baseline retains scalar metadata and a single replaced progress vector per sampled torrent during a drain. Local checks run one build job with 4 GiB RAM, 256 MiB swap and 96 tasks. The DOM and script checks run with 1 GiB RAM, no swap and 64 tasks. These are local investigation limits, not application requirements.
 
 Linux and Windows native smoke tests must still check focus, menus, file scrolling, clipboard handling and graphics during a local synthetic transfer.
+
+### Torrent import and resume regressions
+
+The controller import tests exercise shared background preparation for dropped, pasted and opened files, confirmation failures with retained choices, cancellation and SQLite restart with owned metadata. The [checkpoint unit tests](../src/adapters/torrent/resume.rs) cover identity, layout, selection and bounds validation. The [adapter tests](../tests/torrent_adapter.rs) cover clean pause and consumption, missing, modified, truncated and enlarged payloads, malformed checkpoints, failed invalidation and failed payload initialization. Storage recovery tests check that a prior payload write failure prevents checkpoint publication and that resume and duplicate add reconstruct the stale engine tracker before full verification. All fixtures are generated locally.
+
+Run the focused suites from the repository root.
+
+```bash
+cargo test --locked --lib durable_drop_confirmation -- --test-threads=1
+cargo test --locked --lib adapters::torrent::resume::tests -- --test-threads=1
+cargo test --locked --test torrent_adapter checkpoint -- --test-threads=1
+cargo test --locked --test cli_smoke torrent_resume:: -- --test-threads=1
+node tests/ui/progress.test.mjs
+bash scripts/dev.sh engine
+```
+
+The `engine` command checks provenance, runs `rustfmt --check` on the three changed upstream source files and executes the focused `verified_piece_resume_tests` with `rust-tls,disable-upload`. The `test` and `all` commands and the CI platform quality jobs invoke these checks too. The engine tests use the preserved `vendor/librqbit/Cargo.lock` with `--locked`. This separate development test graph can resolve different transitive versions from the application's root `Cargo.lock`, so application integration tests remain necessary.
+
+The local engine tests cover bitmap shape, sampled checksum mismatch, read errors and prior-error retries. Deterministic barriers exercise Pause during sampled reads, interrupted fallback consuming supplied bits once and initialization result publication. The [patch notes](../vendor/librqbit/BIOTORRENT_PATCH.md) describe the changes and attribution. These commands and coverage descriptions do not record a passing result for the current implementation. Final verification remains pending. Platform smoke tests still need to exercise native WebView delivery and filesystem identity handling.
 
 ### Runtime benchmark budgets
 

@@ -36,9 +36,19 @@ Security: URLs can contain credentials or signed query parameters. Restrict acce
 
 ### `torrent_selections`
 
-[Migration 0008](../migrations/0008_torrent_metadata.sql) extends the existing selection row with two nullable columns. New desktop file imports use `downloads.source_url` for the managed file path and `metadata_identity` for its file identity, size and modification time. Tasks from earlier versions retain their original paths with no ownership claim. The task, add event, initial selection and identity commit together.
+[Migration 0008](../migrations/0008_torrent_metadata.sql) extends the existing selection row with two nullable columns. New desktop file imports use `downloads.source_url` for the managed `torrents/<task-id>.torrent` path and `metadata_identity` for its file identity, size and modification time. A background worker writes and syncs the preview bytes before the task, add event, initial selection and identity commit together. Write or transaction failures keep the preview choices available for retry. Tasks from earlier versions retain their original paths with no ownership claim.
 
 Resolved magnets store a JSON array of sanitized display paths and byte lengths in `magnet_files`, ordered by file index. The listing, initial `selected_indices`, resolved title and selected byte count commit together. Later file edits update `selected_indices` without replacing the listing or ownership data. Removing the task cascades to the selection row.
+
+The saved magnet listing supports offline display and selection restoration. Resume still obtains protocol metadata from peers. The worker waits for a successful metadata transaction acknowledgment before publishing progress or completion.
+
+### Torrent resume checkpoint files
+
+Verified-piece recovery uses disposable `torrent-resume/<task-id>.json` files under the profile, separate from SQLite. Each file is bounded to 8 MiB and 16,384 file entries. It binds verified piece bits to the task, info hash, canonical output directory, metainfo, selection, layout and selected payload file identities. A successful clean pause syncs selected files before saving a checkpoint. Loading consumes and durably invalidates it before payload storage initializes. Resume, selection edits and task removal also invalidate it. Missing or invalid checkpoint data uses regular engine verification, while checkpoint I/O errors stop the operation and surface an error.
+
+Payload write failures prevent checkpoint publication. The next retry reconstructs the engine handle and storage and verifies existing files using the saved metadata and selection. SQLite progress counters do not authorize reuse of verified piece bits.
+
+The database and filesystem do not share one atomic transaction. Abrupt process death after durable metainfo is written and before its ownership record commits can leave a `torrents/<task-id>.torrent` orphan. The temporary preview sweep only covers generated files under `torrent-imports`. A later task removal cleans up metadata only when the saved ownership identity matches.
 
 ### `torrents`
 

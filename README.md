@@ -49,14 +49,16 @@ Launch `biotorrent` (or `cargo run --release`):
 - **Magnet link:** Select **Torrent**, paste `magnet:?xt=urn:btih:...`, and click **Add**.
 - **`.torrent` file:** Drag and drop a `.torrent` file onto the window (or paste its path with **Torrent** selected). The **Add Torrent — Select Files** modal displays the real torrent name and lets you choose exactly which files to download.
 
-You can also drag an HTTP, HTTPS or magnet link into the window. A drop overlay shows where to release it. Drop one file or link at a time. Unsupported files produce an error message. Torrent drops accept up to 8 MiB of metadata, and links accept up to 16 KiB of UTF-8 text. Press Escape to cancel a file read or an unconfirmed preview.
+You can also drag an HTTP, HTTPS or magnet link into the window. A drop overlay shows where to release it. Drop one file or link at a time. Unsupported files produce an error message. All local torrent imports accept up to 8 MiB of metadata, and dropped links accept up to 16 KiB of UTF-8 text. Press Escape to cancel a file read or an unconfirmed preview.
 
-Dropped torrent metadata is copied into the application data directory before previewing. Confirming retains that copy for the queued task, so moving the original file does not invalidate its source. Canceling removes the unconfirmed copy. A web link ending in `.torrent` remains an HTTP download.
-Metadata left by a crashed preview or a removed task is reclaimed on the next accepted torrent drop. Saved task sources are preserved.
+Dropped, pasted and opened local torrent files share one background import flow. BioTorrent stages the metadata before showing the file picker. Confirmation saves the original preview bytes in `torrents/<task-id>.torrent` under the application data directory, then commits the task and file choices together. You can then move or delete the original. A failed save restores the preview and your choices for retry. Older tasks still use their original file.
 
-After you confirm a new `.torrent` import, BioTorrent saves a copy in the `torrents` folder under its application data directory. You can then move or delete the original. Imports are limited to 16 MiB of metadata. Older tasks still use the original file.
+Canceling removes the unconfirmed copy. The next accepted import reclaims abandoned preview files while preserving saved task sources. A web link ending in `.torrent` remains an HTTP download.
 
 For a magnet link, the inspector shows the torrent name, size and file list once metadata resolves. BioTorrent saves the list and your file choices across restarts. If saving fails, fix the storage problem and choose **Resume** to retry. Resuming a magnet after a restart still requires peers to provide the metadata.
+
+After a clean pause, BioTorrent can reuse a verified-piece checkpoint on the next start. It checks the selected files and samples piece checksums before reuse. Missing or changed files, invalid checkpoints and interrupted runs use regular piece verification. Torrents whose checkpoints exceed the size or file-count bounds also use regular verification.
+After a payload write failure, Resume rebuilds the torrent's engine state and verifies the existing files before transferring again.
 
 You can pause and resume a torrent while BioTorrent verifies existing files. To change the selected files, resume the torrent if paused and wait for verification to finish. Until then, BioTorrent keeps your saved choices.
 
@@ -135,6 +137,9 @@ npm --prefix tests/ui ci --ignore-scripts
 
 # Run the WebView DOM tests alone
 bash scripts/dev.sh ui
+
+# Check the local engine patch, its formatting and focused resume tests
+bash scripts/dev.sh engine
 
 # Run formatting, Clippy, cargo check, Rust and UI tests, rustdoc, static checks, benchmark budgets and link validation
 bash scripts/dev.sh all

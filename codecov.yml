@@ -11,3 +11,7 @@ coverage:
 comment:
   layout: "diff, files"
   behavior: default
+
+# The vendored engine has a separate focused test gate and preserved provenance.
+ignore:
+  - "vendor/**/*"

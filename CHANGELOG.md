@@ -4,6 +4,10 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+- Retain confirmed torrent metadata in the application profile so new imports survive moving or deleting the original file. Drops, pasted paths and opened files share bounded background preparation and retryable confirmation.
+- Save resolved magnet names, sizes, file lists and selected files across restarts. A failed metadata save stops the worker and preserves Resume as a retry. Restarted magnets still obtain their metadata from peers.
+- Reuse bounded verified-piece checkpoints after a clean torrent pause, with file identity checks, sampled checksums and regular verification when reuse is unavailable or invalid. Keep skipped files absent during recovery.
+- Preserve Pause during checkpoint validation and rebuild torrent verification state after a payload write failure before resuming.
 - Accept dropped torrent files and HTTP, HTTPS and magnet links through a single desktop drop path, with visible feedback, bounded background imports and cancellation.
 - Reuse the desktop window for opened files, links and browser submissions, and keep auxiliary processes from recovering active downloads.
 - Use consistent BioTorrent file-association names and preserve customized legacy launchers during updates.

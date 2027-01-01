@@ -27,8 +27,13 @@ cargo() {
         'nextest run') return "${NEXTEST:-0}" ;;
         'test --doc') return "${DOCTEST:-0}" ;;
         'test --workspace') return "${FALLBACK:-0}" ;;
+        'test --manifest-path') return "${ENGINE:-0}" ;;
         'bench --bench') return "${BENCH:-0}" ;;
     esac
+}
+rustfmt() {
+    echo "rustfmt $*" >&2
+    return "${ENGINE_FMT:-0}"
 }
 npm() {
     echo "npm $*" >&2
@@ -36,6 +41,9 @@ npm() {
 }
 python3() {
     echo "python3 $*" >&2
+    if [[ "$1" == scripts/test_librqbit_patch.py ]]; then
+        return "${PATCH:-0}"
+    fi
     case "${2:-}" in
         ui) return "${UI:-0}" ;;
         static) return "${STATIC:-0}" ;;
@@ -112,6 +120,46 @@ class DevScriptTests(unittest.TestCase):
         self.assertNotIn("cargo nextest run", log)
         self.assertNotIn("cargo test --doc", log)
         self.run_dev("test", 19, PROBE="1", FALLBACK="19")
+
+    def test_engine_check_uses_preserved_lock_and_application_features(self):
+        log = self.run_dev("engine", 0)
+        self.assertIn("python3 scripts/test_librqbit_patch.py", log)
+        self.assertIn(
+            "cargo test --manifest-path vendor/librqbit/Cargo.toml --locked "
+            "--no-default-features --features rust-tls,disable-upload --lib "
+            "verified_piece_resume_tests -- --test-threads=1", log,
+        )
+        self.assertNotIn("cargo test --workspace", log)
+        self.assertNotIn("cargo nextest", log)
+        self.assertEqual(log.count("rustfmt --check --edition 2024"), 3)
+
+    def test_engine_checks_run_after_both_workspace_test_runners(self):
+        for statuses in ({}, {"PROBE": "1"}):
+            with self.subTest(statuses=statuses):
+                log = self.run_dev("test", 0, **statuses)
+                self.assertEqual(log.count("python3 scripts/test_librqbit_patch.py"), 1)
+                self.assertEqual(log.count("cargo test --manifest-path"), 1)
+
+    def test_engine_provenance_failure_stops_before_engine_tests(self):
+        for command in ("engine", "test", "all"):
+            with self.subTest(command=command):
+                log = self.run_dev(command, 27, PATCH="27")
+                self.assertNotIn("cargo test --manifest-path", log)
+                self.assertNotIn("rustfmt", log)
+                self.assertNotIn("npm", log)
+
+    def test_engine_format_failure_stops_before_engine_tests(self):
+        log = self.run_dev("engine", 29, ENGINE_FMT="29")
+        self.assertEqual(log.count("rustfmt --check"), 1)
+        self.assertNotIn("cargo test --manifest-path", log)
+
+    def test_engine_test_failure_stops_before_later_checks(self):
+        for command in ("engine", "test", "all"):
+            with self.subTest(command=command):
+                log = self.run_dev(command, 28, ENGINE="28")
+                self.assertIn("python3 scripts/test_librqbit_patch.py", log)
+                self.assertNotIn("npm", log)
+                self.assertNotIn("cargo doc", log)
 
     def test_static_failure_stops_before_benchmarks(self):
         log = self.run_dev("budgets", 20, STATIC="20")

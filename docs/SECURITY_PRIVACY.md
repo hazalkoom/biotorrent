@@ -38,8 +38,11 @@ Out of scope for MVP: defending against a fully compromised local OS/user accoun
 
 ## 4. Torrent safety
 
-- A confirmed desktop import saves up to 16 MiB of raw metainfo in `torrents/<task-id>.torrent` next to the database. This copy may contain tracker passkeys. Treat it as private and exclude it from diagnostic exports. On Unix, BioTorrent creates the directory with mode `0700` and files with mode `0600`.
-- Metadata cleanup derives the filename from the task ID. It skips links, replaced or modified files and tasks without an ownership record. File identity checks are best effort because timestamps can have limited resolution and inspection and deletion are separate operations. A crash between writing the copy and saving the task can leave an orphaned file.
+- All local torrent imports and direct metadata inspection share an 8 MiB raw metainfo limit. Confirmation writes and syncs `torrents/<task-id>.torrent` next to the database on a background worker before committing the task, selection and ownership record. This copy may contain tracker passkeys. Treat it as private and exclude it from diagnostic exports. On Unix, BioTorrent creates the directory with mode `0700` and files with mode `0600`.
+- Metadata cleanup derives the filename from the task ID. It skips links, replaced or modified files and tasks without an ownership record. File identity checks are best effort because timestamps can have limited resolution and inspection and deletion are separate operations. Abrupt process death between writing the copy and committing ownership can leave an orphaned file. The next-import sweep only reclaims temporary preview files in `torrent-imports`, so it does not remove that durable orphan.
+- Verified-piece checkpoints under `torrent-resume` are bounded to 8 MiB and 16,384 file entries. The adapter validates task identity, metainfo, output path, selection and selected regular-file identities before passing piece bits to the engine. It truncates and syncs a consumed checkpoint before payload initialization and refuses startup if invalidation fails. Selection changes and removal invalidate it too.
+- The engine validates bitmap shape and sampled piece checksums, falling back to full verification on a mismatch or read error. Unsampled pieces rely on file lengths, timestamps and Unix device/inode identities where available. These checks provide best-effort recovery and do not establish the integrity of every file. Pieces touching skipped non-padding files are excluded because their boundary bytes only existed in memory.
+- Supplied verified bits are consumed once. Interrupted fallback checks cannot retry rejected bits, and sampled validation and result publication preserve a concurrent Pause request. A payload write failure invalidates checkpoint evidence and forces engine and storage reconstruction with full verification on retry.
 - Validate metadata size/depth/file count before allocating large structures where the engine permits.
 - Verify that the chosen engine enforces safe relative paths; add our own post-validation boundary if needed.
 - Bound peer connections, pending tasks, piece buffers and telemetry.
@@ -91,12 +94,13 @@ Sensitive data may include magnet links, tracker passkeys, signed URLs, proxy cr
 
 Desktop drops use the same validated application flow as opened links. The frontend submits one representation of a drop and prevents WebView navigation. Unsupported schemes, remote file hosts, malformed file URIs and multiple inputs are rejected. HTTP(S) and magnet links retain the existing queue and network policy.
 
-Torrent metadata is bounded to 8 MiB before reading, after reading and during IPC byte deserialization. Text input is bounded to 16 KiB, with an additional encoded IPC-body limit. Imports run one at a time on a background worker. Managed filenames are random, use exclusive creation and ignore untrusted filenames. Unix imports use private directory and file permissions. Confirmation retains a managed metadata source for the task. Cancellation and disconnected previews remove their staged file.
+Torrent metadata is bounded to 8 MiB before reading, after reading and during IPC byte deserialization. Text input is bounded to 16 KiB, with an additional encoded IPC-body limit. Imports run one at a time on a background worker. Temporary preview filenames are random, use exclusive creation and ignore untrusted filenames. Unix imports use private directory and file permissions. Confirmation prepares the separate durable task copy from the retained preview bytes. Cancellation, disconnected previews and failed commits clean up unowned copies when possible.
 
 Drop errors use fixed messages and never echo input URLs, filenames or parser payloads into diagnostics. The user still sees the parsed torrent's name and file list in the explicit preview. No new network request occurs for file inspection.
 
 ## 8. Dependency and build security
 
+- The local `librqbit` 9.1.0 Cargo patch adds an in-process verified-piece input and engine validation without enabling automatic session restoration. Preserve its upstream attribution, Apache-2.0 license and recorded provenance when updating it. The [patch notes](../vendor/librqbit/BIOTORRENT_PATCH.md) and [source audit](../scripts/test_librqbit_patch.py) describe the bounded changes.
 - Commit `Cargo.lock` for the desktop application.
 - Run `cargo audit` and `cargo deny` in CI.
 - Use Dependabot or equivalent for Cargo and GitHub Actions updates; review each update rather than auto-merging blindly.

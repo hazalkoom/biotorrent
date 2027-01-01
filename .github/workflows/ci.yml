@@ -90,6 +90,10 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --workspace --locked
 
+      - name: Verify vendored engine source and resume unit tests
+        shell: bash
+        run: bash scripts/dev.sh engine
+
       - name: Smoke-test native messaging host and manifest
         if: runner.os == 'Linux'
         run: |
@@ -121,7 +125,7 @@ jobs:
           {
             echo "### Quality & Tests (${{ matrix.os }})"
             echo "- Status: **${{ job.status }}**"
-            echo "- Formatting, Strict Clippy, Workspace/Doc Tests, Rustdoc, Summary, Docs Validation"
+            echo "- Formatting, Strict Clippy, Workspace/Doc Tests, Engine Patch Tests, Rustdoc, Summary, Docs Validation"
           } >> "$GITHUB_STEP_SUMMARY"
 
   security-audit:
@@ -189,12 +193,12 @@ jobs:
 
       - name: Generate coverage report
         run: |
-          cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+          cargo llvm-cov --workspace --locked --ignore-filename-regex '(^|/)vendor/' --lcov --output-path lcov.info
           python3 scripts/check_coverage.py lcov.info --minimum-percent 50
           {
             echo "### Test Coverage Summary"
             echo '```'
-            cargo llvm-cov report --summary-only
+            cargo llvm-cov report --ignore-filename-regex '(^|/)vendor/' --summary-only
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -54,7 +54,8 @@ Usage: scripts/dev.sh <command>
 Commands:
   fmt       Check formatting
   lint      Run Clippy with warnings denied
-  test      Run tests (nextest if installed, otherwise cargo test)
+  test      Run workspace tests and patched engine regressions
+  engine    Verify the vendored source and run its focused unit tests
   ui        Run WebView DOM tests
   bench     Run core benchmarks and enforce all ns/op ceilings
   budgets   Check Rust architecture and DOM test files, then run bench
@@ -89,10 +90,29 @@ require_subcommand() {
 run_tests() {
     if cargo nextest --version >/dev/null 2>&1; then
         cargo nextest run --workspace || return "$?"
-        cargo test --doc --workspace
+        cargo test --doc --workspace || return "$?"
     else
-        cargo test --workspace
+        cargo test --workspace || return "$?"
     fi
+    run_engine_tests
+}
+
+run_engine_tests() {
+    run_step "Vendored engine provenance" python3 scripts/test_librqbit_patch.py || return "$?"
+    local source
+    for source in vendor/librqbit/src/session.rs \
+        vendor/librqbit/src/torrent_state/initializing.rs \
+        vendor/librqbit/src/torrent_state/mod.rs; do
+        # Standard input checks this file alone without reformatting upstream modules.
+        run_step "Formatting $source" rustfmt --check --edition 2024 \
+            --config-path "$ROOT/rustfmt.toml" < "$source" || return "$?"
+    done
+    # Dependency unit tests are outside --workspace. Preserve the upstream lock
+    # and application feature set while sharing compiled artifacts where possible.
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}" run_step "Verified-piece resume regressions" \
+        cargo test --manifest-path vendor/librqbit/Cargo.toml --locked \
+        --no-default-features --features rust-tls,disable-upload --lib \
+        verified_piece_resume_tests -- --test-threads=1
 }
 
 run_ui_tests() {
@@ -130,6 +150,10 @@ case "$cmd" in
     test)
         need_cargo
         run_step "Workspace & doc tests" run_tests
+        ;;
+    engine)
+        need_cargo
+        run_engine_tests
         ;;
     ui)
         run_ui_tests
