@@ -33,7 +33,7 @@ fn desktop_app(
         save_dir: Some(profile.root.to_string_lossy().into_owned()),
         ..UiPreferences::default()
     }));
-    DesktopApp::new(service)
+    DesktopApp::new(service).with_data_dir(profile.profile.clone())
 }
 
 struct SecondaryProcesses<'a> {

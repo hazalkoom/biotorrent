@@ -24,7 +24,9 @@ use crate::domain::network::{
 };
 use crate::domain::quota::{QueuePolicy, QuotaPolicy, QuotaTracker};
 use crate::domain::schedule::{LocalTime, ScheduleAction, ScheduleRule, SeedingPolicy};
-use crate::domain::{Download, DownloadId, DownloadKind, DownloadStatus, Priority};
+use crate::domain::{
+    Download, DownloadId, DownloadKind, DownloadStatus, Priority, TorrentFileEntry,
+};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../../../migrations/0002_quota_usage.sql");
@@ -33,6 +35,7 @@ const MIGRATION_0004: &str = include_str!("../../../migrations/0004_torrent_sele
 const MIGRATION_0005: &str = include_str!("../../../migrations/0005_redact_secrets.sql");
 const MIGRATION_0006: &str = include_str!("../../../migrations/0006_download_id_sequence.sql");
 const MIGRATION_0007: &str = include_str!("../../../migrations/0007_http_output.sql");
+const MIGRATION_0008: &str = include_str!("../../../migrations/0008_torrent_metadata.sql");
 
 /// Ordered migration list; `version` is the row written to `schema_migrations`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -43,6 +46,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, MIGRATION_0005),
     (6, MIGRATION_0006),
     (7, MIGRATION_0007),
+    (8, MIGRATION_0008),
 ];
 
 enum OpenMode {
@@ -476,7 +480,8 @@ impl DownloadStore for SqliteStore {
                  SET status = ?1, priority = ?2, bytes_done = ?3, bytes_total = ?4,
                      last_error = ?5, updated_at = ?6, http_output = ?7, http_file_identity = ?8,
                      etag = CASE WHEN ?9 THEN NULL ELSE etag END,
-                     last_modified = CASE WHEN ?9 THEN NULL ELSE last_modified END
+                     last_modified = CASE WHEN ?9 THEN NULL ELSE last_modified END,
+                     name = ?12
                  WHERE id = ?10
                    AND (kind != 'Http'
                         OR (status != 'Completed' AND http_output IS ?11 AND http_file_identity IS NULL)
@@ -494,6 +499,7 @@ impl DownloadStore for SqliteStore {
                     i64::from(clear_validators),
                     dl.id().as_u64() as i64,
                     http_output_text(original_output)?,
+                    dl.name(),
                 ],
             )
             .map_err(|err| format!("failed to persist download {}: {err}", id.as_u64()))?;
@@ -620,6 +626,98 @@ impl DownloadStore for SqliteStore {
                     )
                 }),
             None => Ok(None),
+        }
+    }
+
+    fn save_torrent_files(
+        &mut self,
+        id: DownloadId,
+        files: &[TorrentFileEntry],
+    ) -> Result<(), String> {
+        let id_i64 = id.as_u64() as i64;
+        let tx = self.conn.transaction().map_err(|err| {
+            format!("failed to start transaction for torrent files of download {id}: {err}")
+        })?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM downloads WHERE id = ?1 AND kind = 'Torrent'",
+                params![id_i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| format!("failed to verify torrent download {id}: {err}"))?;
+        if exists.is_none() {
+            return Err(format!("cannot save torrent files: unknown torrent {id}"));
+        }
+        tx.execute(
+            "DELETE FROM torrent_files WHERE download_id = ?1",
+            params![id_i64],
+        )
+        .map_err(|err| format!("failed to clear torrent files for download {id}: {err}"))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO torrent_files (download_id, file_index, relative_path, length_bytes)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(|err| format!("failed to prepare torrent files insert: {err}"))?;
+            for entry in files {
+                let file_index = i64::try_from(entry.index)
+                    .map_err(|_| format!("torrent file index {} exceeds i64", entry.index))?;
+                let length_bytes = i64::try_from(entry.length_bytes).map_err(|_| {
+                    format!("torrent file length {} exceeds i64", entry.length_bytes)
+                })?;
+                stmt.execute(params![
+                    id_i64,
+                    file_index,
+                    &entry.relative_path,
+                    length_bytes
+                ])
+                .map_err(|err| {
+                    format!("failed to insert torrent file entry for download {id}: {err}")
+                })?;
+            }
+        }
+        tx.commit()
+            .map_err(|err| format!("failed to commit torrent files for download {id}: {err}"))?;
+        Ok(())
+    }
+
+    fn load_torrent_files(&self, id: DownloadId) -> Result<Option<Vec<TorrentFileEntry>>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT file_index, relative_path, length_bytes
+                 FROM torrent_files
+                 WHERE download_id = ?1
+                 ORDER BY file_index ASC",
+            )
+            .map_err(|err| {
+                format!("failed to prepare torrent files query for download {id}: {err}")
+            })?;
+        let rows = stmt
+            .query_map(params![id.as_u64() as i64], |row| {
+                let index_raw: i64 = row.get(0)?;
+                let relative_path: String = row.get(1)?;
+                let length_raw: i64 = row.get(2)?;
+                Ok(TorrentFileEntry {
+                    index: index_raw.max(0) as usize,
+                    relative_path,
+                    length_bytes: length_raw.max(0) as u64,
+                    selected: true,
+                })
+            })
+            .map_err(|err| format!("failed to load torrent files for download {id}: {err}"))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(
+                row.map_err(|err| format!("corrupt torrent file row for download {id}: {err}"))?,
+            );
+        }
+        if entries.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(entries))
         }
     }
 

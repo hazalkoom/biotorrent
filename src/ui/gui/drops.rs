@@ -178,6 +178,57 @@ fn is_managed_import_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
 }
 
+/// Returns `true` when `path` is a managed import file directly inside `<profile>/torrent-imports`.
+pub(super) fn is_managed_import_path(profile: &Path, path: &Path) -> bool {
+    let managed_dir = profile.join("torrent-imports");
+    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    if !is_managed_import_name(name) {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == managed_dir.as_path() {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(parent),
+        std::fs::canonicalize(&managed_dir),
+    ) {
+        (Ok(p), Ok(m)) => p == m,
+        _ => false,
+    }
+}
+
+/// Copies an external `.torrent` file into `<profile>/torrent-imports/<random>.torrent`
+/// so moving or deleting the user's original file never breaks restarts or Inspector trees.
+pub(super) fn copy_external_torrent_to_managed(
+    profile: &Path,
+    source_path: &Path,
+) -> Result<PathBuf, String> {
+    let (managed_path, _metadata) =
+        stage_import(profile, ImportRequest::Path(source_path.to_path_buf()))
+            .map_err(|reason| reason.message().to_owned())?;
+    Ok(managed_path)
+}
+
+/// Removes a managed `.torrent` import copy when no task still references it.
+///
+/// Never follows symlinks and never deletes external user `.torrent` files.
+pub(super) fn remove_managed_import_if_unused(profile: &Path, path: &Path, still_referenced: bool) {
+    if still_referenced || !is_managed_import_path(profile, path) {
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.is_file()
+        && let Err(message) = discard_import(path)
+    {
+        eprintln!("{message}");
+    }
+}
+
 fn retain_import_source(retained: &mut HashSet<String>, source: &Path) {
     if let Some(name) = source.file_name().and_then(|name| name.to_str())
         && is_managed_import_name(name)

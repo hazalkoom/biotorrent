@@ -44,11 +44,9 @@ Do not log or casually export magnet URIs or tracker URLs; some can embed passke
 
 ### `torrent_files`
 
-One row per file entry in torrent metadata.
+[Migration 0008](../migrations/0008_torrent_metadata.sql) creates `torrent_files` with columns `download_id` (FK to `downloads(id)` with `ON DELETE CASCADE`), `file_index`, `relative_path`, and `length_bytes`, keyed by `(download_id, file_index)`.
 
-Suggested columns: `id`, `download_id` FK, `file_index`, `relative_path`, `length_bytes`, `bytes_done`, `selected`, `priority`, `progress_state`.
-
-Constraints: unique `(download_id, file_index)`. File paths are untrusted metadata and must be validated independently of database constraints.
+This stores resolved torrent file listings (for example after magnet metadata resolves or when an external `.torrent` file is moved/removed) so the Inspector tree restores offline across restarts. Per-file selection flags remain in `torrent_selections` ([migration 0004](../migrations/0004_torrent_selection.sql)). File paths are untrusted metadata and are sanitized independently of database constraints.
 
 ### `torrent_trackers`
 

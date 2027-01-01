@@ -556,6 +556,23 @@ impl Download {
         &self.name
     }
 
+    /// Updates the display name using sanitized input when non-empty and different.
+    ///
+    /// Returns `true` if the stored name changed.
+    pub fn update_name(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let sanitized = sanitize_filename(trimmed);
+        if matches!(sanitized.as_str(), "" | "download" | "download.bin") || self.name == sanitized
+        {
+            return false;
+        }
+        self.name = sanitized;
+        true
+    }
+
     /// Returns whether this is an HTTP or Torrent task.
     pub const fn kind(&self) -> DownloadKind {
         self.kind
@@ -1668,5 +1685,21 @@ mod tests {
         assert_eq!(dl.status(), DownloadStatus::Downloading);
         dl.stop().expect("stop allowed once checking finishes");
         assert_eq!(dl.status(), DownloadStatus::Stopped);
+    }
+
+    #[test]
+    fn download_update_name_sanitizes_and_rejects_empty_default_or_unchanged() {
+        let mut dl = Download::new(DownloadId::new(42), "Initial", DownloadKind::Torrent)
+            .expect("valid download");
+        assert!(!dl.update_name("   "));
+        assert_eq!(dl.name(), "Initial");
+        assert!(!dl.update_name("download"));
+        assert_eq!(dl.name(), "Initial");
+        assert!(!dl.update_name("///"));
+        assert_eq!(dl.name(), "Initial");
+        assert!(dl.update_name("  My/Show: S01  "));
+        let sanitized = dl.name().to_owned();
+        assert_ne!(sanitized, "Initial");
+        assert!(!dl.update_name(&sanitized));
     }
 }
