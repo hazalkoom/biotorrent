@@ -1,8 +1,12 @@
 //! Background WebView delivery excludes unchanged file metadata and static settings.
 
+use serde::Serialize;
+
 use super::*;
 
 use crate::domain::TorrentSizeSummary;
+#[cfg(test)]
+use crate::domain::TransferProgress;
 use crate::ui::bridge::{build_card_summary, file_progress};
 
 #[derive(PartialEq, Eq)]

@@ -1,14 +1,19 @@
 #![cfg(test)]
 
+use std::path::Path;
+
+use jiff::ZonedDateTime;
+
+use super::policies::effective_limits;
 use super::{
-    ALL_WEEKDAYS, AppService, Arc, ControlFlow, DesktopApp, DesktopCommand, DownloadKind,
-    DownloadStatus, DownloadStore, HandoffCommand, Instant, LaunchIntent, LocalTime, Path,
-    RateLimit, SCHEDULE_PAUSE_MESSAGE, ScheduleAction, ScheduleRule, TransferEvent,
-    TransferProgress, UiPreferences, Weekday, ZonedDateTime, effective_limits, schedule_time,
-    watch,
+    AppService, Arc, ControlFlow, DesktopApp, DesktopCommand, DownloadKind, DownloadStatus,
+    DownloadStore, HandoffCommand, Instant, LaunchIntent, RateLimit, SCHEDULE_PAUSE_MESSAGE,
+    ScheduleAction, TransferEvent, UiPreferences, schedule_time, watch,
 };
 use crate::adapters::InMemoryStore;
 use crate::adapters::persistence::SqliteStore;
+use crate::domain::TransferProgress;
+use crate::domain::schedule::{ALL_WEEKDAYS, LocalTime, ScheduleRule, Weekday};
 
 const LIMITED: ScheduleAction = ScheduleAction::Limited {
     download_bps: Some(500_000),
