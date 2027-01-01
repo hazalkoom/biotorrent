@@ -84,6 +84,8 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 
 ## 6. Testing requirements
 
+- **Plain-English issue & enhancement rule:** Every new bug report or enhancement issue must start with a plain-English summary (no technical talk).
+- **Reproduce first (do not assume):** Before fixing any bug or claiming a gap exists in an enhancement, reproduce it first rather than assuming it—preferably both manually and with an automated test whenever practical.
 - **Mandatory regression test for every bug fix:** Write a failing regression test that reproduces the bug *before* or alongside the fix, and verify it passes after the fix. A bug-fix PR is not ready to merge without it.
 - **Minimum test bar for every new feature or behavior:** Do not stop at a single happy-path test. Every new feature/function with non-trivial logic must include:
   - at least **1 happy-path test**;

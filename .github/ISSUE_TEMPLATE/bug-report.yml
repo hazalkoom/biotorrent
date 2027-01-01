@@ -3,6 +3,13 @@ description: Report a reproducible problem
 labels: [bug]
 body:
   - type: textarea
+    id: plain_english
+    attributes:
+      label: Plain-English summary
+      description: Explain the issue in plain English with no technical talk (what is going wrong from a user's point of view).
+    validations:
+      required: true
+  - type: textarea
     id: summary
     attributes:
       label: What happened?
@@ -18,7 +25,8 @@ body:
   - type: textarea
     id: reproduce
     attributes:
-      label: Steps to reproduce
+      label: Steps to reproduce (reproduce first — do not assume)
+      description: Actually reproduce the issue before opening or fixing it. Include both manual steps and an automated test/reproducer when practical.
     validations:
       required: true
   - type: input

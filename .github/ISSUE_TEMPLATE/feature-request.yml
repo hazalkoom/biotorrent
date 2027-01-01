@@ -3,6 +3,13 @@ description: Propose a user-facing or engineering improvement
 labels: [enhancement]
 body:
   - type: textarea
+    id: plain_english
+    attributes:
+      label: Plain-English summary
+      description: Explain this enhancement in plain English with no technical talk (what it changes for a user and why it matters).
+    validations:
+      required: true
+  - type: textarea
     id: problem
     attributes:
       label: Problem / user need
@@ -13,6 +20,13 @@ body:
     id: proposal
     attributes:
       label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction / current behavior verification
+      description: Verify the current behavior or gap first rather than assuming it. Include both manual steps and an automated check when practical.
     validations:
       required: true
   - type: textarea
