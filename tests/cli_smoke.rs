@@ -1,5 +1,6 @@
 //! Headless smoke tests for the compiled CLI with isolated per-process user directories.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,8 @@ use rustorrent::adapters::persistence::SqliteStore;
 use rustorrent::application::DownloadStore;
 use rustorrent::domain::{Download, DownloadKind, DownloadStatus, Priority};
 
+#[path = "cli_smoke/desktop_drop.rs"]
+mod desktop_drop;
 #[path = "cli_smoke/handoff.rs"]
 mod handoff;
 
@@ -53,10 +56,15 @@ impl IsolatedProfile {
     }
 
     fn spawn(&self, arguments: &[&str]) -> CliProcess {
+        self.spawn_executable(OsStr::new(BINARY), arguments)
+    }
+
+    fn spawn_executable(&self, executable: &OsStr, arguments: &[&str]) -> CliProcess {
         let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let stdout_path = self.root.join(format!("stdout-{sequence}"));
-        let stderr_path = self.root.join(format!("stderr-{sequence}"));
-        let mut command = Command::new(BINARY);
+        let pid = std::process::id();
+        let stdout_path = self.root.join(format!("stdout-{pid}-{sequence}"));
+        let stderr_path = self.root.join(format!("stderr-{pid}-{sequence}"));
+        let mut command = Command::new(executable);
         command
             .args(arguments)
             .current_dir(&self.root)
@@ -77,7 +85,7 @@ impl IsolatedProfile {
 
         CliProcess {
             deadline: Instant::now() + PROCESS_TIMEOUT,
-            child: command.spawn().expect("spawn compiled biotorrent"),
+            child: command.spawn().expect("spawn CLI fixture executable"),
             stdout_path,
             stderr_path,
             consumed: 0,

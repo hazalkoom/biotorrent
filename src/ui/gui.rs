@@ -18,7 +18,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
 use tokio::sync::{OnceCell, mpsc, watch};
 use wry::http::{Response, StatusCode, header};
-use wry::{DragDropEvent, WebContext, WebViewBuilder};
+use wry::{WebContext, WebViewBuilder};
 
 use crate::adapters::artwork::{ArtworkCandidate, ArtworkResolver, fallback_svg};
 use crate::adapters::browser::{self, NativeRequest, NativeResponse, PROTOCOL_VERSION};
@@ -53,7 +53,9 @@ use crate::ui::bridge::{
 use crate::ui::reveal_source_url;
 pub use crate::ui::theme::ThemeMode;
 
+mod drops;
 mod live_updates;
+use drops::{DropImport, DropReason};
 use live_updates::{ProgressDelivery, push_state};
 
 const MAX_SPEED_SAMPLES: usize = 40;
@@ -91,7 +93,7 @@ enum TorrentAction {
 enum UserEvent {
     Ipc(String),
     Handoff(HandoffRequest),
-    FileDrop(PathBuf),
+    DropReady,
     BrowseResult(PathBuf),
     ArtworkReady(DownloadId),
     ArtworkCandidatesReady(ArtworkSearchResult),
@@ -239,6 +241,10 @@ pub struct DesktopSnapshot {
     pub revealed_source_url: Option<String>,
     pub downloads: Vec<DesktopDownloadCardDto>,
     pub pending_torrent: Option<PendingTorrentDto>,
+    /// True while a dropped torrent owns background work or an unconfirmed preview.
+    pub drop_import_pending: bool,
+    /// Latest supplied drop request identifier, including rejected inputs.
+    pub drop_request_id: Option<String>,
     pub artwork_revisions: HashMap<u64, u64>,
     pub tmdb_configured: bool,
     pub artwork_picker: Option<ArtworkPickerStateDto>,
@@ -281,6 +287,21 @@ enum DesktopCommand {
         kind: String,
     },
     BrowseTorrent,
+    DropInput {
+        input: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    DropTorrent {
+        name: String,
+        #[serde(deserialize_with = "drops::deserialize_drop_bytes")]
+        bytes: Vec<u8>,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    DropError {
+        reason: DropReason,
+    },
     Start {
         id: u64,
     },
@@ -411,6 +432,10 @@ pub struct DesktopApp<S: DownloadStore> {
     artwork_picker: Option<ArtworkPicker>,
     last_error: Option<String>,
     status_message: Option<String>,
+    last_drop_request_id: Option<String>,
+    // Cancel the import decision before dropping the runtime, which waits for
+    // blocking workers to release their unconfirmed managed files.
+    pending_drop: Option<DropImport>,
     runtime: Option<tokio::runtime::Runtime>,
     downloader: Option<HttpDownloader>,
     artwork_resolver: Option<ArtworkResolver>,
@@ -537,6 +562,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             artwork_picker: None,
             last_error,
             status_message: None,
+            last_drop_request_id: None,
+            pending_drop: None,
             runtime,
             downloader,
             artwork_resolver,
@@ -675,6 +702,11 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Parses and runs a single JSON command string received from the WebView.
     pub fn handle_ipc_json(&mut self, raw_json: &str) {
+        if raw_json.len() > drops::MAX_DROP_IPC_BYTES {
+            self.last_error = Some(DropReason::TooLarge.message().into());
+            self.status_message = None;
+            return;
+        }
         let command = serde_json::from_str::<DesktopCommand>(raw_json);
         // Preserve launch feedback until the initial WebView state request.
         // Later commands retain the usual acknowledgement behavior.
@@ -686,8 +718,8 @@ impl<S: DownloadStore> DesktopApp<S> {
         }
         match command {
             Ok(cmd) => self.apply_command(cmd),
-            Err(err) => {
-                self.last_error = Some(format!("Invalid UI command: {err}"));
+            Err(_) => {
+                self.last_error = Some(String::from("Invalid UI command."));
             }
         }
         if let Some(err) = self.service.take_storage_error() {
@@ -738,6 +770,23 @@ impl<S: DownloadStore> DesktopApp<S> {
             }
             DesktopCommand::AddDownload { input, kind } => self.submit_download(&input, &kind),
             DesktopCommand::BrowseTorrent => self.spawn_browse_dialog(),
+            DesktopCommand::DropInput { input, request_id } => {
+                if self.acknowledge_drop_request(request_id) {
+                    self.drop_input(input);
+                }
+            }
+            DesktopCommand::DropTorrent {
+                name,
+                bytes,
+                request_id,
+            } => {
+                if self.acknowledge_drop_request(request_id) {
+                    self.drop_torrent(name, bytes);
+                }
+            }
+            DesktopCommand::DropError { reason } => {
+                self.last_error = Some(reason.message().into());
+            }
             DesktopCommand::Start { id } => self.start_task(DownloadId::new(id)),
             DesktopCommand::Pause { id } => self.pause_one(DownloadId::new(id)),
             DesktopCommand::Stop { id } => self.stop_one(DownloadId::new(id)),
@@ -758,7 +807,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             DesktopCommand::ConfirmPendingTorrent { selected_indices } => {
                 self.confirm_pending_torrent(&selected_indices);
             }
-            DesktopCommand::CancelPendingTorrent => self.pending_torrent = None,
+            DesktopCommand::CancelPendingTorrent => self.cancel_pending_torrent(),
             DesktopCommand::CopySource { id } => self.reveal_source(DownloadId::new(id)),
             DesktopCommand::SetRateLimit { bytes_per_sec } => {
                 self.set_global_rate_limit(RateLimit::bytes_per_sec(bytes_per_sec.unwrap_or(0)));
@@ -850,7 +899,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// Leaves an unconfirmed preview intact until the user confirms or cancels it.
     pub fn open_torrent_preview(&mut self, path: &Path) {
         self.status_message = None;
-        if self.pending_torrent.is_some() {
+        if self.pending_torrent.is_some() || self.pending_drop.is_some() {
             self.last_error =
                 Some("Finish the current torrent preview before opening another file.".into());
             return;
@@ -951,6 +1000,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             .add_torrent_file_download_with_name(Path::new(&pending.path), Some(&pending.name))
         {
             Ok(id) => {
+                self.keep_dropped_torrent();
                 let entries: Vec<TorrentFileEntry> = pending
                     .files
                     .into_iter()
@@ -1314,7 +1364,7 @@ impl<S: DownloadStore> DesktopApp<S> {
     }
 
     fn event_loop_control_flow(&self) -> ControlFlow {
-        if self.has_active_transfers() {
+        if self.has_active_transfers() || self.drop_needs_poll() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(200))
         } else if let Some(deadline) = self.next_schedule_check {
             ControlFlow::WaitUntil(deadline)
@@ -1325,7 +1375,7 @@ impl<S: DownloadStore> DesktopApp<S> {
 
     /// Drains worker events and checks enabled schedules even when the queue is idle.
     pub fn tick_background(&mut self) -> bool {
-        let mut changed = self.drain_transfer_events();
+        let mut changed = self.drain_transfer_events() | self.drain_drop_events();
         if self
             .next_schedule_check
             .is_some_and(|due| Instant::now() >= due)
@@ -1369,15 +1419,19 @@ impl<S: DownloadStore> DesktopApp<S> {
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
         self.artwork_picker = None;
+        self.cancel_pending_torrent();
         self.pending_manual_starts.clear();
         for id in self.active_cancels.keys().copied().collect::<Vec<_>>() {
             self.cancel_task(id);
         }
         // Drain bounded queues while workers finish so terminal sends cannot deadlock shutdown.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while self.has_active_transfers() && Instant::now() < deadline {
+        while (self.has_active_transfers() || self.pending_drop.is_some())
+            && Instant::now() < deadline
+        {
             self.drain_transfer_events();
-            if self.has_active_transfers() {
+            self.drain_drop_events();
+            if self.has_active_transfers() || self.pending_drop.is_some() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1391,6 +1445,7 @@ impl<S: DownloadStore> DesktopApp<S> {
             adapter.cancel_session();
         }
         self.drain_transfer_events();
+        self.drain_drop_events();
         self.service.persist_all();
     }
 
@@ -1444,6 +1499,8 @@ impl<S: DownloadStore> DesktopApp<S> {
             revealed_source_url: self.revealed_source_url.clone(),
             downloads,
             pending_torrent: self.pending_torrent.clone(),
+            drop_import_pending: self.pending_drop.is_some(),
+            drop_request_id: self.last_drop_request_id.clone(),
             artwork_revisions: self
                 .artwork_revisions
                 .iter()
@@ -3039,7 +3096,6 @@ fn run_window<S: DownloadStore + 'static>(
 
     let artwork_shared = Arc::clone(&app.artwork_shared);
     let ipc_proxy = proxy.clone();
-    let drop_proxy = proxy;
 
     #[cfg(target_os = "windows")]
     let entry_url = "http://biotorrent.localhost/";
@@ -3055,19 +3111,8 @@ fn run_window<S: DownloadStore + 'static>(
             serve_protocol_request(request.uri().path(), &artwork_shared)
         })
         .with_ipc_handler(move |request| {
-            let _ = ipc_proxy.send_event(UserEvent::Ipc(request.body().to_owned()));
-        })
-        .with_drag_drop_handler(move |event| {
-            if let DragDropEvent::Drop { paths, .. } = event
-                && let Some(torrent_path) = paths.into_iter().find(|p| {
-                    p.extension()
-                        .and_then(std::ffi::OsStr::to_str)
-                        .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
-                })
-            {
-                let _ = drop_proxy.send_event(UserEvent::FileDrop(torrent_path));
-            }
-            false
+            let body = drops::bounded_ipc_body(request.body()).to_owned();
+            let _ = ipc_proxy.send_event(UserEvent::Ipc(body));
         })
         .with_url(entry_url);
 
@@ -3116,10 +3161,11 @@ fn run_window<S: DownloadStore + 'static>(
                         }
                         activate
                     }
-                    UserEvent::FileDrop(path) | UserEvent::BrowseResult(path) => {
+                    UserEvent::BrowseResult(path) => {
                         app.open_torrent_preview(&path);
                         true
                     }
+                    UserEvent::DropReady => app.drain_drop_events(),
                     UserEvent::ArtworkReady(id) => {
                         app.bump_artwork_revision(id);
                         true
@@ -3926,7 +3972,7 @@ mod tests {
         out
     }
 
-    fn make_synthetic_multifile_torrent(name: &str, files: &[(&str, u64)]) -> Vec<u8> {
+    pub(super) fn make_synthetic_multifile_torrent(name: &str, files: &[(&str, u64)]) -> Vec<u8> {
         let mut info = Vec::new();
         info.push(b'd');
         info.extend_from_slice(&bencode_bytes(b"files"));
@@ -4012,11 +4058,34 @@ mod tests {
 
     // Drive spawned torrent work explicitly so tiny fixtures cannot finish checking
     // between UI commands on a background thread.
-    fn manual_runtime() -> tokio::runtime::Runtime {
+    pub(super) fn manual_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime")
+    }
+
+    #[test]
+    fn dropped_http_metadata_url_uses_the_http_queue() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.auto_fetch_artwork = false;
+        app.runtime = Some(manual_runtime());
+        app.handle_ipc_json(
+            r#"{"cmd":"drop_input","input":"https://example.invalid/archive.torrent"}"#,
+        );
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        assert_eq!(app.service.list_downloads().len(), 1);
+        assert_eq!(app.service.list_downloads()[0].kind(), DownloadKind::Http);
+        assert!(app.pending_torrent.is_none());
+    }
+
+    #[test]
+    fn invalid_drop_ipc_does_not_echo_untrusted_input() {
+        let mut app = DesktopApp::new(AppService::new(InMemoryStore::new()));
+        app.handle_ipc_json(r#"{"cmd":"drop_error","reason":"secret-passkey"}"#);
+        assert!(app.last_error.is_some());
+        assert!(!app.last_error.unwrap().contains("secret-passkey"));
+        assert!(app.service.list_downloads().is_empty());
     }
 
     #[test]
