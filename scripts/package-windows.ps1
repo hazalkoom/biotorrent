@@ -54,10 +54,13 @@ if (Test-Path -LiteralPath "browser-extension" -PathType Container) {
     New-Item -ItemType Directory -Force -Path "$stage\browser-extension-chromium" | Out-Null
     New-Item -ItemType Directory -Force -Path "$stage\browser-extension-firefox" | Out-Null
     Copy-Item -Recurse "browser-extension\src" "$stage\browser-extension-chromium\src"
+    Copy-Item -Recurse "browser-extension\icons" "$stage\browser-extension-chromium\icons"
     Copy-Item "browser-extension\manifest.chromium.json" "$stage\browser-extension-chromium\manifest.json"
     Copy-Item -Recurse "browser-extension\src" "$stage\browser-extension-firefox\src"
+    Copy-Item -Recurse "browser-extension\icons" "$stage\browser-extension-firefox\icons"
     Copy-Item "browser-extension\manifest.firefox.json" "$stage\browser-extension-firefox\manifest.json"
     Copy-Item "browser-extension\README.md" "$stage\browser-extension-README.md"
+    Copy-Item "browser-extension\PRIVACY.md" "$stage\browser-extension-PRIVACY.md"
 }
 
 if (Test-Path $archive) { Remove-Item -Force $archive }

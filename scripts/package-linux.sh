@@ -39,10 +39,13 @@ cp README.md "$STAGE/README.md"
 if [[ -d browser-extension ]]; then
     mkdir -p "$STAGE/browser-extension-chromium" "$STAGE/browser-extension-firefox"
     cp -r browser-extension/src "$STAGE/browser-extension-chromium/src"
+    cp -r browser-extension/icons "$STAGE/browser-extension-chromium/icons"
     cp browser-extension/manifest.chromium.json "$STAGE/browser-extension-chromium/manifest.json"
     cp -r browser-extension/src "$STAGE/browser-extension-firefox/src"
+    cp -r browser-extension/icons "$STAGE/browser-extension-firefox/icons"
     cp browser-extension/manifest.firefox.json "$STAGE/browser-extension-firefox/manifest.json"
     cp browser-extension/README.md "$STAGE/browser-extension-README.md"
+    cp browser-extension/PRIVACY.md "$STAGE/browser-extension-PRIVACY.md"
 fi
 "$STAGE/biotorrent" --print-desktop-entry > "$STAGE/biotorrent.desktop"
 

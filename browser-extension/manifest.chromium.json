@@ -1,8 +1,13 @@
 {
   "manifest_version": 3,
   "name": "BioTorrent",
-  "version": "0.1.0",
+  "version": "1.3.2",
   "description": "Explicitly send HTTP, HTTPS, and magnet links to BioTorrent.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7OAJ1tI2X5niAJwh80e53BUPAtsOQrj5ZODSrnI6htyqPbZfKq2bVd0Sdz3KADmkikVzZYtPtDDNYTRLZOj8g8FKKBhf5bfqqsH+Q2zxB01fq3WZlBGjNfNiFQj54WOQAbDYy3vNaQFWkHSzJrI91FLBERl5EUABeMRdpsaA4PC6LP9fl/I7FSnKc61MV3YxH2VVN+U+Kdd0ayqX2ofKgeGyJaPmId6zc4GVQCiVDC9+KokTdmdXjy2iO3l2T9g/8HSyaIWK0BNYS0JJ1o42N1jrzoj3ac2Pl15YDO9O0VHkfV0QfY2BnQ7GBUXZDOxyJ2EORzMxLM6Ep9YevZY3rQIDAQAB",
   "permissions": ["contextMenus", "nativeMessaging", "downloads"],
   "background": {

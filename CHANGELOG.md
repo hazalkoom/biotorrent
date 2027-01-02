@@ -4,6 +4,15 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+## [v1.3.2] - 2027-01-02
+
+BioTorrent 1.3.2 gets the browser extension ready for official free browser stores with proper icons and a clear privacy policy.
+
+### Added & Improved
+- **Browser Extension Icons:** Added crisp BioTorrent icons so the extension is easy to recognize in your browser toolbar, menus, and store listings.
+- **Plain-English Privacy Policy:** Added a clear privacy note explaining that the extension collects nothing, shows no ads, and only talks to BioTorrent on your own computer.
+- **Ready for Free Browser Stores:** Updated the extension version and included the new icons and privacy note in the Linux and Windows packages.
+
 ## [v1.3.1] - 2027-01-02
 
 BioTorrent 1.3.1 makes connecting Chrome, Brave, Microsoft Edge, and Firefox easy, with automatic setup during installation and a helpful choice popup whenever BioTorrent is open.
