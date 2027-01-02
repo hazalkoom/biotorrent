@@ -418,3 +418,32 @@ fn confirmed_local_handoff_survives_source_deletion_and_desktop_restart() {
     // Durable metadata and payload resume after source deletion are covered by #63.
     restarted.shutdown();
 }
+
+#[test]
+fn native_host_ping_reports_desktop_status_without_touching_sqlite_when_closed() {
+    let profile = IsolatedProfile::new();
+    let payload = br#"{"version":1,"action":"ping"}"#;
+    let mut ping_frame = (payload.len() as u32).to_le_bytes().to_vec();
+    ping_frame.extend_from_slice(payload);
+
+    let offline = profile.run(&["--native-host"], &ping_frame);
+    assert_success(&offline);
+    let offline_response = single_native_response(&offline);
+    assert!(offline_response.ok);
+    assert_eq!(offline_response.desktop_running, Some(false));
+    assert!(
+        !profile.db_path().exists(),
+        "ping must not create or open SQLite when the desktop is closed"
+    );
+
+    let secondary = SecondaryProcesses::listen(&profile);
+    let mut app = desktop_app(&profile, store_with_active_transfers(&profile), 2);
+    let online = secondary.launch(&mut app, &["--native-host"], &ping_frame);
+    assert_success(&online);
+    let online_response = single_native_response(&online);
+    assert!(online_response.ok);
+    assert_eq!(online_response.desktop_running, Some(true));
+    assert_eq!(app.snapshot().downloads.len(), 2);
+    assert_eq!(app.snapshot().counts.active, 2);
+    app.shutdown();
+}

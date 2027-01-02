@@ -3,7 +3,7 @@
   "name": "BioTorrent",
   "version": "0.1.0",
   "description": "Explicitly send HTTP, HTTPS, and magnet links to BioTorrent.",
-  "permissions": ["contextMenus", "nativeMessaging"],
+  "permissions": ["contextMenus", "nativeMessaging", "downloads"],
   "background": {
     "service_worker": "src/background.js"
   }

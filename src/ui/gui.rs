@@ -301,9 +301,10 @@ impl<S: DownloadStore> DesktopApp<S> {
         if request.reply.is_closed() {
             return false;
         }
+        let is_ping = matches!(&request.command, HandoffCommand::Browser(req) if browser::is_ping_request(req));
         let show_rejection = matches!(&request.command, HandoffCommand::Open(_));
         let response = self.handle_handoff(request.command);
-        let activate = !self.shutting_down && (response.ok || show_rejection);
+        let activate = !is_ping && !self.shutting_down && (response.ok || show_rejection);
         // The caller may have gone away during submission. The desktop still
         // needs to render any changes that were already committed.
         let _ = request.reply.send(response);
@@ -315,30 +316,18 @@ impl<S: DownloadStore> DesktopApp<S> {
     /// A local file only opens a preview until the user confirms their selection.
     pub fn handle_handoff(&mut self, command: HandoffCommand) -> NativeResponse {
         if self.shutting_down {
-            return NativeResponse {
-                ok: false,
-                id: None,
-                message: "Desktop is shutting down.".into(),
-            };
+            return NativeResponse::err("Desktop is shutting down.");
         }
         let from_browser = matches!(&command, HandoffCommand::Browser(_));
         let request = match command {
             HandoffCommand::Focus => {
-                return NativeResponse {
-                    ok: true,
-                    id: None,
-                    message: "Desktop activated.".into(),
-                };
+                return NativeResponse::accepted("Desktop activated.");
             }
             HandoffCommand::Open(LaunchIntent::OpenTorrentFile(path)) => {
                 self.open_torrent_preview(&path);
-                return NativeResponse {
-                    ok: self.last_error.is_none(),
-                    id: None,
-                    message: self
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| "Torrent preview opened.".into()),
+                return match &self.last_error {
+                    Some(err) => NativeResponse::err(err.clone()),
+                    None => NativeResponse::accepted("Torrent preview opened."),
                 };
             }
             // Preserve the OS classification of HTTP links ending in .torrent.
@@ -350,6 +339,9 @@ impl<S: DownloadStore> DesktopApp<S> {
                 url,
                 filename: None,
             },
+            HandoffCommand::Browser(request) if browser::is_ping_request(&request) => {
+                return NativeResponse::pong(true);
+            }
             HandoffCommand::Browser(request) => request,
         };
         let response = browser::handle_request(&mut self.service, request);

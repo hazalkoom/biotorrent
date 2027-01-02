@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
+use rustorrent::adapters::browser::hosts::{DEFAULT_FIREFOX_EXTENSION_ID, install_browser_hosts};
 use rustorrent::adapters::browser::{
-    NativeRequest, NativeResponse, handle_request, is_browser_host_launch, read_frame,
-    render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
+    NativeRequest, NativeResponse, handle_request, is_browser_host_launch, is_ping_request,
+    read_frame, render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
 };
 use rustorrent::adapters::handoff::{DesktopRoute, HandoffCommand, route};
 use rustorrent::adapters::http::{HttpDownloader, HttpResumeMeta, TransferEvent};
@@ -111,6 +112,43 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| String::from("usage: biotorrent --print-chromium-manifest <ORIGIN>"))?;
         let json = render_chromium_host_manifest(&native_host_path()?, origin)?;
         println!("{json}");
+        return Ok(());
+    }
+
+    if args.iter().any(|arg| arg == "--install-browser-hosts") {
+        let mut firefox_id = String::from(DEFAULT_FIREFOX_EXTENSION_ID);
+        let mut chromium_origins = Vec::new();
+        let mut iter = args.iter().skip(1);
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--firefox-id" => {
+                    firefox_id = iter
+                        .next()
+                        .ok_or_else(|| String::from("missing value for --firefox-id"))?
+                        .clone();
+                }
+                "--chromium-origin" => {
+                    chromium_origins.push(
+                        iter.next()
+                            .ok_or_else(|| String::from("missing value for --chromium-origin"))?
+                            .clone(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let exe = PathBuf::from(native_host_path()?);
+        let base_dir = if cfg!(windows) {
+            AppPaths::resolve().data_dir
+        } else {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| String::from("could not resolve home directory"))?
+        };
+        for line in install_browser_hosts(&exe, &base_dir, &firefox_id, &chromium_origins)? {
+            println!("installed {line}");
+        }
         return Ok(());
     }
 
@@ -292,15 +330,22 @@ fn run_native_host() -> Result<(), String> {
 }
 
 fn route_browser_request(paths: &AppPaths, request: NativeRequest) -> NativeResponse {
+    let ping = is_ping_request(&request);
     let command = HandoffCommand::Browser(request);
-    let unavailable = || NativeResponse {
-        ok: false,
-        id: None,
-        message: "Could not confirm the request. Check the queue before retrying.".into(),
+    let unavailable = || {
+        if ping {
+            NativeResponse::pong(false)
+        } else {
+            NativeResponse::err("Could not confirm the request. Check the queue before retrying.")
+        }
     };
     // A missing reply can mean the desktop accepted the request. Never replay it locally.
     match (route(&paths.data_dir, &command), command) {
         (Ok(DesktopRoute::Forwarded(response)), _) => response,
+        (Ok(DesktopRoute::Primary(_owner)), HandoffCommand::Browser(_)) if ping => {
+            // Never open SQLite or launch a window just to answer a browser liveness probe.
+            NativeResponse::pong(false)
+        }
         (Ok(DesktopRoute::Primary(_owner)), HandoffCommand::Browser(request)) => {
             // Keep ownership through the write, then release it before waiting on stdio.
             match SqliteStore::open_auxiliary(&paths.db_path) {

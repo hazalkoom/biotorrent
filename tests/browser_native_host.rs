@@ -348,11 +348,7 @@ fn native_frame_reads_report_truncation_invalid_json_and_io_failures() {
 
 #[test]
 fn native_frame_writes_handle_short_writes_and_flush_once() {
-    let response = NativeResponse {
-        ok: true,
-        id: Some(9),
-        message: "queued".to_string(),
-    };
+    let response = NativeResponse::ok(9, "queued");
     let mut writer = FragmentedWriter::default();
     write_frame(&mut writer, &response).expect("fragmented response");
     let payload = serde_json::to_vec(&response).expect("serialize response");
@@ -362,11 +358,7 @@ fn native_frame_writes_handle_short_writes_and_flush_once() {
 
 #[test]
 fn native_frame_writes_report_each_io_failure_and_bound_output() {
-    let response = NativeResponse {
-        ok: true,
-        id: Some(9),
-        message: "queued".to_string(),
-    };
+    let response = NativeResponse::ok(9, "queued");
     for (failure_offset, fail_flush, prefix, flush_calls) in [
         (Some(2), false, "failed to write frame length:", 0),
         (Some(6), false, "failed to write frame payload:", 0),
