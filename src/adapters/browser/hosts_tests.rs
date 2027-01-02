@@ -3,8 +3,7 @@
 use std::path::Path;
 
 use super::{
-    BrowserTarget, DEFAULT_CHROMIUM_EXTENSION_ORIGIN, DEFAULT_FIREFOX_EXTENSION_ID,
-    install_browser_hosts, render_windows_browser_reg,
+    BrowserTarget, DEFAULT_FIREFOX_EXTENSION_ID, install_browser_hosts, render_windows_browser_reg,
 };
 use crate::test_support::TestDir;
 
@@ -91,6 +90,8 @@ fn install_browser_hosts_defaults_to_fixed_chromium_origin_and_supports_custom_o
     assert_eq!(defaults.len(), BrowserTarget::ALL.len());
     #[cfg(not(windows))]
     {
+        use super::DEFAULT_CHROMIUM_EXTENSION_ORIGIN;
+
         let chrome_path = if cfg!(target_os = "macos") {
             BrowserTarget::Chrome.macos_manifest_path(dir.path())
         } else {
