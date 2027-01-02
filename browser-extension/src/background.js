@@ -64,7 +64,7 @@ function safeDisplayInfo(item, rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.hostname) host = parsed.hostname;
-    const base = parsed.pathname.split("/").filter(Boolean).pop();
+    const base = parsed.pathname.split("/").findLast(Boolean);
     if (base) fallbackName = decodeURIComponent(base);
   } catch {
     // Keep generic labels when URL parsing or percent-decoding fails.
@@ -169,10 +169,18 @@ function openChoicePopup(entry) {
   }
 }
 
+function downloadUrlOf(item) {
+  if (typeof item?.finalUrl === "string" && item.finalUrl.trim()) {
+    return item.finalUrl.trim();
+  }
+  if (typeof item?.url === "string") {
+    return item.url.trim();
+  }
+  return "";
+}
+
 function handleCreatedDownload(item) {
-  const rawUrl = (typeof item?.finalUrl === "string" && item.finalUrl.trim())
-    ? item.finalUrl.trim()
-    : (typeof item?.url === "string" ? item.url.trim() : "");
+  const rawUrl = downloadUrlOf(item);
   if (item?.id == null || !isHttpDownloadUrl(rawUrl)) {
     return;
   }
