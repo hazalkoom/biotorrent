@@ -45,6 +45,9 @@ Before editing, report: what the current code does, the affected files, the call
 ## 3. Implementation rules
 
 - Implement the smallest vertical slice that meets the acceptance criteria.
+- Keep source files small, focused, and single-purpose. Split a file when it grows beyond roughly 600–800 lines or takes on a second clear responsibility. Keep unit tests in sibling `tests.rs` files rather than growing multi-thousand-line runtime files.
+- **No repetition (DRY) — reuse existing code first:** Before writing a new helper, struct, method, or object, search the codebase and reuse what already exists. Extract a shared helper when non-trivial logic repeats across modules, while keeping abstractions plain and readable.
+- **Segregate traits and interfaces by responsibility:** Prefer small, cohesive port traits (for example `DownloadRepository`, `QuotaRepository`, `SettingsRepository`, `ScheduleRepository`) composed via a blanket supertrait when needed, rather than growing monolithic traits.
 - Prefer readable, explicit Rust over clever abstractions, macros, premature generics or unnecessary crates.
 - Keep GUI code thin. It renders view state and sends user intents; it must not perform blocking disk, database or network work.
 - Keep `librqbit`, `reqwest`, SQLx and OS-specific types behind adapter boundaries. Domain/application code must not depend on engine-specific types.
@@ -79,7 +82,7 @@ Never invent an API. Verify it against the exact version in `Cargo.lock` and loc
 - Public Rust items need useful rustdoc. Include behavior, errors, cancellation, units, invariants and examples where they help.
 - Keep module docs current when boundaries or data flow change.
 - A TODO must include a GitHub issue reference, for example `TODO(#123): ...`. Do not leave vague TODO/FIXME comments.
-- Update product/architecture/database/security docs when behavior or contracts change. Do not claim a feature exists before it does.
+- Update product/architecture/database/security docs, module docs, README architecture summaries, and ADRs in the same PR whenever files are split, traits or APIs move, or behavior and contracts change. Do not claim a feature exists before it does.
 - Never add generated API documentation or a report as a substitute for a meaningful explanation.
 
 ## 6. Testing requirements
