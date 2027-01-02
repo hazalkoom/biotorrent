@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use super::{
-    BrowserTarget, DEFAULT_FIREFOX_EXTENSION_ID, install_browser_hosts, render_windows_browser_reg,
+    BrowserTarget, DEFAULT_CHROMIUM_EXTENSION_ORIGIN, DEFAULT_FIREFOX_EXTENSION_ID,
+    install_browser_hosts, render_windows_browser_reg,
 };
 use crate::test_support::TestDir;
 
@@ -81,14 +82,23 @@ fn windows_registry_keys_and_reg_rendering_escape_paths_and_reject_empty() {
 }
 
 #[test]
-fn install_browser_hosts_writes_firefox_only_and_all_chromium_targets() {
+fn install_browser_hosts_defaults_to_fixed_chromium_origin_and_supports_custom_origins() {
     let dir = TestDir::new("browser-hosts");
     let exe = Path::new("/opt/biotorrent/biotorrent");
 
-    let firefox_only = install_browser_hosts(exe, dir.path(), DEFAULT_FIREFOX_EXTENSION_ID, &[])
-        .expect("firefox only");
-    assert_eq!(firefox_only.len(), 1);
-    assert!(firefox_only[0].starts_with("Firefox:"));
+    let defaults = install_browser_hosts(exe, dir.path(), DEFAULT_FIREFOX_EXTENSION_ID, &[])
+        .expect("default origins install all browsers");
+    assert_eq!(defaults.len(), BrowserTarget::ALL.len());
+    #[cfg(not(windows))]
+    {
+        let chrome_path = if cfg!(target_os = "macos") {
+            BrowserTarget::Chrome.macos_manifest_path(dir.path())
+        } else {
+            BrowserTarget::Chrome.linux_manifest_path(dir.path())
+        };
+        let default_manifest = std::fs::read_to_string(chrome_path).expect("default manifest");
+        assert!(default_manifest.contains(DEFAULT_CHROMIUM_EXTENSION_ORIGIN));
+    }
 
     let origin = String::from("chrome-extension://abcdefghijklmnopabcdefghijklmnop/");
     let all = install_browser_hosts(

@@ -31,6 +31,9 @@ Name: "assoc"; Description: "Register .torrent files and magnet: links with BioT
 
 [Files]
 Source: "..\dist\biotorrent-{#MyAppVersion}-windows-x86_64\biotorrent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\biotorrent-{#MyAppVersion}-windows-x86_64\browser-extension-chromium\*"; DestDir: "{app}\browser-extension-chromium"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\biotorrent-{#MyAppVersion}-windows-x86_64\browser-extension-firefox\*"; DestDir: "{app}\browser-extension-firefox"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\biotorrent-{#MyAppVersion}-windows-x86_64\browser-extension-README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -47,4 +50,5 @@ Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL
 Root: HKA; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\biotorrent.exe"" ""%1"""; Tasks: assoc
 
 [Run]
+Filename: "{app}\biotorrent.exe"; Parameters: "--install-browser-hosts"; Tasks: assoc; Flags: runhidden runasoriginaluser
 Filename: "{app}\biotorrent.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,BioTorrent}"; Flags: nowait postinstall skipifsilent runasoriginaluser

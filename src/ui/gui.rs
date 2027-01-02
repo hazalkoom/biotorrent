@@ -532,6 +532,7 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.detected_interfaces = (self.interface_probe)();
             }
             DesktopCommand::InstallDesktopEntry => self.install_desktop_entry(),
+            DesktopCommand::InstallBrowserHosts => self.install_browser_extension_hosts(),
             DesktopCommand::SetAutostart { enabled } => self.set_autostart(enabled),
             DesktopCommand::RefreshArtwork { id } => {
                 self.spawn_artwork_fetch(DownloadId::new(id), true);
@@ -1746,6 +1747,31 @@ impl<S: DownloadStore> DesktopApp<S> {
                 self.status_message = Some(format!(
                     "Installed {} and registered .torrent/magnet handlers.",
                     path.display()
+                ));
+            }
+            Err(err) => self.last_error = Some(err),
+        }
+    }
+
+    fn install_browser_extension_hosts(&mut self) {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("biotorrent"));
+        let base_dir = match browser::hosts::default_browser_hosts_base_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.last_error = Some(err);
+                return;
+            }
+        };
+        match browser::hosts::install_browser_hosts(
+            &exe,
+            &base_dir,
+            browser::hosts::DEFAULT_FIREFOX_EXTENSION_ID,
+            &[],
+        ) {
+            Ok(entries) => {
+                self.status_message = Some(format!(
+                    "Registered {} browsers (Chrome, Brave, Edge, Chromium, Firefox).",
+                    entries.len()
                 ));
             }
             Err(err) => self.last_error = Some(err),

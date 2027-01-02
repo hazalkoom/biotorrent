@@ -4,6 +4,16 @@ All notable user-facing changes to **BioTorrent** are documented in this file.
 
 ## [Unreleased]
 
+## [v1.3.1] - 2027-01-02
+
+BioTorrent 1.3.1 makes connecting Chrome, Brave, Microsoft Edge, and Firefox easy, with automatic setup during installation and a helpful choice popup whenever BioTorrent is open.
+
+### Added & Improved
+- **Ask Before Downloading (When BioTorrent Is Open):** Starting a normal download in Chrome, Brave, Microsoft Edge, or Firefox while BioTorrent is open pauses it and asks whether to use **BioTorrent** or **Browser (Normal)**. When BioTorrent is closed, nothing auto-opens and your browser downloads normally.
+- **Right-Click Send Works Across All Browsers:** Right-clicking an `https://` or magnet link and choosing **Download with BioTorrent** sends it straight to your running BioTorrent window and brings it to the front.
+- **Bundled Ready-to-Load Extensions:** The Linux and Windows packages now include ready-to-load `browser-extension-chromium` (for Chrome, Brave, Edge, and Chromium) and `browser-extension-firefox` folders—no renaming files or copying IDs.
+- **Automatic Setup & 1-Click Button:** Running the Windows installer or Linux `install-linux.sh` registers all supported browsers automatically. You can also click **Enable Browser Extension (Chrome/Brave/Edge/Firefox)** anytime in **Settings → OS Integration**.
+
 ## [v1.3.0] - 2027-01-01
 
 BioTorrent 1.3.0 makes dropping files and links effortless, keeps a single open window when launching new downloads, preserves your typing and scrolling during live updates, keeps torrent file lists available after restarts, and tidies up the app inside and out.

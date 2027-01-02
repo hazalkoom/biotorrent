@@ -12,6 +12,29 @@ use super::{NATIVE_HOST_NAME, render_chromium_manifest_for_origins, render_firef
 /// Default Firefox add-on ID used by `browser-extension/manifest.firefox.json`.
 pub const DEFAULT_FIREFOX_EXTENSION_ID: &str = "rustorrent@example.org";
 
+/// Default Chromium extension origin derived from the public `"key"` in
+/// `browser-extension/manifest.chromium.json`.
+pub const DEFAULT_CHROMIUM_EXTENSION_ORIGIN: &str =
+    "chrome-extension://pnppakibiiojfonbkfmabefjpiolflnl/";
+
+/// Resolves the per-user base directory used by [`install_browser_hosts`].
+///
+/// Uses `AppPaths::data_dir` on Windows and `$HOME` on Linux/macOS.
+///
+/// # Errors
+///
+/// Returns an error if `$HOME` is unset or empty on Linux/macOS.
+pub fn default_browser_hosts_base_dir() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        Ok(crate::adapters::os::AppPaths::resolve().data_dir)
+    } else {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| String::from("could not resolve home directory"))
+    }
+}
+
 /// Supported desktop browsers for Native Messaging host registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserTarget {
@@ -143,8 +166,11 @@ fn register_windows_hkcu(target: BrowserTarget, manifest_path: &Path) -> Result<
     Ok(())
 }
 
-/// Writes Native Messaging host manifests for Firefox and (when origins are provided)
-/// Google Chrome, Brave, Microsoft Edge, and Chromium.
+/// Writes Native Messaging host manifests for Firefox and Chromium-family browsers.
+///
+/// When `chromium_origins` is empty, registers [`DEFAULT_CHROMIUM_EXTENSION_ORIGIN`] so
+/// Chrome, Brave, Microsoft Edge, and Chromium work out of the box with the bundled
+/// extension folders.
 ///
 /// On Linux and macOS, `base_dir` is the user's home directory. On Windows, manifests are
 /// written under `base_dir/browser-hosts/` and registered under `HKCU`.
@@ -161,23 +187,20 @@ pub fn install_browser_hosts(
 ) -> Result<Vec<String>, String> {
     let exe_str = executable.to_string_lossy();
     let firefox_json = render_firefox_host_manifest(&exe_str, firefox_id)?;
-    let chromium_json = if chromium_origins.is_empty() {
-        None
+    let default_origins = [String::from(DEFAULT_CHROMIUM_EXTENSION_ORIGIN)];
+    let origins = if chromium_origins.is_empty() {
+        &default_origins[..]
     } else {
-        Some(render_chromium_manifest_for_origins(
-            &exe_str,
-            chromium_origins,
-        )?)
+        chromium_origins
     };
+    let chromium_json = render_chromium_manifest_for_origins(&exe_str, origins)?;
 
     let mut installed = Vec::new();
     for target in BrowserTarget::ALL {
         let content = if target.is_firefox() {
             firefox_json.as_str()
-        } else if let Some(json) = &chromium_json {
-            json.as_str()
         } else {
-            continue;
+            chromium_json.as_str()
         };
 
         let path = if cfg!(target_os = "macos") {

@@ -10,47 +10,32 @@ Connects your browser to BioTorrent over Native Messaging—without running any 
 
 Permissions requested: `contextMenus`, `nativeMessaging`, and `downloads` (no host permissions, no telemetry, no automatic redirects when BioTorrent is closed).
 
-## 1. Load the extension in your browser
+## Quick setup (no terminal commands needed)
 
-Copy the `browser-extension/` folder to a working folder. In your copy, rename the matching manifest to `manifest.json` and keep `src/` in place:
+1. **Install BioTorrent** (`v1.3.1+`):
+   - **Windows installer (`.exe`):** automatically registers Chrome, Brave, Microsoft Edge, Chromium, and Firefox when **Register .torrent files and magnet: links** is checked.
+   - **Linux (`install-linux.sh`):** automatically registers all five browsers during install.
+   - **Portable ZIP or anytime later:** open **BioTorrent → Settings → OS Integration → Enable Browser Extension (Chrome/Brave/Edge/Firefox)**.
+2. **Load the ready-made extension folder once** (browser security requires picking it once):
+   - **Chrome / Brave / Microsoft Edge / Chromium:** open `chrome://extensions`, `brave://extensions`, or `edge://extensions` → enable **Developer mode** → click **Load unpacked** → pick the bundled `browser-extension-chromium` folder. *(Its ID is permanently fixed to `pnppakibiiojfonbkfmabefjpiolflnl`, so you never need to copy or paste an ID.)*
+   - **Firefox:** open `about:debugging#/runtime/this-firefox` → click **Load Temporary Add-on** → pick `browser-extension-firefox/manifest.json`. *(Default ID: `rustorrent@example.org`.)*
 
-- **Firefox:** use [manifest.firefox.json](manifest.firefox.json). Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `manifest.json`. Default add-on ID: `rustorrent@example.org`.
-- **Google Chrome, Brave, Microsoft Edge, or Chromium:** use [manifest.chromium.json](manifest.chromium.json). Open `chrome://extensions` (or `brave://extensions`, `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the folder. Copy the 32-letter extension ID.
+## Manual / custom registration (optional)
 
-## 2. Register the Native Messaging host (one command)
-
-BioTorrent can register **Firefox, Google Chrome, Brave, Microsoft Edge, and Chromium** automatically for your user account (no admin rights required):
-
-### Linux & macOS
+Register all five browsers from the command line (defaults to the fixed extension IDs automatically):
 ```bash
-# Firefox only:
 biotorrent --install-browser-hosts
+```
 
-# Firefox + Chrome, Brave, Edge, and Chromium:
+Or pass custom IDs/origins:
+```bash
 biotorrent --install-browser-hosts \
   --firefox-id "rustorrent@example.org" \
   --chromium-origin "chrome-extension://<EXTENSION_ID>/"
 ```
 
-Pass `--chromium-origin` multiple times if you load the extension in more than one Chromium browser with different IDs.
-
 - **Linux paths written:** `~/.mozilla/native-messaging-hosts/`, `~/.config/google-chrome/NativeMessagingHosts/`, `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`, `~/.config/microsoft-edge/NativeMessagingHosts/`, `~/.config/chromium/NativeMessagingHosts/`.
 - **macOS paths written:** `~/Library/Application Support/{Mozilla,Google/Chrome,BraveSoftware/Brave-Browser,Microsoft Edge,Chromium}/NativeMessagingHosts/`.
+- **Windows:** `%LOCALAPPDATA%\BioTorrent\browser-hosts\` + `HKEY_CURRENT_USER\Software\{Mozilla,Google\Chrome,BraveSoftware\Brave-Browser,Microsoft\Edge,Chromium}\NativeMessagingHosts\com.rustorrent.host`.
 
-### Windows 10/11 (PowerShell)
-```powershell
-.\biotorrent.exe --install-browser-hosts `
-  --firefox-id "rustorrent@example.org" `
-  --chromium-origin "chrome-extension://<EXTENSION_ID>/"
-```
-Manifests are written under `%LOCALAPPDATA%\BioTorrent\browser-hosts\` and registered under `HKEY_CURRENT_USER\Software\{Mozilla,Google\Chrome,BraveSoftware\Brave-Browser,Microsoft\Edge,Chromium}\NativeMessagingHosts\com.rustorrent.host`.
-
-Re-run the command if you move the BioTorrent executable.
-
-## Manual manifest printing (optional)
-
-You can still print individual manifests with:
-```bash
-biotorrent --print-firefox-manifest "rustorrent@example.org"
-biotorrent --print-chromium-manifest "chrome-extension://<EXTENSION_ID>/"
-```
+Re-run the button or command if you move the BioTorrent executable.

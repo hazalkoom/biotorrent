@@ -55,6 +55,7 @@ class LinuxInstallerTests(unittest.TestCase):
             r"""
             case "$1" in
                 --print-desktop-entry) ;;
+                --install-browser-hosts) exit 0 ;;
                 --install-desktop-entry)
                     [ ! -f "$HOME/fail-install" ] || exit 1
                     printf '%s\n' "$0" > "$HOME/installer-command"

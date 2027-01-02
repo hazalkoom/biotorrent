@@ -562,6 +562,7 @@
         <h3>OS Integration (Opt-in)</h3>
         <div class="ctrl-row">
           <button class="glass-pill" id="btn-xdg-install">Install .torrent &amp; magnet Handler</button>
+          <button class="glass-pill" id="btn-browser-hosts">Enable Browser Extension (Chrome/Brave/Edge/Firefox)</button>
           <button class="glass-pill" id="btn-autostart-on">Enable Start with OS</button>
           <button class="glass-pill" id="btn-autostart-off">Disable Start with OS</button>
         </div>
@@ -625,6 +626,7 @@
       });
     };
     document.getElementById("btn-xdg-install").onclick = () => bt.send({ cmd: "install_desktop_entry" });
+    document.getElementById("btn-browser-hosts").onclick = () => bt.send({ cmd: "install_browser_hosts" });
     document.getElementById("btn-autostart-on").onclick = () => bt.send({ cmd: "set_autostart", enabled: true });
     document.getElementById("btn-autostart-off").onclick = () => bt.send({ cmd: "set_autostart", enabled: false });
   }
