@@ -367,11 +367,7 @@ mod tests {
     }
 
     fn accepted() -> NativeResponse {
-        NativeResponse {
-            ok: true,
-            id: Some(7),
-            message: "accepted".into(),
-        }
+        NativeResponse::ok(7, "accepted")
     }
 
     #[test]

@@ -551,14 +551,7 @@ fn main() {
     let (wire, decoded) = roundtrip();
     let response_len = u32::from_le_bytes(wire[..4].try_into().expect("response length prefix"));
     assert_eq!(response_len as usize, wire.len() - 4);
-    assert_eq!(
-        decoded,
-        NativeResponse {
-            ok: true,
-            id: Some(1),
-            message: String::from("queued http download"),
-        }
-    );
+    assert_eq!(decoded, NativeResponse::ok(1, "queued http download"));
     results.push(bench_case(
         "native_messaging_frame_roundtrip",
         5_000,

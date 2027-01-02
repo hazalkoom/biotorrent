@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::application::{AppService, DownloadStore};
 
+pub mod hosts;
+
 /// Maximum Native Messaging frame payload accepted by the host (64 KiB).
 ///
 /// Checked against the 4-byte length prefix *before* allocating `Vec<u8>` so
@@ -79,9 +81,15 @@ fn is_firefox_extension_id(id: &str) -> bool {
 pub struct NativeRequest {
     pub version: u32,
     pub action: String,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub filename: Option<String>,
+}
+
+/// Returns `true` when `request` is a supported `ping` liveness probe.
+pub fn is_ping_request(request: &NativeRequest) -> bool {
+    request.version == PROTOCOL_VERSION && request.action.trim().eq_ignore_ascii_case("ping")
 }
 
 /// Response payload written back to the browser on `stdout`.
@@ -90,22 +98,52 @@ pub struct NativeResponse {
     pub ok: bool,
     pub id: Option<u64>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_running: Option<bool>,
 }
 
 impl NativeResponse {
-    fn ok(id: u64, message: impl Into<String>) -> Self {
+    /// Builds a successful response for a queued download ID.
+    pub fn ok(id: u64, message: impl Into<String>) -> Self {
         Self {
             ok: true,
             id: Some(id),
             message: message.into(),
+            desktop_running: None,
         }
     }
 
-    fn err(message: impl Into<String>) -> Self {
+    /// Builds a successful response that is not tied to a download ID.
+    pub fn accepted(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            id: None,
+            message: message.into(),
+            desktop_running: None,
+        }
+    }
+
+    /// Builds a failed response with a sanitized user-facing message.
+    pub fn err(message: impl Into<String>) -> Self {
         Self {
             ok: false,
             id: None,
             message: message.into(),
+            desktop_running: None,
+        }
+    }
+
+    /// Builds a response to a `ping` request indicating whether the desktop window is live.
+    pub fn pong(desktop_running: bool) -> Self {
+        Self {
+            ok: true,
+            id: None,
+            message: if desktop_running {
+                "desktop running".to_string()
+            } else {
+                "desktop not running".to_string()
+            },
+            desktop_running: Some(desktop_running),
         }
     }
 }
@@ -189,6 +227,9 @@ pub fn handle_request<S: DownloadStore>(
             request.version, PROTOCOL_VERSION
         ));
     }
+    if is_ping_request(&request) {
+        return NativeResponse::pong(false);
+    }
     if request.action != "add" {
         return NativeResponse::err(format!("unsupported action '{}'", request.action));
     }
@@ -244,6 +285,44 @@ pub fn render_firefox_host_manifest(
         .map_err(|err| format!("failed to render firefox manifest: {err}"))
 }
 
+/// Renders a Chromium-family (Chrome, Brave, Edge, Chromium) Native Messaging manifest
+/// allowing one or more exact `chrome-extension://<id>/` origins.
+pub fn render_chromium_manifest_for_origins(
+    executable_path: &str,
+    extension_origins: &[String],
+) -> Result<String, String> {
+    let exe = executable_path.trim();
+    if exe.is_empty() {
+        return Err("executable path must not be empty".to_string());
+    }
+    if extension_origins.is_empty() {
+        return Err("at least one chromium extension_origin is required".to_string());
+    }
+    let mut normalized = Vec::with_capacity(extension_origins.len());
+    for raw in extension_origins {
+        let origin = raw.trim();
+        if !is_chromium_origin(origin) {
+            return Err(
+                "chromium extension_origin must be an exact chrome-extension://<id>/ origin"
+                    .to_string(),
+            );
+        }
+        if !normalized.iter().any(|existing| existing == origin) {
+            normalized.push(origin.to_string());
+        }
+    }
+
+    let manifest = serde_json::json!({
+        "name": NATIVE_HOST_NAME,
+        "description": "Rustorrent Native Messaging host",
+        "path": exe,
+        "type": "stdio",
+        "allowed_origins": normalized
+    });
+    serde_json::to_string_pretty(&manifest)
+        .map_err(|err| format!("failed to render chromium manifest: {err}"))
+}
+
 /// Renders the Chromium/Chrome Native Messaging host manifest JSON.
 ///
 /// `extension_origin` must be an exact `chrome-extension://<id>/` origin
@@ -252,27 +331,7 @@ pub fn render_chromium_host_manifest(
     executable_path: &str,
     extension_origin: &str,
 ) -> Result<String, String> {
-    let exe = executable_path.trim();
-    let origin = extension_origin.trim();
-    if exe.is_empty() {
-        return Err("executable path must not be empty".to_string());
-    }
-    if !is_chromium_origin(origin) {
-        return Err(
-            "chromium extension_origin must be an exact chrome-extension://<id>/ origin"
-                .to_string(),
-        );
-    }
-
-    let manifest = serde_json::json!({
-        "name": NATIVE_HOST_NAME,
-        "description": "Rustorrent Native Messaging host",
-        "path": exe,
-        "type": "stdio",
-        "allowed_origins": [origin]
-    });
-    serde_json::to_string_pretty(&manifest)
-        .map_err(|err| format!("failed to render chromium manifest: {err}"))
+    render_chromium_manifest_for_origins(executable_path, &[extension_origin.to_string()])
 }
 
 #[cfg(test)]
@@ -384,5 +443,33 @@ mod tests {
         .expect("chromium manifest");
         assert!(cr.contains("\"allowed_origins\""));
         assert!(cr.contains("chrome-extension://abcdefghijklmnopabcdefghijklmnop/"));
+    }
+
+    #[test]
+    fn ping_round_trip_and_multi_origin_manifest_validation() {
+        let mut cursor = Cursor::new(frame_bytes(br#"{"version":1,"action":"ping"}"#));
+        let parsed = read_frame(&mut cursor)
+            .expect("read ping frame")
+            .expect("some ping");
+        assert!(is_ping_request(&parsed));
+        assert_eq!(parsed.url, "");
+
+        let mut service = AppService::new(InMemoryStore::new());
+        let pong = handle_request(&mut service, parsed);
+        assert!(pong.ok);
+        assert_eq!(pong.id, None);
+        assert_eq!(pong.desktop_running, Some(false));
+        assert!(service.list_downloads().is_empty());
+
+        let o1 = String::from("chrome-extension://abcdefghijklmnopabcdefghijklmnop/");
+        let o2 = String::from("chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/");
+        let manifest = render_chromium_manifest_for_origins(
+            "/usr/bin/biotorrent",
+            &[o1.clone(), o2.clone(), o1.clone()],
+        )
+        .expect("multi-origin manifest");
+        let value: serde_json::Value = serde_json::from_str(&manifest).expect("valid json");
+        assert_eq!(value["allowed_origins"], serde_json::json!([o1, o2]));
+        assert!(render_chromium_manifest_for_origins("/usr/bin/biotorrent", &[]).is_err());
     }
 }
