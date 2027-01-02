@@ -50,6 +50,15 @@ if ((Get-Item -LiteralPath "$stage\biotorrent.exe").Length -le 0) {
 }
 Copy-Item "README.md" "$stage\README.md"
 Copy-Item "scripts\generate-handlers.ps1" "$stage\generate-handlers.ps1"
+if (Test-Path -LiteralPath "browser-extension" -PathType Container) {
+    New-Item -ItemType Directory -Force -Path "$stage\browser-extension-chromium" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$stage\browser-extension-firefox" | Out-Null
+    Copy-Item -Recurse "browser-extension\src" "$stage\browser-extension-chromium\src"
+    Copy-Item "browser-extension\manifest.chromium.json" "$stage\browser-extension-chromium\manifest.json"
+    Copy-Item -Recurse "browser-extension\src" "$stage\browser-extension-firefox\src"
+    Copy-Item "browser-extension\manifest.firefox.json" "$stage\browser-extension-firefox\manifest.json"
+    Copy-Item "browser-extension\README.md" "$stage\browser-extension-README.md"
+}
 
 if (Test-Path $archive) { Remove-Item -Force $archive }
 Compress-Archive -Path "$stage\*" -DestinationPath $archive

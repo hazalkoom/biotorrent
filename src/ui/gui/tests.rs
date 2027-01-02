@@ -652,6 +652,13 @@ fn serve_protocol_serves_embedded_assets_and_svg_fallback() {
 }
 
 #[test]
+fn install_browser_hosts_command_deserializes() {
+    let cmd: DesktopCommand =
+        serde_json::from_str(r#"{"cmd":"install_browser_hosts"}"#).expect("deserialize command");
+    assert!(matches!(cmd, DesktopCommand::InstallBrowserHosts));
+}
+
+#[test]
 fn compute_smooth_torrent_bytes_advances_between_piece_boundaries() {
     // Mid-piece download: verified is still 2 MiB, fetched is 2.4 MiB -> display 2.4 MiB.
     assert_eq!(

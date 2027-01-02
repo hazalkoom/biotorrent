@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustorrent::adapters::InMemoryStore;
-use rustorrent::adapters::browser::hosts::{DEFAULT_FIREFOX_EXTENSION_ID, install_browser_hosts};
+use rustorrent::adapters::browser::hosts::{
+    DEFAULT_FIREFOX_EXTENSION_ID, default_browser_hosts_base_dir, install_browser_hosts,
+};
 use rustorrent::adapters::browser::{
     NativeRequest, NativeResponse, handle_request, is_browser_host_launch, is_ping_request,
     read_frame, render_chromium_host_manifest, render_firefox_host_manifest, write_frame,
@@ -138,14 +140,7 @@ fn run() -> Result<(), String> {
             }
         }
         let exe = PathBuf::from(native_host_path()?);
-        let base_dir = if cfg!(windows) {
-            AppPaths::resolve().data_dir
-        } else {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .ok_or_else(|| String::from("could not resolve home directory"))?
-        };
+        let base_dir = default_browser_hosts_base_dir()?;
         for line in install_browser_hosts(&exe, &base_dir, &firefox_id, &chromium_origins)? {
             println!("installed {line}");
         }

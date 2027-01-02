@@ -36,6 +36,14 @@ mkdir -p "$STAGE"
 cp "$BINARY" "$STAGE/biotorrent"
 chmod +x "$STAGE/biotorrent"
 cp README.md "$STAGE/README.md"
+if [[ -d browser-extension ]]; then
+    mkdir -p "$STAGE/browser-extension-chromium" "$STAGE/browser-extension-firefox"
+    cp -r browser-extension/src "$STAGE/browser-extension-chromium/src"
+    cp browser-extension/manifest.chromium.json "$STAGE/browser-extension-chromium/manifest.json"
+    cp -r browser-extension/src "$STAGE/browser-extension-firefox/src"
+    cp browser-extension/manifest.firefox.json "$STAGE/browser-extension-firefox/manifest.json"
+    cp browser-extension/README.md "$STAGE/browser-extension-README.md"
+fi
 "$STAGE/biotorrent" --print-desktop-entry > "$STAGE/biotorrent.desktop"
 
 cat > "$STAGE/install-linux.sh" <<'EOF'
@@ -51,6 +59,7 @@ mkdir -p "$bin_dir"
 install -m 755 "$DIR/biotorrent" "$bin_dir/biotorrent"
 # Use the installed path and the same legacy launcher migration as Settings.
 "$bin_dir/biotorrent" --install-desktop-entry
+"$bin_dir/biotorrent" --install-browser-hosts || true
 command -v xdg-mime >/dev/null 2>&1 && xdg-mime default biotorrent.desktop application/x-bittorrent x-scheme-handler/magnet || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" || true
 echo "Installed BioTorrent to $bin_dir/biotorrent"

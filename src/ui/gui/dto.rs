@@ -251,6 +251,7 @@ pub(super) enum DesktopCommand {
     },
     RefreshInterfaces,
     InstallDesktopEntry,
+    InstallBrowserHosts,
     SetAutostart {
         enabled: bool,
     },

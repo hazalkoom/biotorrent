@@ -138,3 +138,10 @@ test("Ctrl+O browses, Ctrl+F focuses search and Ctrl+N opens Add until Escape", 
   assert.equal(get("#modal-add").classList.contains("hidden"), true);
   assert.deepEqual(messages, []);
 });
+
+test("Settings browser extension button sends install_browser_hosts command", async (t) => {
+  const { get, update, messages } = await openUi(t);
+  update({ active_section: "settings" });
+  get("#btn-browser-hosts").click();
+  assert.deepEqual(messages, [{ cmd: "install_browser_hosts" }]);
+});
